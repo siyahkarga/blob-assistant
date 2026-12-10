@@ -131,39 +131,65 @@ def _parse_gemma_args(body: str) -> dict[str, Any]:
     return args
 
 
+_TC_LEFTOVER = re.compile(
+    r"```[ \t]*(?:tool_call|tool_code|json)?[ \t]*>?|<\|?/?tool_call\|?>|</?tool_code>|(?<![A-Za-z_<])/?tool_call>",
+    re.I,
+)
+
+
+def _scan_json_tool_calls(text: str, allowed_names: set[str] | None) -> tuple[list[ToolCall], list[tuple[int, int]]]:
+    """Every JSON object `{"name": ..., "arguments": {...}}` in the text, whatever wrapper the model used."""
+    dec = json.JSONDecoder()
+    found: list[ToolCall] = []
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while True:
+        j = text.find("{", i)
+        if j < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, j)
+        except ValueError:
+            i = j + 1
+            continue
+        name = str(obj.get("name") or "").strip() if isinstance(obj, dict) else ""
+        if name and ("arguments" in obj or "parameters" in obj) and (allowed_names is None or name in allowed_names):
+            args = obj.get("arguments", obj.get("parameters")) or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            found.append(ToolCall(name=name, arguments=args if isinstance(args, dict) else {}, call_id=f"text_tc_{len(found)}"))
+            spans.append((j, end))
+            i = end
+        else:
+            i = j + 1
+    return found, spans
+
+
 def parse_leaked_tool_calls(content: str, allowed_names: set[str] | None = None) -> tuple[list[ToolCall], str]:
     """
-    Recover structured ToolCalls when Ollama/Gemma4 or Qwen3/3.8 leaks raw tool-call syntax into `content`:
+    Recover structured ToolCalls when a model writes its tool call as text instead of using native tool calling:
       - Gemma4: `call:launch_app{app:<|"|>blender<|"|>}<tool_call|><|tool_response>`
-      - Qwen3:  `<tool_call>{"name": "write_file", "arguments": {...}}</tool_call>`
+      - Qwen3 / the text bridge: `<tool_call>{"name": "write_file", "arguments": {...}}</tool_call>`
+      - Variants small models produce: ```tool_call>{...}</tool_call>, ```json {...}```, <|tool_call|>{...}, …
     """
-    if not content or ("call:" not in content and "<tool_call>" not in content):
+    if not content or ("call:" not in content and "tool_call" not in content and '"arguments"' not in content
+                       and "tool_code" not in content):
         return [], content
     found: list[ToolCall] = []
     cleaned = content
 
-    # 1. Qwen XML `<tool_call>{...}</tool_call>`
-    if "<tool_call>" in cleaned:
-        qwen_pat = re.compile(r"<tool_call>\s*(\{[\s\S]*?\})\s*</tool_call>")
-        for idx, m in enumerate(qwen_pat.finditer(cleaned)):
-            try:
-                obj = json.loads(m.group(1))
-                if not isinstance(obj, dict):
-                    continue
-                name = str(obj.get("name") or "").strip()
-                if not name or (allowed_names is not None and name not in allowed_names):
-                    continue
-                args = obj.get("arguments") or {}
-                if isinstance(args, str):
-                    try:
-                        args = json.loads(args)
-                    except Exception:
-                        args = {}
-                found.append(ToolCall(name=name, arguments=args if isinstance(args, dict) else {}, call_id=f"qwen_tc_{idx}"))
-            except Exception:
-                continue
-        if found:
-            cleaned = qwen_pat.sub("", cleaned).strip()
+    # 1. JSON tool calls in any wrapper
+    if "{" in cleaned and ('"name"' in cleaned):
+        j_found, spans = _scan_json_tool_calls(cleaned, allowed_names)
+        if j_found:
+            found.extend(j_found)
+            for a, b in reversed(spans):
+                cleaned = cleaned[:a] + cleaned[b:]
+            cleaned = _TC_LEFTOVER.sub("", cleaned)
+            cleaned = re.sub(r"```\s*```", "", cleaned).strip()
 
     # 2. Gemma4 `call:tool_name{...}`
     if "call:" in cleaned:
@@ -183,6 +209,10 @@ def parse_leaked_tool_calls(content: str, allowed_names: set[str] | None = None)
     if not found:
         return [], content
     return found, cleaned
+
+
+# Models that answered "does not support tools" (they get the text tool bridge directly from then on)
+_NO_TOOLS_MODELS: set[str] = set()
 
 
 class OllamaBackend(LLMBackend):
@@ -381,10 +411,18 @@ class OllamaBackend(LLMBackend):
             # Always stream: the read timeout then applies between chunks, not to the whole generation
             return await self._stream_chat_collect(p, progress_callback=progress_callback)
 
-        status_code, data, err_text = await _send(payload)
+        if tools and target_model in _NO_TOOLS_MODELS:
+            # Known to have no native tool calling: go straight to the text bridge below
+            status_code, data, err_text = 400, {}, "does not support tools (known)"
+        else:
+            status_code, data, err_text = await _send(payload)
 
         # Retry with think=False if a non-thinking model (e.g. gemma3:4b) rejects `think: true`
-        if status_code != 200 and payload.get("think") and ("think" in err_text.lower() or status_code == 400):
+        if (
+            status_code != 200
+            and payload.get("think")
+            and ("think" in err_text.lower() or (status_code == 400 and "does not support tools" not in err_text.lower()))
+        ):
             log.info("Model %s rejected think=True (%s); retrying with think=False", target_model, err_text[:120])
             payload["think"] = False
             status_code, data, err_text = await _send(payload)
@@ -410,7 +448,9 @@ class OllamaBackend(LLMBackend):
 
         # Retry with prompt-based `<tool_call>` bridge if the model explicitly rejects native Ollama tools (e.g. gemma3:4b)!
         if status_code != 200 and tools and ("does not support tools" in err_text.lower() or status_code == 400):
-            log.info("Model %s rejected native tools; activating prompt-based <tool_call> bridge", target_model)
+            if target_model not in _NO_TOOLS_MODELS:
+                log.info("Model %s rejected native tools; activating prompt-based <tool_call> bridge", target_model)
+            _NO_TOOLS_MODELS.add(target_model)
             payload.pop("tools", None)
             tool_lines = []
             for t in tools[:18]:
@@ -423,10 +463,11 @@ class OllamaBackend(LLMBackend):
                 tdesc = str(fn.get("description") or "")[:120]
                 tool_lines.append(f"- {tname}({pdesc}): {tdesc}")
             bridge_sys = (
-                "[LIVE TOOL BRIDGE — THIS MODEL MUST USE XML TOOL TAGS FOR LIVE DATA & ACTIONS]\n"
-                "Do NOT invent outdated news or fake results from training memory. "
-                "To execute a live tool, output ONLY:\n"
+                "[TOOLS]\n"
+                "Answer greetings and simple questions directly, without tools. When the request needs a real action or "
+                "live data, call ONE tool by writing exactly this and nothing else:\n"
                 '<tool_call>{"name": "tool_name", "arguments": {"arg": "value"}}</tool_call>\n'
+                "Then wait for the result. Never invent results.\n"
                 "Available tools:\n" + "\n".join(tool_lines)
             )
             # Also flatten any prior `tool` role messages to `user` so non-tool models accept them cleanly
@@ -441,6 +482,9 @@ class OllamaBackend(LLMBackend):
             compat_msgs.insert(1 if compat_msgs and compat_msgs[0].get("role") == "system" else 0, {"role": "system", "content": bridge_sys})
             payload["messages"] = compat_msgs
             status_code, data, err_text = await _send(payload)
+            if status_code != 200 and payload.get("think") and "think" in err_text.lower():
+                payload["think"] = False
+                status_code, data, err_text = await _send(payload)
 
         # Detect silent Ollama vision OOM (HTTP 500 OR HTTP 200 with done=false & empty message!)
         vision_failed = False
@@ -531,8 +575,9 @@ class OllamaBackend(LLMBackend):
                 )
             )
 
-        # Recover leaked raw Gemma4 `call:tool{...}` or Qwen `<tool_call>{...}</tool_call>` tokens
-        if not tcs and content and ("call:" in content or "<tool_call>" in content):
+        # Recover tool calls written as text (Gemma4 `call:tool{...}`, `<tool_call>{...}</tool_call>`, variants)
+        if not tcs and content and ("call:" in content or "tool_call" in content or '"arguments"' in content
+                                    or "tool_code" in content):
             recovered, cleaned_content = parse_leaked_tool_calls(content, allowed_tool_names)
             if recovered:
                 log.info("Recovered %d leaked text tool call(s): %s", len(recovered), [tc.name for tc in recovered])

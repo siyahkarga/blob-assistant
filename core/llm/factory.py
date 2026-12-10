@@ -182,41 +182,21 @@ class LLMFactory:
         candidates.sort(key=_score, reverse=True)
         return candidates
 
-    async def pick_best_local_ollama_model(self, *, prefer_light: bool = False) -> str:
-        """
-        Auto-detect and rank installed local Ollama chat/tool models so any user who clones
-        from GitHub works out of the box without manually editing YAML files!
-        """
-        models = await self.get("ollama").list_models()
-        ranked = self.rank_local_ollama_models(models, prefer_light=prefer_light)
-        return ranked[0] if ranked else (models[0] if models else "")
+    async def pick_best_local_ollama_model(self, *, vram: Any = None) -> str:
+        """Best installed local Ollama model for this computer (fits the GPU memory, supports tools, newest)."""
+        from core.local_models import best_model
 
-    async def auto_sync_installed_ollama_models(self, persona_manager: Any) -> dict[str, Any]:
-        """
-        Probe Ollama on startup: if a persona points to an Ollama model not installed on this machine
-        (or `"auto"`), seamlessly bind it to the strongest installed local Ollama model!
-        """
-        installed = await self.get("ollama").list_models()
-        if not installed:
-            return {"installed": [], "best": "", "rebound": {}}
-        ranked_heavy = self.rank_local_ollama_models(installed, prefer_light=False)
-        ranked_light = self.rank_local_ollama_models(installed, prefer_light=True)
-        best = ranked_heavy[0] if ranked_heavy else installed[0]
-        best_light = ranked_light[0] if ranked_light else best
-        installed_set = set(installed)
-        rebound: dict[str, str] = {}
+        return await best_model(vram)
+
+    async def auto_sync_installed_ollama_models(self, persona_manager: Any, vram: Any = None) -> dict[str, Any]:
+        """Bind Ollama personas on "auto" (or a model that is not installed) to the best installed model."""
+        from core.local_models import bind_auto_personas
+
         try:
-            list_fn = getattr(persona_manager, "list_personas", None) or getattr(persona_manager, "list_all", None)
-            for p in (list_fn() if list_fn else []):
-                if (p.backend or "ollama").strip().lower() == "ollama":
-                    cur_m = (p.model or "").strip()
-                    if not cur_m or cur_m == "auto" or cur_m not in installed_set:
-                        target_m = best or installed[0]
-                        p.model = target_m
-                        rebound[p.id] = target_m
+            return await bind_auto_personas(persona_manager, vram)
         except Exception as exc:
             log.debug("Auto-sync Ollama personas note: %s", exc)
-        return {"installed": installed, "best": best, "best_light": best_light, "rebound": rebound}
+            return {"installed": [], "best": "", "rebound": {}}
 
     async def close(self) -> None:
         for b in (self._ollama, self._openai_compat):

@@ -311,7 +311,12 @@ class BrowserController:
         self.touch()
         if self._context is not None and self._browser is not None:
             return self._context
-        from playwright.async_api import async_playwright
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError:
+            raise RuntimeError(
+                "Browser tools are not installed. Install them in Settings → Add-ons → Browser tools."
+            ) from None
 
         self._pw = await async_playwright().start()
         exe = _find_chrome_executable()

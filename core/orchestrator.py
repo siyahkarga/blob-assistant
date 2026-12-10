@@ -865,6 +865,24 @@ class Orchestrator:
             project_name = Path(workspace_dir).name if workspace_dir else ""
         return workspace_dir, project_name
 
+    async def ensure_auto_model(self, persona: PersonaConfig) -> None:
+        """A persona still on model "auto" (Ollama was not running at start, or no model yet) gets the best
+        installed local model now. Re-checked at most every 15 s."""
+        if (persona.backend or "ollama").strip().lower() != "ollama" or (persona.model or "").strip() not in ("", "auto"):
+            return
+        now = time.time()
+        if now - getattr(self, "_auto_model_checked", 0.0) < 15.0:
+            return
+        self._auto_model_checked = now
+        try:
+            from core.local_models import bind_auto_personas
+
+            res = await bind_auto_personas(self.personas, self.vram)
+            if res.get("rebound"):
+                log.info("Bound personas to local model %s", res.get("best"))
+        except Exception as exc:
+            log.debug("Auto model binding skipped: %s", exc)
+
     def _resolve_session_model(self, persona: PersonaConfig, session_id: str | None) -> tuple[str, str]:
         """Resolve per-chat (backend, model) override, falling back to persona defaults."""
         sid = (session_id or "").strip()
@@ -873,7 +891,8 @@ class Orchestrator:
             if srow:
                 s_model = (srow.get("model") or "").strip()
                 s_backend = (srow.get("backend") or "").strip()
-                if s_model:
+                # "auto" in a chat means: whatever the persona is bound to (the best installed local model)
+                if s_model and not (s_model == "auto" and (s_backend or persona.backend) == persona.backend):
                     return (s_backend or persona.backend), s_model
         return persona.backend, persona.model
 
@@ -1123,6 +1142,7 @@ class Orchestrator:
         `sender_name` / `user_meta` mark messages that did not come from the owner (e.g. another agent).
         """
         persona = self.personas.get(persona_id)
+        await self.ensure_auto_model(persona)
         sid = (session_id or "").strip() or None
 
         # Handle `/clear` command natively: fast PROJECT.md sync + instant clear!
@@ -1319,6 +1339,15 @@ class Orchestrator:
 
         eff_backend, eff_model = self._resolve_session_model(persona, sid)
         is_remote_model = eff_backend != "ollama"
+        if not is_remote_model and (eff_model or "").strip() in ("", "auto"):
+            no_model = (
+                "No local model is available yet. Start Ollama and pick or download a model in "
+                "**Settings → Add-ons & Models**, or add an API key under **Settings → Providers & Keys** "
+                "and choose a remote model for this chat."
+            )
+            if stream_callback:
+                await stream_callback(no_model)
+            return ToolResult(text=no_model, kind="text")
         req_harness = (harness_mode or "").strip().lower()
         if not req_harness and sid:
             srow_h = self.db.get_session(sid)

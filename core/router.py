@@ -67,6 +67,15 @@ def parse_command(text: str, personas: PersonaManager) -> ParsedCommand | None:
     return None
 
 
+def _usable(specs: list[ToolSpec]) -> list[ToolSpec]:
+    """Leave out tools whose optional component is not installed (e.g. browser tools without Playwright)."""
+    from core.components import available
+
+    if any(s.group == "browser" for s in specs) and not available("browser"):
+        specs = [s for s in specs if s.group != "browser"]
+    return specs
+
+
 def select_tools_for_turn(
     allowed_groups: list[str],
     user_text: str,
@@ -87,7 +96,7 @@ def select_tools_for_turn(
     """
     if not allowed_groups:
         return []
-    specs: list[ToolSpec] = registry.list_tools(allowed_groups)
+    specs: list[ToolSpec] = _usable(registry.list_tools(allowed_groups))
     if is_remote:
         # A frontier model does not need a frontier advisor
         return [s.to_ollama_schema() for s in specs if s.name != "ask_advisor"]
@@ -240,7 +249,7 @@ def select_freehand_tools(
     """
     if not allowed_groups:
         return []
-    specs: list[ToolSpec] = registry.list_tools(allowed_groups)
+    specs: list[ToolSpec] = _usable(registry.list_tools(allowed_groups))
 
     core_freehand = {
         "run_shell",

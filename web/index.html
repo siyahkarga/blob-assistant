@@ -1192,6 +1192,7 @@
           <button class="settings-tab" data-settings-tab="providers">🔑 <span>Providers &amp; Keys</span></button>
           <button class="settings-tab" data-settings-tab="personas">🎛️ <span data-i18n="tab_personas">Personas &amp; Models</span></button>
           <button class="settings-tab" data-settings-tab="voice">🎙️ <span data-i18n="tab_voice">Voice Lab &amp; System</span></button>
+          <button class="settings-tab" data-settings-tab="addons">🧩 <span data-i18n="tab_addons">Add-ons &amp; Models</span></button>
         </div>
 
         <div class="settings-body">
@@ -1475,6 +1476,26 @@
               </div>
               <div id="bench-results" class="bench-results mt-12"></div>
             </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: Add-ons & local models (nothing is downloaded unless the user asks) -->
+          <div id="stab-addons" class="settings-pane">
+            <div class="settings-container">
+              <div class="card">
+                <h3>🧠 <span data-i18n="addons_models_title">Local models (Ollama)</span></h3>
+                <p id="addons-ollama-status" class="muted small">…</p>
+                <div id="addons-models" class="addons-list"></div>
+                <div id="addons-recommended-wrap" class="hidden">
+                  <h4 class="addons-subtitle" data-i18n="addons_recommended">Models that fit this computer</h4>
+                  <div id="addons-recommended" class="addons-list"></div>
+                </div>
+              </div>
+              <div class="card mt-16">
+                <h3>🧩 <span data-i18n="addons_components_title">Optional add-ons</span></h3>
+                <p class="muted small" data-i18n="addons_components_desc">Nothing here is installed by default. Install only what you need — things you installed yourself are detected automatically.</p>
+                <div id="addons-components" class="addons-list"></div>
+              </div>
             </div>
           </div>
         </div>

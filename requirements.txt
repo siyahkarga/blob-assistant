@@ -1,21 +1,20 @@
-# Blob Assistant dependencies
+# Blob Assistant — base dependencies (small: no models, no browser, no voice engines)
 fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
+uvicorn>=0.30.0
+websockets>=12.0
 pydantic>=2.7.0
 python-multipart>=0.0.9
 httpx>=0.27.0
 pyyaml>=6.0.1
 cryptography>=42.0.0
-numpy>=1.26.0
 Pillow>=10.3.0
 beautifulsoup4>=4.12.0
 ddgs>=7.0.0
-playwright>=1.45.0
 psutil>=5.9.0
 defusedxml>=0.7.1
-# Built-in voice: small CPU text-to-speech (voices download on first use)
-piper-tts>=1.3.0
 
-# Optional, NOT installed by default (large models) — Blob Assistant detects them once you install them:
-#   speech-to-text:  pip install faster-whisper
-#   GPU voices:      pip install chatterbox-tts
+# Optional add-ons are installed from Settings → Add-ons (never by the installer):
+#   Browser tools          playwright
+#   Spoken replies         piper-tts
+#   Voice input            faster-whisper
+# Local models come from your own Ollama; Settings → Add-ons lists models that fit your GPU to download.

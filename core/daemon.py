@@ -352,6 +352,7 @@ class AssistantRuntime:
         Returns the run id, or None when the turn could not start (local GPU in standby).
         """
         p = persona
+        await self.orchestrator.ensure_auto_model(p)
         req_id = req_id or secrets.token_hex(4)
         img_paths = img_paths or []
         file_paths = file_paths or []
@@ -826,7 +827,7 @@ class AssistantRuntime:
         interaction_broker.attach_bus(self.bus)
         # Auto-detect installed local Ollama models on startup so fresh GitHub clones work out of the box!
         try:
-            synced = await self.llm_factory.auto_sync_installed_ollama_models(self.personas)
+            synced = await self.llm_factory.auto_sync_installed_ollama_models(self.personas, self.vram)
             if synced:
                 log.info("Auto-synced personas to installed local Ollama models: %s", synced)
         except Exception as exc_ol:
@@ -1566,6 +1567,71 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         if ctl and rt.control_token and hmac.compare_digest(ctl, rt.control_token):
             return {"control": True}
         return _require_auth(request, session_cookie)
+
+    # ── Add-ons: optional components & local models (installed only when the user asks) ──
+
+    @app.get("/api/addons")
+    async def api_addons(_sess=Depends(_require_auth)):
+        from core import components, local_models
+
+        mem_gb, mem_src = local_models.usable_memory_gb(rt.vram)
+        ollama = await local_models.ollama_status()
+        models = local_models.rank(await local_models.installed(rt.vram, max_age=0)) if ollama["running"] else []
+        age = rt.personas.get("age")
+        return {
+            "components": components.status(),
+            "ollama": ollama,
+            "memory_gb": mem_gb,
+            "memory_source": mem_src,
+            "models": models,
+            "best_model": models[0]["name"] if models else "",
+            "default_model": age.model if (age.backend or "ollama") == "ollama" else "",
+            "recommended": local_models.recommendations(mem_gb, {m["name"] for m in models}) if ollama["running"] else [],
+        }
+
+    @app.post("/api/addons/components/{cid}/install")
+    async def api_addons_install(cid: str, _sess=Depends(_require_auth)):
+        from core import components
+
+        if cid not in components.COMPONENTS:
+            raise HTTPException(status_code=404, detail="Unknown add-on")
+        return await components.install(cid, publish=rt.bus.publish)
+
+    @app.post("/api/addons/models/pull")
+    async def api_addons_pull(payload: dict[str, Any], _sess=Depends(_require_auth)):
+        from core import local_models
+
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Model name missing")
+
+        async def _job() -> None:
+            res = await local_models.pull(name, publish=rt.bus.publish)
+            if not res.get("ok"):
+                await rt.bus.publish("model_pull_progress", {"name": name, "status": res.get("error", ""), "error": True, "done": True})
+            else:
+                await rt.llm_factory.auto_sync_installed_ollama_models(rt.personas, rt.vram)
+
+        asyncio.create_task(_job())
+        return {"ok": True, "started": True}
+
+    @app.post("/api/addons/models/default")
+    async def api_addons_default_model(payload: dict[str, Any], _sess=Depends(_require_auth)):
+        """Use an installed local model for the built-in personas (saved in the user's persona overrides)."""
+        from core import local_models
+
+        name = str(payload.get("name") or "").strip()
+        if name not in {m["name"] for m in await local_models.installed(rt.vram, max_age=0)}:
+            raise HTTPException(status_code=400, detail="That model is not installed")
+        changed = []
+        for pid in ("ass", "age"):
+            try:
+                upd = rt.personas.update(pid, {"backend": "ollama", "model": name})
+                changed.append(pid)
+                await rt.bus.publish("persona_updated", upd.to_dict())
+            except Exception as exc:
+                log.warning("Could not set model for %s: %s", pid, exc)
+        return {"ok": True, "model": name, "personas": changed}
 
     @app.get("/api/system/version")
     async def api_system_version(_sess=Depends(_require_auth)):
@@ -2690,6 +2756,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     async def chat_with_persona(pid: str, payload: ChatPayload, sess=Depends(_require_auth)):
         _check_persona_pin(pid, sess)
         p = rt.personas.get(pid)
+        await rt.orchestrator.ensure_auto_model(p)
         text = (payload.text or "").strip()
         low_cmd = text.lower()
         is_remote_chat = rt.is_session_remote(p.id, payload.session_id)

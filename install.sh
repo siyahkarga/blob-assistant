@@ -81,16 +81,9 @@ fi
 # ── 3. Python environment ───────────────────────────────────────────────────
 VENV="$APP_DIR/.venv"
 [ -x "$VENV/bin/python" ] || { say "Creating Python environment…"; "$PY" -m venv "$VENV"; }
-say "Installing Python packages (about 150 MB, 1–3 minutes)…"
+say "Installing Python packages (about 30 MB, about a minute)…"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 "$VENV/bin/python" -m pip install -q -r "$APP_DIR/requirements.txt"
-
-# The agent's browser: use an installed Chrome/Chromium if present, otherwise fetch Playwright's Chromium
-if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 \
-   && [ ! -d "/Applications/Google Chrome.app" ]; then
-  say "Installing a browser for the agent (Chromium)…"
-  "$VENV/bin/python" -m playwright install chromium >/dev/null 2>&1 || say "Chromium download skipped (browser tools stay disabled)."
-fi
 
 # ── 4. Personal folder (settings, keys, chats live here — not in the program folder) ──
 mkdir -p "$USER_HOME_DIR/personas" "$USER_HOME_DIR/playbooks"

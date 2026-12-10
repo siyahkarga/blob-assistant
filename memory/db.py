@@ -25,7 +25,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 
 from config.settings import settings
 from memory.crypto import FieldCipher
@@ -46,12 +45,11 @@ def _tokenize(text: str) -> set[str]:
 def _cosine(a: list[float], b: list[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    va = np.asarray(a, dtype=np.float32)
-    vb = np.asarray(b, dtype=np.float32)
-    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
+    dot = sum(x * y for x, y in zip(a, b))
+    denom = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
     if denom == 0.0:
         return 0.0
-    return float(np.dot(va, vb) / denom)
+    return float(dot / denom)
 
 
 class MemoryDB:

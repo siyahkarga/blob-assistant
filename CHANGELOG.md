@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+- Much smaller install: about 30 MB of Python packages and nothing else — no models, no browser download, no voice
+  engines. Browser tools, spoken replies (Piper) and voice input (faster-whisper) are now add-ons you can install
+  from **Settings → Add-ons & Models**; things you installed yourself are detected.
+- Local models: the installed Ollama models are detected and the best one that fits your GPU and supports tool
+  calling is chosen automatically (also when Ollama starts after Blob Assistant). Settings lists your models with
+  their capabilities, lets you pick the default, and offers models that fit your GPU to download.
+- Models without native tool calling (e.g. Gemma 3): their text tool calls are recognised in every common format, so
+  raw `tool_call` text no longer shows up in the chat; they are not asked to use tools for simple greetings.
+- A clear message instead of an error when no model is available yet.
+
 ## 1.0.1
 
 - Windows: the app no longer stops at start-up on systems with a non-UTF-8 code page; commands run without

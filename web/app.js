@@ -4174,6 +4174,25 @@ function connectWebSocket() {
 
 function handleLiveEvent(evt) {
   const { type, data } = evt;
+  if (type === "component_progress") {
+    const el = document.querySelector(`[data-component-progress="${CSS.escape(data?.id || "")}"]`);
+    if (el) el.textContent = data?.step || "";
+    if (data?.done) {
+      uiToast(data.step || "", data.error ? "error" : "success", 4000);
+      if (state.activeSettingsTab === "addons") loadAddons();
+    }
+    return;
+  }
+  if (type === "model_pull_progress") {
+    const el = document.querySelector(`[data-pull-progress="${CSS.escape(data?.name || "")}"]`);
+    if (el) el.textContent = data?.pct >= 0 ? `${data.status || ""} ${data.pct}%` : (data?.status || "");
+    if (data?.done) {
+      if (data.error) uiToast(`${data.name}: ${data.status}`, "error", 6000);
+      if (state.activeSettingsTab === "addons") loadAddons();
+      loadPersonas().catch(() => {});
+    }
+    return;
+  }
   if (type === "update_available") {
     renderUpdateInfo(data, state.versionInfo?.install_kind || data?.install_kind);
     return;
@@ -6927,6 +6946,83 @@ function switchSettingsTab(tabName) {
     loadSystemStatus();
     loadVoiceProfiles();
   }
+  if (tabName === "addons") loadAddons();
+}
+
+/* ── Settings → Add-ons & local models ─────────────────────── */
+
+async function loadAddons() {
+  try {
+    renderAddons(await api("/api/addons"));
+  } catch (e) {
+    if ($("addons-ollama-status")) $("addons-ollama-status").textContent = e.message;
+  }
+}
+
+function _addonsRow(main, sub, right, extra = "") {
+  return `<div class="addons-row" ${extra}><div class="addons-main"><div class="addons-name">${main}</div>${sub ? `<div class="addons-sub">${sub}</div>` : ""}</div>${right}</div>`;
+}
+
+function renderAddons(d) {
+  const t = window.t;
+  const st = $("addons-ollama-status");
+  if (st) {
+    st.textContent = d.ollama?.running
+      ? `Ollama ${d.ollama.version || ""} · ${d.memory_source}${d.memory_gb ? `: ${d.memory_gb} GB` : ""}`
+      : t("addons_no_ollama");
+  }
+  const models = d.models || [];
+  $("addons-models").innerHTML = d.ollama?.running && !models.length
+    ? `<div class="muted small">${escapeHtml(t("addons_no_models"))}</div>`
+    : models.map((m) => {
+        const badges = [
+          m.name === d.default_model ? `<span class="addons-badge default">${escapeHtml(t("addons_default"))}</span>` : "",
+          m.tools ? `<span class="addons-badge ok">tools</span>` : `<span class="addons-badge warn">${escapeHtml(t("addons_no_tools"))}</span>`,
+          m.vision ? `<span class="addons-badge">vision</span>` : "",
+          m.fits ? "" : `<span class="addons-badge warn">${escapeHtml(t("addons_too_big"))}</span>`,
+        ].join("");
+        const btn = m.name === d.default_model ? "" : `<button class="btn-ghost small" data-addon-default="${escapeHtml(m.name)}">${escapeHtml(t("addons_use_default"))}</button>`;
+        return _addonsRow(`${escapeHtml(m.name)} ${badges}`, `${m.size_gb} GB${m.parameter_size ? ` · ${escapeHtml(m.parameter_size)}` : ""}`, btn);
+      }).join("");
+  const rec = d.recommended || [];
+  $("addons-recommended-wrap").classList.toggle("hidden", !rec.length);
+  $("addons-recommended").innerHTML = rec.map((r) =>
+    _addonsRow(
+      `${escapeHtml(r.name)}${r.fits ? "" : ` <span class="addons-badge warn">${escapeHtml(t("addons_too_big"))}</span>`}`,
+      `${r.size_gb} GB · ${escapeHtml(r.note || "")}<div class="addons-progress" data-pull-progress="${escapeHtml(r.name)}"></div>`,
+      `<button class="btn-primary small" data-addon-pull="${escapeHtml(r.name)}">${escapeHtml(t("addons_download"))}</button>`
+    )
+  ).join("");
+  $("addons-components").innerHTML = (d.components || []).map((c) => {
+    const right = c.installed
+      ? `<span class="addons-badge ok">✓ ${escapeHtml(t("addons_installed"))}</span>`
+      : c.installing
+        ? `<span class="muted small">${escapeHtml(t("addons_installing"))}</span>`
+        : `<button class="btn-primary small" data-addon-install="${escapeHtml(c.id)}">${escapeHtml(t("addons_install"))} · ~${c.size_mb} MB</button>`;
+    return _addonsRow(
+      escapeHtml(c.label),
+      `${escapeHtml(c.description)}${c.error ? `<div class="addons-progress" style="color:#fca5a5">${escapeHtml(c.error)}</div>` : ""}<div class="addons-progress" data-component-progress="${escapeHtml(c.id)}"></div>`,
+      right
+    );
+  }).join("");
+  document.querySelectorAll("[data-addon-install]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    b.textContent = t("addons_installing");
+    try { await api(`/api/addons/components/${encodeURIComponent(b.dataset.addonInstall)}/install`, { method: "POST" }); }
+    catch (e) { uiToast(e.message, "error"); b.disabled = false; }
+  }));
+  document.querySelectorAll("[data-addon-pull]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await api("/api/addons/models/pull", { method: "POST", body: { name: b.dataset.addonPull } }); }
+    catch (e) { uiToast(e.message, "error"); b.disabled = false; }
+  }));
+  document.querySelectorAll("[data-addon-default]").forEach((b) => (b.onclick = async () => {
+    try {
+      await api("/api/addons/models/default", { method: "POST", body: { name: b.dataset.addonDefault } });
+      await loadPersonas();
+      loadAddons();
+    } catch (e) { uiToast(e.message, "error"); }
+  }));
 }
 
 function renderEditorTabs() {

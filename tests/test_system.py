@@ -43,6 +43,15 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 
 from capabilities import load_all_capabilities
+import core.local_models as _local_models
+
+
+async def _fixed_installed_models(vram=None, max_age=20.0):
+    """Tests never depend on the Ollama models of the machine they run on."""
+    return [{"name": "gemma4:26b", "size_gb": 18.6, "tools": True, "vision": True, "fits": True, "parameter_size": "25.2B"}]
+
+
+_local_models.installed = _fixed_installed_models
 from config.settings import settings as _test_settings
 
 # FastAPI's TestClient sends `Host: testserver`; allow it for tests only (see core/security.py)

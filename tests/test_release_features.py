@@ -273,8 +273,8 @@ class ReleaseFeatureTests(unittest.TestCase):
         rt.ai_powered_on = True
         agent_messaging.set_runtime(rt)
         proj = rt.db.create_project("E2E", workspace_dir=str(Path(self.tmp.name) / "e2e_ws"))
-        sa_id = rt.db.create_session("age", title="Server", project_id=proj["id"])["id"]
-        sb_id = rt.db.create_session("age", title="Client", project_id=proj["id"])["id"]
+        sa_id = rt.db.create_session("age", title="Server", project_id=proj["id"], backend="ollama", model="fake")["id"]
+        sb_id = rt.db.create_session("age", title="Client", project_id=proj["id"], backend="ollama", model="fake")["id"]
 
         async def _go():
             await rt.start_chat_run(persona=rt.personas.get("age"), text="Tell the client agent that the API moved to /v2", session_id=sa_id)
@@ -299,6 +299,89 @@ class ReleaseFeatureTests(unittest.TestCase):
         self.assertIn(f'to_session="{sa_id}"', seen["b_prompts"][0])
         a_msgs = rt.db.get_recent_messages(rt.db.persona_scope("age", sa_id), limit=10)
         self.assertTrue(any("told B" in m["content"] for m in a_msgs if m["sender_role"] == "assistant"))
+
+    # ── local models, add-ons, text tool calls ──────────────────────────
+    def test_40_local_model_ranking_and_recommendations(self):
+        from core import local_models as lm
+
+        models = [
+            {"name": "gemma3:27b", "size_gb": 17.4, "tools": False, "fits": True, "parameter_size": "27B"},
+            {"name": "gemma4:26b", "size_gb": 18.7, "tools": True, "fits": True, "parameter_size": "25.2B"},
+            {"name": "qwen3:4b", "size_gb": 2.5, "tools": True, "fits": True, "parameter_size": "4B"},
+            {"name": "llama3.1:70b", "size_gb": 42.0, "tools": True, "fits": False, "parameter_size": "70B"},
+        ]
+        self.assertEqual([m["name"] for m in lm.rank(models)][:3], ["gemma4:26b", "qwen3:4b", "gemma3:27b"])
+        self.assertTrue(lm.fits(18.7, 24.0))
+        self.assertFalse(lm.fits(18.7, 12.0))
+        self.assertTrue(lm.fits(4.6, None))
+        self.assertFalse(lm.fits(9.3, None))
+        recs = lm.recommendations(8.0, {"qwen3:8b"})
+        self.assertTrue(recs and all(r["fits"] for r in recs))
+        self.assertNotIn("qwen3:8b", [r["name"] for r in recs])
+        self.assertFalse(lm.is_chat_model("nomic-embed-text:latest"))
+        self.assertEqual(lm.params_b("gemma4:e4b"), 4.0)
+
+    def test_41_auto_model_binding(self):
+        from core import local_models as lm
+
+        fake = [
+            {"name": "gemma3:4b", "size_gb": 3.3, "tools": False, "fits": True, "parameter_size": "4.3B"},
+            {"name": "qwen3:8b", "size_gb": 5.2, "tools": True, "fits": True, "parameter_size": "8B"},
+        ]
+
+        async def _installed(vram=None, max_age=20.0):
+            return list(fake)
+
+        age = self.rt.personas.get("age")
+        prev = (age.backend, age.model)
+        try:
+            age.backend, age.model = "ollama", "auto"
+            with patch.object(lm, "installed", _installed):
+                self.rt.orchestrator._auto_model_checked = 0.0
+                asyncio.run(self.rt.orchestrator.ensure_auto_model(age))
+            self.assertEqual(age.model, "qwen3:8b")
+        finally:
+            age.backend, age.model = prev
+
+    def test_42_text_tool_calls_are_recovered(self):
+        from core.llm.ollama import parse_leaked_tool_calls
+
+        allowed = {"list_dir", "read_file"}
+        raw = 'Let me look.\n```tool_call>{"name": "list_dir", "arguments": {"path": "C:\\\\Users"}}</tool_call>'
+        tcs, rest = parse_leaked_tool_calls(raw, allowed)
+        self.assertEqual([(t.name, t.arguments) for t in tcs], [("list_dir", {"path": "C:\\Users"})])
+        self.assertEqual(rest, "Let me look.")
+        tcs, _ = parse_leaked_tool_calls('```json\n{"name": "read_file", "arguments": {"path": "a"}}\n```', allowed)
+        self.assertEqual(tcs[0].name, "read_file")
+        tcs, rest = parse_leaked_tool_calls('{"name": "Bob", "arguments": {}}', allowed)
+        self.assertEqual(tcs, [])
+
+    def test_43_addons_api_and_hidden_browser_tools(self):
+        from core import components, local_models as lm
+        from core.router import select_tools_for_turn
+
+        async def _status():
+            return {"running": True, "version": "0.0-test"}
+
+        async def _installed(vram=None, max_age=20.0):
+            return [{"name": "qwen3:8b", "size_gb": 5.2, "tools": True, "vision": False, "fits": True, "parameter_size": "8B"}]
+
+        with patch.object(lm, "ollama_status", _status), patch.object(lm, "installed", _installed):
+            r = self.client.get("/api/addons")
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        self.assertEqual({c["id"] for c in d["components"]}, {"browser", "voice_out", "voice_in"})
+        self.assertEqual(d["best_model"], "qwen3:8b")
+        self.assertEqual(self.client.post("/api/addons/components/evil/install", headers=ORIGIN).status_code, 404)
+        self.assertEqual(asyncio.run(components.install("nope"))["ok"], False)
+
+        names = lambda tools: {t["function"]["name"] for t in tools}  # noqa: E731
+        with patch.object(components, "available", lambda cid, max_age=30.0: False):
+            no_browser = select_tools_for_turn(["files", "browser"], "open the website", is_remote=True)
+        self.assertFalse(any(n.startswith("browser_") for n in names(no_browser)))
+        with patch.object(components, "available", lambda cid, max_age=30.0: True):
+            with_browser = select_tools_for_turn(["files", "browser"], "open the website", is_remote=True)
+        self.assertTrue(any(n.startswith("browser_") for n in names(with_browser)))
 
     # ── cross-platform lifecycle (own registry folder — never the real one) ──
     def setUp(self):

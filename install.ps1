@@ -38,7 +38,7 @@ Write-Host ""
 Write-Host "  Blob Assistant installer - by blobidea.com" -ForegroundColor White
 Info "Install folder : $AppDir"
 Info "Your data      : $HOME\.my_assistant (never inside the install folder)"
-Info "Takes about 3-5 minutes. Please keep this window open."
+Info "Takes about 2 minutes. Please keep this window open."
 Write-Host ""
 
 # 1. Git ---------------------------------------------------------------------
@@ -106,7 +106,7 @@ if (-not (Test-Path (Join-Path $AppDir "main.py"))) { Fail "Download failed. Che
 $Venv = Join-Path $AppDir ".venv"
 $VPy = Join-Path $Venv "Scripts\python.exe"
 if (-not (Test-Path $VPy)) { Say "Creating the Python environment..."; & $Py -m venv $Venv }
-Say "Installing Python packages (about 150 MB, 1-3 minutes)..."
+Say "Installing Python packages (about 30 MB, about a minute)..."
 $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 & $VPy -m pip install --disable-pip-version-check -q --upgrade pip 2>&1 | Out-Null
 & $VPy -m pip install --disable-pip-version-check --progress-bar on -r (Join-Path $AppDir "requirements.txt") 2>&1 |
@@ -114,18 +114,6 @@ $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 $pipOk = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = $old
 if (-not $pipOk) { Fail "Installing the Python packages failed (see the lines above)." }
-
-# The agent's browser: Microsoft Edge / Chrome are used when present; otherwise fetch Playwright's Chromium
-$hasBrowser = @(
-  "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
-  "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-  "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
-) | Where-Object { $_ -and (Test-Path $_) }
-if (-not $hasBrowser) {
-  Say "Installing a browser for the agent (Chromium, ~150 MB)..."
-  & $VPy -m playwright install chromium 2>&1 | Out-Null
-}
 
 # 5. Personal folder + install marker ---------------------------------------------
 New-Item -ItemType Directory -Force -Path "$HOME\.my_assistant\personas", "$HOME\.my_assistant\playbooks" | Out-Null
