@@ -1,6 +1,6 @@
 """Blob Assistant — product identity and version (single source of truth)."""
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 PRODUCT_NAME = "Blob Assistant"
 DEVELOPER = "blobidea.com"

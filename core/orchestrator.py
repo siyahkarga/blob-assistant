@@ -20,6 +20,7 @@ import base64
 import json
 import logging
 import re
+import sys
 import time
 import uuid
 from datetime import datetime
@@ -295,6 +296,15 @@ def _language_name(code: str) -> str:
     return _LANG_NAMES.get((code or "").strip().lower()[:2], (code or "the user's language").upper())
 
 
+def _os_note() -> str:
+    """One line about the operating system so shell commands fit it."""
+    if sys.platform == "win32":
+        return "Windows (run_shell uses cmd.exe; use `powershell -NoProfile -Command \"...\"` for PowerShell)"
+    if sys.platform == "darwin":
+        return "macOS (zsh/bash, BSD tools)"
+    return "Linux (bash)"
+
+
 def _local_guided_prompt(owner: str, today: str, lang: str, model_name: str = "") -> str:
     """
     Compact system prompt for local models: numbered imperative rules + one worked example.
@@ -304,7 +314,8 @@ def _local_guided_prompt(owner: str, today: str, lang: str, model_name: str = ""
 
     lookup = "blender_api_docs, web_search" + (", ask_advisor" if advisor_available("ollama") else "")
     rules = (
-        f"You are {owner}'s software and desktop agent, running on their Linux computer with real tools. Date: {today}.\n"
+        f"You are {owner}'s software and desktop agent, running on their computer with real tools. Date: {today}. "
+        f"Operating system: {_os_note()}.\n"
         f"Always reply to the user in {_language_name(lang)}.\n\n"
         "RULES\n"
         "1. Act with tool calls, not descriptions. When the user asks you to do something, do it with tools in this turn. "
@@ -577,7 +588,7 @@ class Orchestrator:
                 f"- You have full shell (`run_shell`), code/file tools, git, web/browser, subagents (`spawn_subagent`), "
                 f"and app discovery (`discover_app_api`, `get_app_playbook`, `save_app_playbook`). If a capability is "
                 "missing from your tool list, call `load_tools`.\n"
-                f"- Blob Assistant source: `{PROJECT_ROOT}`.\n"
+                f"- Operating system: {_os_note()}. Blob Assistant source: `{PROJECT_ROOT}`.\n"
                 "- When a target app, API, path, or design decision is missing or ambiguous, use `ask_user` to show an inline "
                 "A / B / Other / Skip card instead of guessing.\n"
                 "- When you need the user to close/open an app, save a file, open a port, or confirm a checkpoint before you continue, "
@@ -603,7 +614,7 @@ class Orchestrator:
                 sections.append(
                     "[ENVIRONMENT]\n"
                     f"- Today's real date: {today}. For current web data use `web_search` or the live browser (`browser_*`).\n"
-                    f"- Blob Assistant source code: `{PROJECT_ROOT}` (`core/`, `capabilities/`, `web/`, `config/`).\n"
+                    f"- Operating system: {_os_note()}. Blob Assistant source code: `{PROJECT_ROOT}` (`core/`, `capabilities/`, `web/`, `config/`).\n"
                     f"- Reply in {_language_name(target_lang or 'tr')} (match the user's language).\n"
                     "- For unclear or missing information use `ask_user` (A/B/Other/Skip); to wait for a program to close/open or a file event use `wait_for_condition`.\n"
                     "- For rich tables/charts use `render_ui_widget` (`table`, `chart`, `metrics`, `cards`, `steps`, `kv`, `callout`) or GFM Markdown tables instead of raw HTML/SVG.\n"

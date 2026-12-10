@@ -136,9 +136,18 @@ def scan(base: Path) -> list[str]:
 
 
 def build(out: Path, with_git: bool, author: str = "") -> None:
+    # An existing release repo keeps its history: the new version becomes the next commit on top of it
+    kept_git: Path | None = None
+    if out.exists() and (out / ".git").is_dir():
+        kept_git = out.parent / f".{out.name}.git-keep"
+        if kept_git.exists():
+            shutil.rmtree(kept_git)
+        shutil.move(str(out / ".git"), str(kept_git))
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    if kept_git is not None:
+        shutil.move(str(kept_git), str(out / ".git"))
     count = 0
     for f in iter_files(ROOT):
         dst = out / f.relative_to(ROOT)
@@ -150,11 +159,14 @@ def build(out: Path, with_git: bool, author: str = "") -> None:
         print(f"❌ Release blocked — {len(problems)} problem(s):")
         for p in problems[:200]:
             print("   ", p)
-        shutil.rmtree(out)
+        for item in out.iterdir():  # never publishable; the git history (if any) stays
+            if item.name != ".git":
+                shutil.rmtree(item) if item.is_dir() else item.unlink()
         raise SystemExit(1)
     print(f"✅ Clean release tree with {count} files: {out}")
     if with_git:
-        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=out, check=True)
+        if not (out / ".git").is_dir():
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=out, check=True)
         subprocess.run(["git", "add", "-A"], cwd=out, check=True)
         ident: list[str] = []
         m = re.match(r"^\s*(.+?)\s*<([^>]+)>\s*$", author or "")
@@ -166,7 +178,7 @@ def build(out: Path, with_git: bool, author: str = "") -> None:
             check=True,
         )
         subprocess.run(["git", "tag", f"v{__version__}"], cwd=out, check=True)
-        print(f"✅ git repository initialised with tag v{__version__} (not pushed)")
+        print(f"✅ committed with tag v{__version__} (not pushed)")
 
 
 def main() -> None:

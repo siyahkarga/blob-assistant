@@ -12,7 +12,7 @@ set -euo pipefail
 
 REPO="${BLOB_ASSISTANT_REPO:-siyahkarga/blob-assistant}"
 OS="$(uname -s)"
-say() { printf '\033[1;31m▸\033[0m %s\n' "$*"; }
+say() { printf '\033[1;32m▸\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 
 # Running from a checkout? Then install in place.
@@ -81,7 +81,7 @@ fi
 # ── 3. Python environment ───────────────────────────────────────────────────
 VENV="$APP_DIR/.venv"
 [ -x "$VENV/bin/python" ] || { say "Creating Python environment…"; "$PY" -m venv "$VENV"; }
-say "Installing Python packages (this can take a few minutes)…"
+say "Installing Python packages (about 150 MB, 1–3 minutes)…"
 "$VENV/bin/python" -m pip install -q --upgrade pip
 "$VENV/bin/python" -m pip install -q -r "$APP_DIR/requirements.txt"
 

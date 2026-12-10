@@ -72,6 +72,10 @@ voice:
   stt_compute_type: "int8_float16"
   tts_turkish_engine: "auto"        # auto | chatterbox | piper | fish_s1 | fish_15
   tts_multilingual_engine: "auto"   # auto | chatterbox | piper | fish_s1 | fish_15
+  # Piper (small, CPU-only) is installed by default. The voice for a language is downloaded the first time
+  # a reply is spoken (~60 MB). Other engines (chatterbox, fish, qwen3_tts, faster-whisper STT) are detected
+  # automatically once you install them yourself.
+  piper_auto_download: true
   voice_samples_dir: "~/.my_assistant/sounds"
   chatterbox_in_process: true
   chatterbox_exaggeration: 0.5

@@ -17,7 +17,9 @@ import asyncio
 import base64
 import logging
 import re
+import os
 import shutil
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -64,11 +66,26 @@ _ELEMENT_INDEX_JS = r"""
 
 
 def _find_chrome_executable() -> str | None:
+    """An installed Chromium-based browser for the agent (Chrome, Chromium, Edge); None = Playwright's own."""
     for cand in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
         found = shutil.which(cand)
         if found:
             return found
-    for p in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+    paths = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+    if sys.platform == "darwin":
+        paths += [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ]
+    elif os.name == "nt":
+        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""), os.environ.get("LOCALAPPDATA", "")):
+            if base:
+                paths += [
+                    os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"),
+                    os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                ]
+    for p in paths:
         if Path(p).is_file():
             return p
     return None

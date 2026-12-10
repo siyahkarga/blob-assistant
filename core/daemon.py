@@ -2420,16 +2420,22 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             p_cwd = Path.home()
 
         sentinel = "__MYA_PWD_END__"
-        wrapped = f"{cmd}\n__mya_rc=$?\nprintf '\\n{sentinel}%s\\n' \"$PWD\"\nexit $__mya_rc\n"
         env = _os.environ.copy()
         env["TMPDIR"] = settings.get("app.tmp_dir", "/tmp")
         env["TERM"] = "dumb"
+        if _os.name == "nt":
+            wrapped = (
+                f"{cmd}\n$__mya_ok = $?\n$__mya_rc = if ($LASTEXITCODE) {{ $LASTEXITCODE }} elseif ($__mya_ok) {{ 0 }} else {{ 1 }}\n"
+                f"Write-Output (\"`n{sentinel}\" + (Get-Location).Path)\nexit $__mya_rc\n"
+            )
+            shell_argv = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped]
+        else:
+            wrapped = f"{cmd}\n__mya_rc=$?\nprintf '\\n{sentinel}%s\\n' \"$PWD\"\nexit $__mya_rc\n"
+            shell_argv = ["/bin/bash", "-lc", wrapped]
 
         t0 = time.monotonic()
         proc = await asyncio.create_subprocess_exec(
-            "/bin/bash",
-            "-lc",
-            wrapped,
+            *shell_argv,
             cwd=str(p_cwd),
             env=env,
             stdout=asyncio.subprocess.PIPE,

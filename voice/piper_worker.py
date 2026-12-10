@@ -16,7 +16,10 @@ import time
 import wave
 from pathlib import Path
 
-from piper_tts import PiperVoice
+try:
+    from piper_tts import PiperVoice
+except ImportError:  # piper-tts releases before the module rename
+    from piper import PiperVoice  # type: ignore[no-redef]
 
 
 def main() -> None:

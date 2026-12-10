@@ -61,7 +61,7 @@ def _desktop_gui_env() -> dict[str, str]:
                 break
         else:
             env["DISPLAY"] = ":0"
-    uid = os.getuid()
+    uid = os.getuid() if hasattr(os, "getuid") else 0
     rt_dir = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
     if Path(rt_dir).exists():
         env["XDG_RUNTIME_DIR"] = rt_dir

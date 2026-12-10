@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1
+
+- Windows: the app no longer stops at start-up on systems with a non-UTF-8 code page; commands run without
+  flashing console windows; the agent uses Microsoft Edge or Chrome (no extra Chromium download); the terminal
+  panel uses PowerShell; the agent is told which operating system it runs on.
+- Windows installer: green progress lines, visible package progress, finds Python reliably (ignores the
+  Microsoft Store stub), and no longer pauses when you click into the window.
+- Built-in voice: Piper (small, CPU only) is installed with the app. The voice for a language downloads the first
+  time a reply is spoken (~60 MB). Larger engines (faster-whisper, Chatterbox, Fish, Qwen3-TTS) are detected
+  automatically when you install them yourself — nothing heavy is installed by default.
+- macOS: the agent uses an installed Chrome, Chromium or Edge.
+
 ## 1.0.0 — first public release
 
 - New name and icon: **Blob Assistant** (by blobidea.com), version and About card in Settings, version line in the sidebar.

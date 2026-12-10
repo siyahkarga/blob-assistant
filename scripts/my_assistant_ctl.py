@@ -102,9 +102,11 @@ def find_daemon_pid() -> int | None:
 
 
 def _python() -> str:
+    """The console interpreter (python.exe, not pythonw.exe): its hidden console is inherited by the commands
+    the agent runs, so no console windows flash up on Windows."""
     if IS_WINDOWS:
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        return str(pyw if pyw.exists() else sys.executable)
+        py = Path(sys.executable).with_name("python.exe")
+        return str(py if py.exists() else sys.executable)
     return sys.executable
 
 
@@ -120,18 +122,22 @@ def start(wait: float = 120.0) -> bool:
         log_path.replace(log_path.with_suffix(".log.1"))
     _notify("Starting…")
     start_sh = ROOT / "scripts" / "start.sh"
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"  # read/write every file as UTF-8, also on Windows
+    env["PYTHONIOENCODING"] = "utf-8"
     with open(log_path, "ab") as log_fh:
         if IS_WINDOWS:
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
             subprocess.Popen(
-                [_python(), MAIN_PY], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=log_fh, stderr=subprocess.STDOUT,
-                creationflags=flags,
+                [_python(), "-X", "utf8", MAIN_PY], cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=log_fh,
+                stderr=subprocess.STDOUT, creationflags=flags, env=env,
             )
         else:
             bash = shutil.which("bash")
             cmd = [bash, str(start_sh)] if bash and start_sh.exists() else [sys.executable, MAIN_PY]
             subprocess.Popen(
                 cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=log_fh, stderr=subprocess.STDOUT, start_new_session=True,
+                env=env,
             )
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:

@@ -25,8 +25,9 @@ irm https://raw.githubusercontent.com/siyahkarga/blob-assistant/main/install.ps1
 ```
 
 The installer gets Git and Python 3.10+ if they are missing, downloads the latest release, creates a private
-Python environment, and adds a **Blob Assistant** icon (Linux: app menu + GNOME dock, macOS: Applications + Dock,
-Windows: Desktop + Start menu). Then it opens the app at `http://127.0.0.1:8090`.
+Python environment (about 150 MB of packages, a few minutes), and adds a **Blob Assistant** icon (Linux: app menu +
+GNOME dock, macOS: Applications + Dock, Windows: Desktop + Start menu). Then it opens the app at
+`http://127.0.0.1:8090`. The agent's browser uses your installed Chrome or Edge when there is one.
 
 For local models install [Ollama](https://ollama.com/download) and pull a model (for example
 `ollama pull gemma4:26b`). Remote APIs work without Ollama: add a key in **Settings → Providers & Keys**.
@@ -70,7 +71,9 @@ outside the program folder.
 - **VRAM care:** a local model stays loaded while you use it and leaves VRAM 5 minutes after the last request;
   *Local GPU OFF* unloads everything without stopping remote chats.
 - **Messaging channels (optional):** Signal, WhatsApp and Telegram.
-- **Voice (optional):** speech-to-text and several text-to-speech engines.
+- **Voice:** spoken replies with Piper (small, runs on the CPU, installed by default; the voice for a language is
+  downloaded the first time it speaks, ~60 MB). Nothing large is installed for you: speech-to-text
+  (`pip install faster-whisper`) and GPU voices such as Chatterbox are picked up automatically if you add them.
 
 ## Your data
 

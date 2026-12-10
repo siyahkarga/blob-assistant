@@ -4,7 +4,8 @@ Blob Assistant — Pluggable Multi-Engine Text-to-Speech (TTS) Router with Zero-
 Engines supported (100% LOCAL — ZERO cloud TTS calls!):
   1. `chatterbox` — In-process ChatterboxMultilingualTTS (23 langs + /sounds voice cloning, VRAM-safe!)
   2. `qwen3_tts`  — Local Qwen3-TTS Turkish (`erkamk/qwen3-tts-tiny-tr`, 199M RL, 0.84GB VRAM, /sounds voice cloning)
-  3. `piper`      — Local Piper CPU ONNX (0 MB VRAM, ~0.2s per sentence, TR/EN/DE)
+  3. `piper`      — Local Piper CPU ONNX (0 MB VRAM, ~0.2s per sentence). Installed by default; the voice for a
+                   language is downloaded the first time it is needed (~60 MB, `voice.piper_auto_download`).
   4. `fish_s1`    — Local OpenAudio S1-mini (44.1kHz, /sounds cloning + native seeds)
   5. `fish_15`    — Local Fish Speech 1.5 (lightweight 1.6GB VRAM, EN/DE/multilingual)
 """
@@ -33,10 +34,52 @@ log = logging.getLogger("my_assistant.voice.tts")
 
 FISH_REPO_V2 = Path(settings.get("app.cache_dir")) / "fish-speech"
 FISH_REPO_V15 = Path(settings.get("app.cache_dir")) / "fish-speech-15"
-FISH_VENV_PY = Path(settings.get("app.cache_dir")) / "fish_venv" / "bin" / "python"
-PIPER_VENV_PY = Path(settings.get("app.cache_dir")) / "piper_venv" / "bin" / "python"
+
+
+def _venv_python(name: str) -> Path:
+    """Interpreter of an optional engine venv in the cache folder (bin/python, or Scripts\\python.exe on Windows)."""
+    base = Path(settings.get("app.cache_dir")) / name
+    win = base / "Scripts" / "python.exe"
+    return win if os.name == "nt" or (win.exists() and not (base / "bin" / "python").exists()) else base / "bin" / "python"
+
+
+FISH_VENV_PY = _venv_python("fish_venv")
+PIPER_VENV_PY = _venv_python("piper_venv")
 PIPER_VOICES_DIR = Path(settings.get("app.cache_dir")) / "piper_voices"
-QWEN_TTS_VENV_PY = Path(settings.get("app.cache_dir")) / "qwen_tts_venv" / "bin" / "python"
+QWEN_TTS_VENV_PY = _venv_python("qwen_tts_venv")
+
+# Default Piper voice per language (rhasspy/piper-voices on Hugging Face), downloaded on first use
+PIPER_DEFAULT_VOICES = {
+    "en": "en/en_US/amy/medium/en_US-amy-medium",
+    "tr": "tr/tr_TR/dfki/medium/tr_TR-dfki-medium",
+    "de": "de/de_DE/thorsten/medium/de_DE-thorsten-medium",
+    "fr": "fr/fr_FR/siwis/medium/fr_FR-siwis-medium",
+    "es": "es/es_ES/davefx/medium/es_ES-davefx-medium",
+    "it": "it/it_IT/paola/medium/it_IT-paola-medium",
+    "pt": "pt/pt_BR/faber/medium/pt_BR-faber-medium",
+    "ru": "ru/ru_RU/irina/medium/ru_RU-irina-medium",
+    "nl": "nl/nl_NL/mls/medium/nl_NL-mls-medium",
+    "zh": "zh/zh_CN/huayan/medium/zh_CN-huayan-medium",
+    "ar": "ar/ar_JO/kareem/medium/ar_JO-kareem-medium",
+    "pl": "pl/pl_PL/gosia/medium/pl_PL-gosia-medium",
+    "uk": "uk/uk_UA/ukrainian_tts/medium/uk_UA-ukrainian_tts-medium",
+}
+PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+
+
+def piper_python() -> str | None:
+    """Python that can run the Piper worker: a dedicated piper venv if present, else this interpreter."""
+    if PIPER_VENV_PY.exists():
+        return str(PIPER_VENV_PY)
+    import importlib.util
+
+    for mod in ("piper_tts", "piper"):
+        try:
+            if importlib.util.find_spec(mod) is not None:
+                return sys.executable
+        except (ImportError, ValueError):
+            continue
+    return None
 QWEN_TTS_MODEL_DIR = Path(settings.get("app.cache_dir")) / "qwen3_tts" / "tiny_tr"
 
 # Verified transcripts for bundled voice_samples so Fish Speech S1-mini uses a consistent cloned voice
@@ -380,11 +423,12 @@ class TTSEngine:
         }
 
         # 5. Piper TTS (100% local CPU ONNX, ZERO GPU VRAM, ~0.1-0.2s per sentence!)
-        piper_ok = bool(PIPER_VENV_PY.exists() and PIPER_VOICES_DIR.exists() and any(PIPER_VOICES_DIR.glob("*.onnx")))
+        has_voices = PIPER_VOICES_DIR.exists() and any(PIPER_VOICES_DIR.glob("*.onnx"))
+        piper_ok = bool(piper_python() and (has_voices or settings.get("voice.piper_auto_download", True)))
         status["piper"] = {
             "available": piper_ok,
             "model": "piper-onnx",
-            "best_for": "Piper TTS (%100 yerel CPU, 0 VRAM, ~0.2sn anlık — TR/EN/DE)",
+            "best_for": "Piper TTS (local CPU, 0 VRAM, ~0.2 s per sentence; voices download on first use)",
         }
 
         self._probe_cache = (time.time(), status)
@@ -758,9 +802,32 @@ class TTSEngine:
             self._schedule_idle_release(18.0)
             return out_wav
 
+    async def _download_piper_voice(self, lang: str) -> Path | None:
+        """Fetch the default Piper voice for `lang` (or English) once; returns the .onnx path."""
+        if not settings.get("voice.piper_auto_download", True):
+            return None
+        rel = PIPER_DEFAULT_VOICES.get(lang) or PIPER_DEFAULT_VOICES["en"]
+        name = rel.rsplit("/", 1)[-1]
+        target = PIPER_VOICES_DIR / f"{name}.onnx"
+        if target.exists():
+            return target
+        PIPER_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+        log.info("Downloading Piper voice %s (first use)…", name)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True) as client:
+            for suffix in (".onnx.json", ".onnx"):
+                dst = PIPER_VOICES_DIR / f"{name}{suffix}"
+                tmp = dst.with_name(dst.name + ".part")
+                async with client.stream("GET", f"{PIPER_VOICES_URL}/{rel}{suffix}") as resp:
+                    resp.raise_for_status()
+                    with open(tmp, "wb") as fh:
+                        async for chunk in resp.aiter_bytes(1 << 16):
+                            fh.write(chunk)
+                os.replace(tmp, dst)
+        return target
+
     def _resolve_piper_model(self, lang: str, voice: str | None = None) -> Path:
         if not PIPER_VOICES_DIR.exists():
-            raise RuntimeError("Piper ses modelleri bulunamadı")
+            raise RuntimeError("No Piper voices installed")
         v = (voice or "").strip()
         if v.startswith("piper:"):
             stem = v.split(":", 1)[1].strip()
@@ -780,6 +847,8 @@ class TTSEngine:
         # Prefix scan by language code
         for p in sorted(PIPER_VOICES_DIR.glob(f"{lang}_*.onnx")):
             return p
+        if lang in PIPER_DEFAULT_VOICES and settings.get("voice.piper_auto_download", True):
+            raise FileNotFoundError(lang)  # caller downloads the voice for this language
         # Fallback to Turkish or first installed ONNX voice
         for fname in ("tr_TR-fahrettin-medium.onnx", "tr_TR-dfki-medium.onnx", "en_US-amy-medium.onnx"):
             p = PIPER_VOICES_DIR / fname
@@ -793,13 +862,15 @@ class TTSEngine:
     async def _ensure_piper_worker(self) -> None:
         if self._piper_proc and self._piper_proc.returncode is None:
             return
-        if not PIPER_VENV_PY.exists():
-            raise RuntimeError("Piper ortamı kurulu değil")
+        py = piper_python()
+        if not py:
+            raise RuntimeError("Piper is not installed (pip install piper-tts)")
         worker_py = Path(__file__).resolve().parent / "piper_worker.py"
         env = os.environ.copy()
         env["TMPDIR"] = settings.get("app.tmp_dir")
+        env["PYTHONUTF8"] = "1"
         self._piper_proc = await asyncio.create_subprocess_exec(
-            str(PIPER_VENV_PY),
+            py,
             str(worker_py),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -825,7 +896,12 @@ class TTSEngine:
     async def _synth_piper(self, text: str, lang: str, voice: str | None, ts: int) -> Path:
         """100% local CPU ONNX synthesis via warm persistent worker (~0.1-0.2s, 0 MB VRAM!)."""
         async with self._piper_lock:
-            model_path = self._resolve_piper_model(lang, voice)
+            try:
+                model_path = self._resolve_piper_model(lang, voice)
+            except (FileNotFoundError, RuntimeError):
+                model_path = await self._download_piper_voice(lang)
+                if model_path is None:
+                    raise RuntimeError("No Piper voice installed for this language") from None
             log.info("Piper TTS (CPU, 0 VRAM): lang=%s model=%s chars=%d", lang, model_path.name, len(text))
             await self._ensure_piper_worker()
             out_wav = self._output_dir / f"piper_{ts}.wav"

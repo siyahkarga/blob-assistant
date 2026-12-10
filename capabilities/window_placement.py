@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import subprocess
 import time
 from typing import Any
@@ -53,7 +54,7 @@ PLACED_STATE: dict[str, dict[str, Any]] = {}
 
 def _gui_env() -> dict[str, str]:
     env = os.environ.copy()
-    uid = os.getuid()
+    uid = os.getuid() if hasattr(os, "getuid") else 0
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
     if "DBUS_SESSION_BUS_ADDRESS" not in env:
         bus_sock = f"/run/user/{uid}/bus"
@@ -465,6 +466,8 @@ def get_preferred_launch_geometry() -> tuple[int, int, int, int] | None:
     Returns `(x, y, w, h)` on the non-browser monitor (or left half on 1 monitor) BEFORE spawning,
     so the window doesn't even flash onto the user's active browser screen!
     """
+    if os.name == "nt" or sys.platform == "darwin":
+        return None
     mode = str(settings.get("capabilities.window_placement", "auto") or "auto").strip().lower()
     if mode in ("off", "false", "0", "disabled", "none"):
         return None
@@ -491,6 +494,8 @@ def place_app_window(
     Place a freshly launched desktop application window according to K1–K8.
     Returns a short human-readable status note (never raises).
     """
+    if os.name == "nt" or sys.platform == "darwin":
+        return ""  # window placement uses the Linux desktop (GNOME/X11) APIs
     mode = str(settings.get("capabilities.window_placement", "auto") or "auto").strip().lower()
     if mode in ("off", "false", "0", "disabled", "none"):
         return ""

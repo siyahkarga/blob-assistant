@@ -1,4 +1,4 @@
-# My_Assistant Core Dependencies (Local-First AI Agent & Multi-Persona Hub)
+# Blob Assistant dependencies
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 pydantic>=2.7.0
@@ -13,8 +13,9 @@ ddgs>=7.0.0
 playwright>=1.45.0
 psutil>=5.9.0
 defusedxml>=0.7.1
+# Built-in voice: small CPU text-to-speech (voices download on first use)
+piper-tts>=1.3.0
 
-# Optional local voice & desktop extras (install if using local STT/TTS):
-# faster-whisper>=1.0.3
-# piper-tts>=1.2.0
-# chatterbox-tts
+# Optional, NOT installed by default (large models) — Blob Assistant detects them once you install them:
+#   speech-to-text:  pip install faster-whisper
+#   GPU voices:      pip install chatterbox-tts
