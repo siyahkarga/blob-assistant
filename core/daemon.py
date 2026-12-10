@@ -41,6 +41,9 @@ from channels.telegram_adapter import TelegramAdapter
 from channels.whatsapp_adapter import WhatsAppAdapter
 from config.settings import PROJECT_ROOT, settings
 from core.version import __version__
+
+# Changes every time the assistant process starts (open windows use it to notice a restart)
+BOOT_ID = secrets.token_hex(6)
 from core.bus import EventBus
 from core.llm.factory import LLMFactory
 from core.models import OutboundMessage
@@ -999,6 +1002,8 @@ class PinPayload(BaseModel):
 
 class ShutdownPayload(BaseModel):
     close_apps: bool = True
+    # True when the launcher restarts the assistant right away (update, "Restart"): open windows wait and reload
+    restart: bool = False
 
 
 class ChatPayload(BaseModel):
@@ -1639,7 +1644,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         from core.version import version_info
 
         cached = _CACHE.get("result") or {}
-        return {**version_info(), "install_kind": install_kind(), "update": cached}
+        return {**version_info(), "install_kind": install_kind(), "update": cached, "boot_id": BOOT_ID}
 
     @app.post("/api/system/update/check")
     async def api_system_update_check(_sess=Depends(_require_auth)):
@@ -1660,9 +1665,9 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.post("/api/system/shutdown")
     async def api_system_shutdown(payload: ShutdownPayload = ShutdownPayload(), _sess=Depends(_require_auth_or_control)):
         """Close everything the assistant started, then stop the assistant process itself."""
-        await rt.bus.publish("system_shutdown", {"phase": "closing"})
+        await rt.bus.publish("system_shutdown", {"phase": "closing", "restarting": bool(payload.restart)})
         summary = await rt.shutdown_everything(close_apps=bool(payload.close_apps))
-        await rt.bus.publish("system_shutdown", {"phase": "exiting", **summary})
+        await rt.bus.publish("system_shutdown", {"phase": "exiting", "restarting": bool(payload.restart), **summary})
 
         def _hard_exit() -> None:
             log.warning("Graceful exit took too long — forcing process exit")

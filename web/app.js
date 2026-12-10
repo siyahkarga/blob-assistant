@@ -985,9 +985,48 @@ async function confirmShutdown() {
   }
 }
 
+function waitForRestartThenReload() {
+  // The assistant is restarting (update or "Restart"): wait until a NEW server process answers, then reload
+  const oldBoot = state.versionInfo?.boot_id || "";
+  const started = Date.now();
+  let sawDown = false;
+  const tick = async () => {
+    try {
+      const r = await fetch("/api/system/version", { credentials: "same-origin", cache: "no-store" });
+      if (r.ok) {
+        const v = await r.json();
+        if ((oldBoot && v.boot_id && v.boot_id !== oldBoot) || (!oldBoot && sawDown)) {
+          location.reload();
+          return;
+        }
+      } else if (r.status === 401 && sawDown) {
+        location.reload();
+        return;
+      }
+    } catch (_) {
+      sawDown = true;
+    }
+    if (Date.now() - started > 180000 && $("shutdown-done-hint")) $("shutdown-done-hint").textContent = window.t("restart_slow");
+    setTimeout(tick, 1500);
+  };
+  setTimeout(tick, 1500);
+}
+
 function showShutdownDone(info) {
   state.shutDown = true;
   closeShutdownDialog();
+  if (info?.restarting || state.expectRestart) {
+    $("shutdown-done-title").textContent = window.t("restarting_title");
+    $("shutdown-done-hint").textContent = window.t("restarting_hint");
+    $("shutdown-done-detail").textContent = "";
+    $("shutdown-done").classList.remove("hidden");
+    try { state.ws?.close(); } catch (_) {}
+    if (!state.restartWatch) {
+      state.restartWatch = true;
+      waitForRestartThenReload();
+    }
+    return;
+  }
   const parts = [];
   const closed = [...(info?.closed_programs || []), ...(info?.background_processes || [])];
   if (closed.length) parts.push(closed.join(", "));
@@ -4134,6 +4173,16 @@ function connectWebSocket() {
     notifyActiveFocus();
     const reconnected = state.wsHasConnectedOnce;
     state.wsHasConnectedOnce = true;
+    if (reconnected && state.versionInfo?.boot_id) {
+      // The assistant restarted while this window stayed open (update, restart): load the new interface
+      try {
+        const v = await api("/api/system/version");
+        if (v.boot_id && v.boot_id !== state.versionInfo.boot_id) {
+          location.reload();
+          return;
+        }
+      } catch (_) {}
+    }
     // Sync both saved DB messages AND any still-running background LLM turn on connect/reconnect!
     if (reconnected && state.activeView === "chat") {
       try {
@@ -4199,7 +4248,10 @@ function handleLiveEvent(evt) {
   }
   if (type === "update_progress") {
     if ($("about-update-status")) $("about-update-status").textContent = data?.step || "";
-    if (data?.restarting) uiToast(window.t("about_updating"), "info", 8000);
+    if (data?.restarting) {
+      state.expectRestart = true;
+      uiToast(window.t("about_updating"), "info", 8000);
+    }
     return;
   }
   if (type === "system_shutdown") {

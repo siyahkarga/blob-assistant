@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2
+
+- Update and Restart no longer leave the window on "Blob Assistant is closed": the window shows "Restarting…",
+  waits for the new version and reloads by itself. A window that reconnects after any restart also reloads, so it
+  always runs the current interface.
+
 ## 1.1.1
 
 - Claude 5.x (Opus/Sonnet/Haiku 5.5, Fable): fixed "Invalid signature in thinking block — bound to a different

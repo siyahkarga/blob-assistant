@@ -212,7 +212,7 @@ def _unload_ollama_models() -> list[str]:
     return names
 
 
-def stop(close_apps: bool = True, quiet: bool = False) -> None:
+def stop(close_apps: bool = True, quiet: bool = False, restart: bool = False) -> None:
     pid = find_daemon_pid()
     graceful = False
     token = read_control_token()
@@ -221,7 +221,7 @@ def stop(close_apps: bool = True, quiet: bool = False) -> None:
             _http(
                 "/api/system/shutdown",
                 method="POST",
-                body={"close_apps": close_apps},
+                body={"close_apps": close_apps, "restart": restart},
                 timeout=90,
                 headers={"X-Control-Token": token},
             )
@@ -274,7 +274,7 @@ def main() -> None:
     elif args.command == "stop":
         stop(close_apps=not args.keep_apps)
     elif args.command == "restart":
-        stop(close_apps=False, quiet=True)
+        stop(close_apps=False, quiet=True, restart=True)
         if start() and not args.no_open:
             open_ui()
     else:
