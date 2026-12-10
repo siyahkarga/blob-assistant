@@ -313,6 +313,60 @@ class HarnessV25Tests(unittest.TestCase):
         self.assertEqual(payload["max_tokens"], 32000)
         self.assertLess(payload["thinking"]["budget_tokens"], 32000)
 
+    def test_08b_anthropic_thinking_bound_to_another_prefix(self):
+        """Claude 5.x rejects a thinking block whose prefix changed (e.g. load_tools added tools mid-turn)."""
+        from core.llm.remote_providers import THINKING_BINDING_BETA, AnthropicBackend
+
+        seen: list[tuple[dict, str]] = []
+        replies = iter(
+            [
+                httpx.Response(400, json={"type": "error", "error": {"type": "invalid_request_error", "message": (
+                    "messages.3.content.0: Invalid `signature` in `thinking` block. The block is bound to a different "
+                    "conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."
+                )}}),
+                httpx.Response(200, content=_sse([
+                    {"type": "message_start", "message": {"usage": {"input_tokens": 5}}},
+                    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "done"}},
+                    {"type": "content_block_stop", "index": 0},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}},
+                    {"type": "message_stop"},
+                ]), headers={"content-type": "text/event-stream"}),
+            ]
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((json.loads(request.content), request.headers.get("anthropic-beta", "")))
+            return next(replies)
+
+        ab = AnthropicBackend(api_key="k", model="claude-opus-5-5")
+        ab._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        tools = [{"type": "function", "function": {"name": "read_file", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
+        history = [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant", "content": "",
+                "tool_calls": [{"id": "toolu_A", "function": {"name": "read_file", "arguments": {"path": "a"}}}],
+                "_provider_state": {"anthropic_thinking": [{"type": "thinking", "thinking": "t", "signature": "OLD"}]},
+            },
+            {"role": "tool", "tool_call_id": "toolu_A", "content": "ok"},
+        ]
+        resp = asyncio.run(ab.chat(history, tools=tools, effort="medium"))
+        self.assertEqual(resp.content, "done")
+        first, beta = seen[0]
+        self.assertEqual(first["thinking"]["block_binding"], {"prefix_mismatch_behavior": "drop_block"})
+        self.assertIn(THINKING_BINDING_BETA, beta)
+        self.assertFalse(any(k.startswith("_") for k in first))
+        retry, _ = seen[1]
+        self.assertNotIn('"thinking", "thinking"', json.dumps(retry["messages"]))
+        self.assertFalse(any(b.get("type") == "thinking" for m in retry["messages"] if isinstance(m["content"], list) for b in m["content"]))
+
+        # An API without the binding controls: drop `block_binding` and the beta header, keep thinking
+        payload = {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}, "_betas": [THINKING_BINDING_BETA]}
+        self.assertTrue(AnthropicBackend._adapt_payload_on_400(payload, "thinking.adaptive.block_binding: Extra inputs are not permitted", "medium"))
+        self.assertEqual(payload["thinking"], {"type": "adaptive"})
+        self.assertNotIn("_betas", payload)
+
     # ── 4. OpenAI-compatible: streaming tool calls, Gemini signatures, Responses API ──
     def test_09_openai_compat_stream_and_gemini_signature(self):
         from core.llm.openai_compat import OpenAICompatBackend

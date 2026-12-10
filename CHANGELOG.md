@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- Claude 5.x (Opus/Sonnet/Haiku 5.5, Fable): fixed "Invalid signature in thinking block — bound to a different
+  conversation" errors in long agent turns. When the request changes mid-turn (new tools loaded, old tool output
+  trimmed), earlier thinking is now dropped by the API instead of failing the request (thinking binding controls);
+  if a request is still rejected, it is resent once without the old thinking blocks.
+
 ## 1.1.0
 
 - Much smaller install: about 30 MB of Python packages and nothing else — no models, no browser download, no voice

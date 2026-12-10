@@ -30,6 +30,9 @@ from core.models import ChatResponse, ToolCall
 
 log = logging.getLogger("my_assistant.llm.remote")
 
+# Lets Claude 5.x drop thinking blocks whose conversation prefix changed instead of rejecting the request
+THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+
 
 # Per-provider Effort level definitions (matched to each provider's actual capabilities)
 LOCAL_EFFORT_LEVELS: list[dict[str, Any]] = [
@@ -767,8 +770,16 @@ class AnthropicBackend(LLMBackend):
                 # `display: "summarized"` exposes the thinking summary at no extra token cost.
                 eff_clean = (effort or "medium").strip().lower()
                 eff_map = {"low": "low", "medium": "medium", "high": "high", "extra": "max", "max": "max"}
-                payload["thinking"] = {"type": "adaptive", "display": "summarized"}
+                payload["thinking"] = {
+                    "type": "adaptive",
+                    "display": "summarized",
+                    # The agent loop legitimately changes the request mid-turn (load_tools adds tools, old tool
+                    # output is pruned). Claude 5.x binds each thinking block to the exact prefix it was made
+                    # with; drop such blocks instead of failing the whole request with a 400.
+                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                }
                 payload["output_config"] = {"effort": eff_map.get(eff_clean, "medium")}
+                payload["_betas"] = [THINKING_BINDING_BETA]
             else:
                 # Anthropic requires temperature omitted when extended thinking is enabled
                 payload["thinking"] = {"type": "enabled", "budget_tokens": think_budget}
@@ -784,6 +795,22 @@ class AnthropicBackend(LLMBackend):
         """Adjust a request after a model-specific 400 (temperature, thinking mode, max_tokens). Returns True if changed."""
         err_low = err_text.lower()
         changed = False
+        th0 = payload.get("thinking")
+        if "signature" in err_low and ("thinking" in err_low or "different conversation" in err_low):
+            # A thinking block the API will not accept (bound to another prefix, altered or undecryptable):
+            # send the conversation without earlier thinking. If the model then insists on a thinking block,
+            # the next round turns thinking off for this request.
+            if AnthropicBackend._strip_thinking_blocks(payload):
+                return True
+        if (
+            "block_binding" in err_low
+            and ("extra inputs" in err_low or "not permitted" in err_low or "not supported" in err_low or "unknown" in err_low)
+            and isinstance(th0, dict)
+            and "block_binding" in th0
+        ):
+            th0.pop("block_binding", None)
+            payload.pop("_betas", None)
+            return True
         if "temperature" in err_low and "temperature" in payload:
             payload.pop("temperature", None)
             changed = True
@@ -808,6 +835,8 @@ class AnthropicBackend(LLMBackend):
             elif "thinking" in payload or "output_config" in payload:
                 payload.pop("thinking", None)
                 payload.pop("output_config", None)
+                payload.pop("_betas", None)
+                AnthropicBackend._strip_thinking_blocks(payload)
                 changed = True
         if "cache_control" in err_low:
             AnthropicBackend._strip_cache_control(payload)
@@ -819,6 +848,26 @@ class AnthropicBackend(LLMBackend):
                 th["budget_tokens"] = min(4096, th["budget_tokens"])
             changed = True
         return changed
+
+    @staticmethod
+    def _strip_thinking_blocks(payload: dict[str, Any]) -> bool:
+        """Remove every thinking / redacted_thinking block from the request messages. True if any was removed."""
+        removed = False
+        for m in payload.get("messages") or []:
+            content = m.get("content")
+            if isinstance(content, list):
+                kept = [b for b in content if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
+                if len(kept) != len(content):
+                    removed = True
+                    m["content"] = kept or [{"type": "text", "text": " "}]
+        return removed
+
+    @staticmethod
+    def _request_parts(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+        """JSON body without internal keys, plus per-request headers (beta features)."""
+        body = {k: v for k, v in payload.items() if not k.startswith("_")}
+        betas = payload.get("_betas") or []
+        return body, ({"anthropic-beta": ",".join(betas)} if betas else {})
 
     @staticmethod
     def _strip_cache_control(payload: dict[str, Any]) -> None:
@@ -837,7 +886,7 @@ class AnthropicBackend(LLMBackend):
         """One streamed /messages request. Returns (status, assembled_response, error_text, headers)."""
         import time as _time
 
-        body = dict(payload)
+        body, extra_headers = self._request_parts(payload)
         body["stream"] = True
         blocks: dict[int, dict[str, Any]] = {}
         partial_json: dict[int, list[str]] = {}
@@ -846,7 +895,7 @@ class AnthropicBackend(LLMBackend):
         t0 = _time.monotonic()
         last_emit = 0.0
         n_chunks = 0
-        async with self._client.stream("POST", f"{self.base_url}/messages", json=body) as resp:
+        async with self._client.stream("POST", f"{self.base_url}/messages", json=body, headers=extra_headers) as resp:
             if resp.status_code != 200:
                 err_body = (await resp.aread()).decode("utf-8", errors="replace")
                 return resp.status_code, {}, err_body, {k.lower(): v for k, v in resp.headers.items()}
@@ -860,6 +909,10 @@ class AnthropicBackend(LLMBackend):
                 et = ev.get("type")
                 if et == "message_start":
                     usage.update(((ev.get("message") or {}).get("usage")) or {})
+                    dropped = [t for t in ((ev.get("message") or {}).get("input_transformations") or []) if isinstance(t, dict)]
+                    if dropped:
+                        log.info("Anthropic dropped %d earlier thinking block(s): %s", len(dropped),
+                                 sorted({str(t.get("reason")) for t in dropped}))
                 elif et == "content_block_start":
                     idx = int(ev.get("index", len(blocks)))
                     cb = dict(ev.get("content_block") or {})
@@ -1021,7 +1074,8 @@ class AnthropicBackend(LLMBackend):
         while True:
             emitted = False
             try:
-                async with self._client.stream("POST", f"{self.base_url}/messages", json=payload) as resp:
+                body, extra_headers = self._request_parts(payload)
+                async with self._client.stream("POST", f"{self.base_url}/messages", json=body, headers=extra_headers) as resp:
                     if resp.status_code != 200:
                         err_body = (await resp.aread()).decode("utf-8", errors="replace")
                         if resp.status_code == 400 and adapt_rounds < 4 and self._adapt_payload_on_400(payload, err_body, effort):
