@@ -1,0 +1,20 @@
+# Python & virtualenv
+__pycache__/
+*.py[cod]
+.venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# Personal configs, databases & secrets live in ~/.my_assistant/, never in the repo
+config/local_config.yaml
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+*.key
+
+# Installer marker & local runtime folders
+.blob_install
+runs/
+tmp/

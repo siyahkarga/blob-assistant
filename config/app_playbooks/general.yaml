@@ -1,0 +1,13 @@
+app: "general"
+title: "Linux GNOME/Wayland Evrensel Uygulama Kontrol Rehberi"
+preferred_method: "layered"
+notes: |
+  Herhangi bir Linux uygulamasını kontrol ederken şu sırayı izle:
+  1. CLI / API / MCP var mı? (Örn. ffmpeg, imagemagick, libreoffice --headless, gimp -i, git, curl, MCP araçları). Varsa en hızlı ve hatasız yöntem budur.
+  2. Web uygulaması mı? Playwright tarayıcı araçlarını (browser_open, browser_click, browser_type, browser_extract) kullan.
+  3. Masaüstü GUI uygulaması mı?
+     a. `list_installed_apps` ile gerçek binary/.desktop adını bul, `launch_app` ile başlat.
+     b. `list_windows` ve `focus_window` ile pencereyi öne al.
+     c. `inspect_ui_tree` (GNOME AT-SPI) ile buton, menü ve giriş kutularının gerçek adlarını ve koordinatlarını oku.
+     d. AT-SPI yeterli değilse `gui_computer_use` ile görsel VLM döngüsünü çalıştır.
+  4. Bir program için çalışan kısayol/akış keşfedersen `save_app_playbook` ile kaydet ki bir sonraki seferde anında bil.

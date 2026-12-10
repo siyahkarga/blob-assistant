@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 1932 1932">
+  <title>Blob Assistant</title>
+  <defs>
+    <!-- The rings only show on the upper (heptagon) part, not on the stem -->
+    <clipPath id="ring-clip">
+      <polygon points="1053,47 1640,333 1892,935 1688,1553 1293,1425 639,1345 150,1408 63,762 426,216"/>
+    </clipPath>
+  </defs>
+  <rect width="1932" height="1932" fill="#141516"/>
+  <polygon fill="#8b0000"
+           points="1053,47 1640,333 1892,935 1688,1553 1293,1425 1293,1922 639,1922 639,1345 150,1408 63,762 426,216"/>
+  <g clip-path="url(#ring-clip)" fill="none" stroke="#e6e6e6" stroke-width="30">
+    <circle cx="966" cy="966" r="776"/>
+    <circle cx="966" cy="966" r="603"/>
+  </g>
+  <polygon fill="#141516" points="985,741 1133,812 1196,965 1121,1185 779,1185 741,917 833,781"/>
+</svg>

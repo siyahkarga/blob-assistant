@@ -1,0 +1,145 @@
+# Blob Assistant — portable default configuration (no machine-specific paths)
+# Put machine-specific overrides in `~/.my_assistant/config.yaml` and secrets in `~/.my_assistant.env`.
+
+app:
+  name: "Blob Assistant"
+  owner_name: "User"
+  host: "127.0.0.1"
+  port: 8090
+  data_dir: "~/.my_assistant/data"
+  tmp_dir: "~/.my_assistant/tmp"
+  cache_dir: "~/.my_assistant/cache"
+  projects_dir: "~/Documents/BlobAssistant/projects"
+  # On shutdown (UI button, dock "Shut down", SIGTERM) also close programs the AGENT opened (Blender etc.)
+  shutdown_closes_apps: true
+
+# In-app updates (Settings → About → Update). Installed copies only; development copies are never overwritten.
+update:
+  repo: "siyahkarga/blob-assistant"
+  auto_check: true
+
+# Agent-to-agent messages between chats of the same project (`send_agent_message`)
+agents:
+  # One conversation chain may bounce between agents at most this many times
+  max_message_hops: 6
+
+security:
+  require_auth: true
+  session_ttl_hours: 168
+  private_personas_pin_enabled: false
+
+llm:
+  default_backend: "ollama"
+  # "auto" automatically picks the strongest installed local Ollama chat/tool model on startup!
+  default_model: "auto"
+  ollama_url: "http://127.0.0.1:11434"
+  # Default num_ctx for unknown local models. Known families get their own size in
+  # core/llm/model_profiles.py (gemma4: 65536, qwen3.x: 32768). Per-model override example:
+  #   ollama_model_overrides: {"gemma4": {"num_ctx": 32768, "think": false}}
+  ollama_context_length: 32768
+  ollama_model_overrides: {}
+  # Model stays in VRAM while requests keep coming; unloaded this long after the LAST request finished
+  ollama_keep_alive: "5m"
+  # "auto" = use the model profile default (gemma4/qwen3 think), or force true/false
+  ollama_think: "auto"
+  # "model" = keep each model's tuned Modelfile sampling (recommended); "persona" = send persona temperature
+  ollama_sampling: "model"
+  # Read timeout in seconds. Remote calls stream, so this is the max silence between chunks.
+  timeout_seconds: 180
+  # Automatic retries for remote 429/5xx/overloaded/network errors (exponential backoff)
+  remote_max_retries: 4
+  # Optional frontier "advisor" a local model can consult when it is stuck (empty = disabled).
+  # Example: advisor_backend: "anthropic", advisor_model: "claude-sonnet-4-5"
+  advisor_backend: ""
+  advisor_model: ""
+  background_model: "auto"
+  vision_model: "auto"
+  embedding_model: "bge-m3"
+  openai_compat_url: "http://127.0.0.1:8080/v1"
+  openai_compat_model: "local-model"
+  openrouter_url: "https://openrouter.ai/api/v1"
+  openrouter_model: "anthropic/claude-sonnet-4"
+
+vram:
+  total_mb: 24564
+  auto_yield_llm_for_heavy_gpu: true
+  comfyui_idle_unload_seconds: 180
+
+voice:
+  stt_engine: "faster_whisper"      # faster_whisper | parakeet
+  stt_model: "large-v3-turbo"
+  stt_device: "auto"                # auto | cuda | cpu
+  stt_compute_type: "int8_float16"
+  tts_turkish_engine: "auto"        # auto | chatterbox | piper | fish_s1 | fish_15
+  tts_multilingual_engine: "auto"   # auto | chatterbox | piper | fish_s1 | fish_15
+  voice_samples_dir: "~/.my_assistant/sounds"
+  chatterbox_in_process: true
+  chatterbox_exaggeration: 0.5
+  chatterbox_cfg_weight: 0.5
+  chatterbox_temperature: 0.75
+
+memory:
+  encrypt_at_rest: true
+  profile_burst_messages: 8
+  profile_idle_seconds: 180
+  max_context_messages: 40
+  max_retrieved_memories: 8
+
+proactive:
+  # Optional active-chat-only autonomous check-in (OFF by default — never wakes background chats!)
+  enabled: false
+  idle_minutes: 10
+
+channels:
+  signal:
+    enabled: false
+    signal_cli_bin: "~/.signal-cli/bin/signal-cli"
+    daemon_host: "127.0.0.1"
+    daemon_port: 7583
+    dry_run: false
+  telegram:
+    enabled: false
+    mode: "bot"                     # bot | userbot | both
+    poll_interval: 1.5
+  whatsapp:
+    enabled: false
+    provider: "whatsmeow"           # whatsmeow | evolution
+    bridge_url: "http://127.0.0.1:8790"
+    min_reply_delay_sec: 1.8
+    max_reply_delay_sec: 4.5
+    default_contact_mode: "draft"   # off | draft | auto
+
+capabilities:
+  comfyui_url: "http://127.0.0.1:8188"
+  comfyui_dir: ""
+  comfyui_autostart: false
+  workflows_dir: ""
+  blender_bin: "blender"
+  blender_addon_host: "127.0.0.1"
+  blender_addon_port: 9876
+  gui_agent_max_steps: 15
+  # Close the agent's headless browser after this many minutes without any agent/UI use
+  # (x3 while the browser panel is being watched). 0 = never. Saves CPU (software WebGL) and RAM.
+  browser_idle_minutes: 10
+  gui_agent_step_delay: 1.0
+  # Smart desktop window placement: auto | off (K1-K8)
+  window_placement: "auto"
+  allowed_paths:
+    - "~"
+  # Heuristic safety net for auto mode (use Manual mode for full control)
+  approval_required_patterns:
+    - "rm\\s+-rf"
+    - "\\brm\\s+(-\\w*\\s+)*-\\w*[rR]\\w*\\s+(-\\w*\\s+)*-?\\w*f|\\brm\\s+-\\w*f\\w*[rR]"
+    - "\\bfind\\b.*\\s-delete\\b"
+    - "(curl|wget)\\b[^|]*\\|\\s*(sudo\\s+)?(ba|z)?sh\\b"
+    - ">\\s*/dev/(sd|nvme|hd)"
+    - "\\bgit\\s+(reset\\s+--hard|clean\\s+-\\w*f)"
+    - "\\bchown\\s+-R\\b"
+    - ":\\(\\)\\s*\\{"
+    - "\\bsudo\\b"
+    - "\\bmkfs\\b"
+    - "\\bdd\\s+if="
+    - "\\bshutdown\\b"
+    - "\\breboot\\b"
+    - "git\\s+push\\s+--force"
+    - "\\bchmod\\s+-R\\s+777"

@@ -1,0 +1,26 @@
+# Harici MCP (Model Context Protocol) Sunucuları
+# Buraya eklediğiniz her MCP sunucusu otomatik olarak keşfedilir ve
+# izin verilen kişiliklerin (/age, /ass) araç listesine eklenir.
+#
+# Örnekler (kullanmak için enabled: true yapın):
+servers:
+  # obs:
+  #   enabled: false
+  #   transport: "stdio"
+  #   command: ["npx", "-y", "obs-mcp-server"]
+  #   allowed_personas: ["age"]
+  #
+  # github:
+  #   enabled: false
+  #   transport: "stdio"
+  #   command: ["npx", "-y", "@modelcontextprotocol/server-github"]
+  #   env:
+  #     GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"
+  #   allowed_personas: ["age"]
+  #
+  # spotify:
+  #   enabled: false
+  #   transport: "http"
+  #   url: "http://127.0.0.1:8900/mcp"
+  #   allowed_personas: ["ass", "age"]
+  {}

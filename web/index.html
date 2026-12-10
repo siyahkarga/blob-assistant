@@ -1,0 +1,1489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Blob Assistant</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/static/icons/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/blob-assistant.svg" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+  <meta name="theme-color" content="#0d1117" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261209_31" />
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <div id="auth-overlay" class="overlay hidden">
+    <div class="auth-card">
+      <div class="auth-logo">⚡</div>
+      <h2 id="auth-title" data-i18n="auth_login_title">Sign in to Blob Assistant</h2>
+      <p id="auth-subtitle" class="muted" data-i18n="auth_subtitle">All data stays encrypted locally on your machine.</p>
+      <p id="auth-local-note" class="muted small hidden" data-i18n="auth_local_hint">Optional lock for LAN / remote access. On this PC (127.0.0.1) you can enter directly without a password.</p>
+      <input id="auth-password" type="text" class="secret-mask" data-i18n-placeholder="auth_pw_placeholder" placeholder="Admin Password" autocomplete="off" spellcheck="false" data-lpignore="true" />
+      <input id="auth-pin" type="text" class="secret-mask hidden" data-i18n-placeholder="auth_pin_placeholder" placeholder="PIN for protected personas (optional)" autocomplete="off" spellcheck="false" data-lpignore="true" />
+      <button id="auth-submit" class="btn-primary" data-i18n="auth_login_btn">Sign In</button>
+      <button id="auth-local-enter-btn" class="btn-ghost hidden" data-i18n="auth_local_continue">Continue Locally (No Password)</button>
+      <div id="auth-error" class="error-msg"></div>
+    </div>
+  </div>
+
+  <!-- Private Persona PIN Modal -->
+  <div id="pin-modal" class="overlay hidden">
+    <div class="auth-card">
+      <div class="auth-logo">🔒</div>
+      <h3 data-i18n="pin_title">Private Area PIN</h3>
+      <p class="muted" data-i18n="pin_subtitle">Enter your PIN to access this isolated persona.</p>
+      <input id="pin-verify-input" type="text" class="secret-mask" placeholder="PIN" autocomplete="off" spellcheck="false" data-lpignore="true" />
+      <div class="row-gap">
+        <button id="pin-verify-btn" class="btn-primary" data-i18n="pin_unlock">Unlock</button>
+        <button id="pin-cancel-btn" class="btn-ghost" data-i18n="cancel">Cancel</button>
+      </div>
+      <div id="pin-error" class="error-msg"></div>
+    </div>
+  </div>
+
+  <!-- Zero-Knowledge Blind Secret / Password / API Key Prompt Modal (LLM NEVER sees this!) -->
+  <div id="secret-prompt-modal" class="overlay hidden">
+    <div class="auth-card secret-modal-card" role="dialog" aria-modal="true">
+      <div class="auth-logo">🔐</div>
+      <h3>Secure Secret Input</h3>
+      <div class="secret-zk-badge">Zero-Knowledge · Hidden from LLM, chat history &amp; logs</div>
+      <p id="secret-prompt-desc" class="muted small"></p>
+      <div class="secret-env-row">
+        <span class="muted small">Injected as:</span>
+        <code id="secret-prompt-env" class="cmd-chip">$SECRET</code>
+      </div>
+      <pre id="secret-prompt-cmd" class="code-box hidden"></pre>
+      <input id="secret-prompt-input" type="text" class="secret-mask" placeholder="Enter password, token, or API key…" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
+      <label class="check-row" style="justify-content:flex-start;">
+        <input id="secret-prompt-persist" type="checkbox" />
+        <span class="small muted">Remember encrypted on local disk (AES-Fernet)</span>
+      </label>
+      <div class="row-gap mt-8">
+        <button id="secret-prompt-submit" class="btn-primary" type="button">🔐 Submit Blindly</button>
+        <button id="secret-prompt-cancel" class="btn-ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Project Modal (Clean Linear-style 2-Mode Workspace Picker) -->
+  <div id="new-project-modal" class="overlay hidden">
+    <div class="np-modal" role="dialog" aria-modal="true" aria-labelledby="np-modal-title">
+      <!-- 1. Header -->
+      <header class="np-header">
+        <div class="np-header-left">
+          <div class="np-brand-badge" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+              <path d="M19 16l.7 1.8L21.5 18.5l-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7L19 16z" />
+            </svg>
+          </div>
+          <div class="np-header-text">
+            <h3 id="np-modal-title" data-i18n="new_project_title">New Agent Project</h3>
+            <p>
+              <span data-i18n="new_project_desc">Each project gets its own folder, multiple chats, and a persistent</span>
+              <span class="np-code-pill">PROJECT.md</span>
+            </p>
+          </div>
+        </div>
+        <button id="new-proj-close-btn" class="np-icon-btn" type="button" title="Close" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+        </button>
+      </header>
+
+      <!-- 2. Body -->
+      <div class="np-body">
+        <input id="new-proj-workspace" type="hidden" value="" />
+
+        <!-- Project Name -->
+        <section class="np-field-group">
+          <div class="np-field-header">
+            <label class="np-field-label" for="new-proj-name" data-i18n="project_name_label">Project Name</label>
+            <span id="np-slug-hint" class="np-slug-hint">
+              subfolder: <span id="np-slug-val"></span>
+            </span>
+          </div>
+          <input
+            id="new-proj-name"
+            class="np-text-input"
+            type="text"
+            autocomplete="off"
+            data-i18n-placeholder="project_name_placeholder"
+            placeholder="e.g. Blob Matter Fracture Lab"
+          />
+        </section>
+
+        <!-- Workspace Location -->
+        <section class="np-field-group">
+          <div class="np-field-header">
+            <span class="np-field-label" data-i18n="workspace_dir_label">Workspace Location</span>
+            <div class="np-segmented" role="tablist">
+              <button id="np-tab-auto" class="np-seg-btn active" type="button" role="tab" aria-selected="true">Auto (Default)</button>
+              <button id="np-tab-choose" class="np-seg-btn" type="button" role="tab" aria-selected="false">Choose Folder</button>
+            </div>
+          </div>
+
+          <!-- VIEW A: Auto (Default) + Recent Directories Grid -->
+          <div id="np-view-auto" class="np-view-panel active">
+            <div id="np-default-card" class="np-default-card selected" tabindex="0" role="button">
+              <div class="np-default-card-left">
+                <div class="np-folder-badge" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
+                </div>
+                <div class="np-default-meta">
+                  <div class="np-default-title-row">
+                    <span class="np-default-title">Default projects directory</span>
+                    <span class="np-active-pill">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
+                      Selected
+                    </span>
+                  </div>
+                  <div id="np-default-path" class="np-default-path">~/Documents/BlobAssistant/projects</div>
+                </div>
+              </div>
+              <button id="np-change-default-btn" class="np-btn-subtle" type="button">Change...</button>
+            </div>
+
+            <div id="proj-recent-section" class="np-recent-section hidden">
+              <div class="np-recent-header">
+                <span class="np-recent-title">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
+                  Recent Directories
+                </span>
+                <button id="np-toggle-recent-btn" class="np-recent-toggle-btn hidden" type="button">Show all</button>
+              </div>
+              <div id="proj-recent-list" class="np-recent-grid"></div>
+            </div>
+          </div>
+
+          <!-- VIEW B: Choose Folder (Split-Pane Explorer) -->
+          <div id="np-view-choose" class="np-view-panel">
+            <div class="np-explorer-shell">
+              <!-- Left Sidebar -->
+              <aside class="np-explorer-sidebar" aria-label="Quick locations and drives">
+                <div id="np-side-recent-wrap">
+                  <div class="np-sidebar-group-title">Recent</div>
+                  <div id="np-side-recent" class="np-sidebar-list"></div>
+                </div>
+                <div>
+                  <div class="np-sidebar-group-title">Locations</div>
+                  <div id="np-side-locations" class="np-sidebar-list"></div>
+                </div>
+                <div id="np-side-drives-wrap">
+                  <div class="np-sidebar-group-title">Drives</div>
+                  <div id="np-side-drives" class="np-sidebar-list"></div>
+                </div>
+              </aside>
+
+              <!-- Right Explorer Pane -->
+              <section class="np-explorer-main">
+                <div class="np-explorer-toolbar">
+                  <button id="fs-up-btn" class="np-tool-btn" type="button" title="Up one directory">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                  </button>
+                  <nav id="fs-breadcrumbs" class="np-breadcrumbs" aria-label="Current path"></nav>
+                  <div class="np-filter-wrap">
+                    <svg class="np-filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+                    <input id="fs-filter-input" class="np-filter-input" type="text" placeholder="Filter..." />
+                  </div>
+                  <button id="fs-hidden-btn" class="np-tool-btn bordered mono" type="button" title="Toggle hidden folders" aria-pressed="false">.*</button>
+                  <button id="fs-mkdir-btn" class="np-tool-btn primary-soft" type="button" title="Create new folder">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6M9 13h6" /><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
+                    Folder
+                  </button>
+                </div>
+
+                <div id="np-folder-list" class="np-folder-list" role="listbox">
+                  <div id="np-inline-new-row" class="np-inline-new-row">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#b38cff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
+                    <input id="np-new-folder-input" class="np-inline-new-input" type="text" placeholder="New folder name..." />
+                    <button id="np-confirm-folder-btn" class="np-inline-create-btn" type="button">Create</button>
+                    <button id="np-cancel-folder-btn" class="np-icon-btn" style="width:22px;height:22px" type="button" title="Cancel">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
+                    </button>
+                  </div>
+                  <div id="fs-dir-list"></div>
+                </div>
+
+                <div class="np-explorer-status">
+                  <span>Click to select · Double-click to open</span>
+                  <div class="np-status-disk">
+                    <div class="np-status-bar-track"><div id="np-status-bar-fill" class="np-status-bar-fill" style="width:0%"></div></div>
+                    <span id="fs-status-disk" class="mono"></span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 3. Footer -->
+      <footer class="np-footer">
+        <div class="np-dest-wrap">
+          <span class="np-dest-badge" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
+          </span>
+          <span class="np-dest-label">Destination</span>
+          <span id="np-dest-preview" class="np-dest-path" title=""></span>
+          <span id="np-existing-note" class="np-existing-note hidden" title="Reads existing CLAUDE.md, AGENTS.md, README.md, .md &amp; Git status without adding any files to your folder.">✓ Reads existing .md &amp; Git · adds 0 files</span>
+        </div>
+        <div class="np-footer-actions">
+          <button id="new-proj-cancel-btn" class="np-btn-secondary" type="button" data-i18n="cancel">Cancel</button>
+          <button id="new-proj-create-btn" class="np-btn-primary" type="button" data-i18n="create_project_btn">Create Project</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Project Memory (PROJECT.md) Editor Modal -->
+  <div id="project-md-modal" class="overlay hidden">
+    <div class="auth-card xwide">
+      <div class="modal-head">
+        <div>
+          <h3 data-i18n="project_md_title">Project Memory (PROJECT.md)</h3>
+          <div id="project-md-path" class="muted small mono"></div>
+        </div>
+        <button id="project-md-close" class="btn-ghost small">✕</button>
+      </div>
+      <p class="muted small" data-i18n="project_md_desc">
+        Always read by the Agent on every turn — persists across /clear and new chats in this project.
+      </p>
+      <textarea id="project-md-editor" rows="16" class="mono-area"></textarea>
+      <div class="row-gap mt-8">
+        <button id="project-md-save" class="btn-primary" data-i18n="save">Save</button>
+        <button id="project-md-cancel" class="btn-ghost" data-i18n="close">Close</button>
+        <span id="project-md-status" class="muted small"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full Shutdown Confirmation -->
+  <div id="shutdown-modal" class="overlay hidden">
+    <div class="auth-card wide">
+      <div class="modal-head">
+        <h3>⏻ <span data-i18n="shutdown_modal_title">Shut down Blob Assistant</span></h3>
+        <button id="shutdown-cancel-x" class="btn-ghost small">✕</button>
+      </div>
+      <p class="muted small" data-i18n="shutdown_modal_desc">Everything the assistant started will be closed and all local models are removed from VRAM. Programs you opened yourself are not touched.</p>
+      <ul id="shutdown-preview" class="shutdown-preview small"></ul>
+      <label class="shutdown-check small">
+        <input id="shutdown-close-apps" type="checkbox" checked />
+        <span data-i18n="shutdown_close_apps">Also close programs the agent opened (Blender etc.) — unsaved changes there are lost</span>
+      </label>
+      <div class="row-gap mt-8">
+        <button id="shutdown-confirm" class="btn-danger">⏻ <span data-i18n="shutdown_confirm">Shut down everything</span></button>
+        <button id="shutdown-cancel" class="btn-ghost" data-i18n="cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shown after a full shutdown -->
+  <div id="shutdown-done" class="overlay hidden">
+    <div class="auth-card">
+      <div class="auth-logo">⏻</div>
+      <h3 data-i18n="shutdown_done_title">Blob Assistant is closed</h3>
+      <p id="shutdown-done-detail" class="muted small"></p>
+      <p class="muted small" data-i18n="shutdown_done_hint">To open it again, click the Blob Assistant icon in the dock. You can close this window.</p>
+    </div>
+  </div>
+
+  <!-- Dangerous Action Approval Modal -->
+  <div id="approval-modal" class="overlay hidden">
+    <div class="auth-card wide">
+      <div class="auth-logo">⚠️</div>
+      <h3 data-i18n="approval_title">High-Risk Action Approval</h3>
+      <p id="approval-reason" class="muted"></p>
+      <pre id="approval-args" class="code-box"></pre>
+      <div class="row-gap">
+        <button id="approval-accept" class="btn-success" data-i18n="approval_accept">Approve &amp; Run</button>
+        <button id="approval-reject" class="btn-danger" data-i18n="approval_reject">Reject</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightbox-modal" class="overlay hidden">
+    <div class="lightbox-wrap">
+      <button id="lightbox-close" class="btn-ghost small lightbox-close">✕</button>
+      <img id="lightbox-img" src="" alt="Preview" />
+    </div>
+  </div>
+
+  <!-- Floating Hover Image Thumbnail Preview (for image file paths mentioned in chat) -->
+  <div id="img-hover-preview" class="img-hover-preview hidden" aria-hidden="true">
+    <img id="img-hover-src" src="" alt="Hover preview" />
+    <div id="img-hover-caption" class="img-hover-caption mono"></div>
+  </div>
+
+  <!-- Pro Unified Confirm / Prompt Dialog Modal (Replaces ugly browser alert/confirm/prompt) -->
+  <div id="ui-dialog-modal" class="overlay hidden">
+    <div class="pro-dialog-card" role="dialog" aria-modal="true">
+      <div class="pro-dialog-head">
+        <span id="ui-dialog-icon" class="pro-dialog-icon">ℹ️</span>
+        <div class="pro-dialog-title-wrap">
+          <h3 id="ui-dialog-title">Confirm</h3>
+          <p id="ui-dialog-msg" class="muted small"></p>
+        </div>
+      </div>
+      <div id="ui-dialog-fields" class="stack hidden"></div>
+      <div class="pro-dialog-actions">
+        <button id="ui-dialog-cancel" class="btn-ghost small">Cancel</button>
+        <button id="ui-dialog-ok" class="btn-primary small">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Toast Notifications Stack -->
+  <div id="ui-toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Floating Per-Chat Context Menu (••• & Right-Click) -->
+  <div id="chat-context-menu" class="ctx-menu hidden" role="menu">
+    <button id="ctx-act-pin" class="ctx-item">
+      <span id="ctx-pin-label" data-i18n="chat_pin">Pin</span>
+      <span class="ctx-key">P</span>
+    </button>
+    <button id="ctx-act-unread" class="ctx-item">
+      <span id="ctx-unread-label" data-i18n="chat_unread">Mark as unread</span>
+      <span class="ctx-key">U</span>
+    </button>
+    <button id="ctx-act-rename" class="ctx-item">
+      <span data-i18n="chat_rename">Rename</span>
+      <span class="ctx-key">R</span>
+    </button>
+    <button id="ctx-act-fork" class="ctx-item">
+      <span data-i18n="chat_fork">Fork</span>
+      <span class="ctx-key">F</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button id="ctx-act-move" class="ctx-item">
+      <span data-i18n="chat_move_project">Move to project</span>
+      <span class="ctx-key">▸</span>
+    </button>
+    <div id="chat-move-submenu" class="ctx-submenu hidden"></div>
+    <button id="ctx-act-compact" class="ctx-item">
+      <span data-i18n="chat_compact">Compact (/compact)</span>
+      <span class="ctx-key">🗜</span>
+    </button>
+    <button id="ctx-act-export" class="ctx-item">
+      <span data-i18n="chat_export">Export Markdown</span>
+      <span class="ctx-key">↓</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button id="ctx-act-archive" class="ctx-item">
+      <span id="ctx-archive-label" data-i18n="chat_archive">Archive</span>
+      <span class="ctx-key">A</span>
+    </button>
+    <button id="ctx-act-delete" class="ctx-item danger">
+      <span data-i18n="delete">Delete</span>
+      <span class="ctx-key">D</span>
+    </button>
+  </div>
+
+  <!-- Floating Project Context Menu (••• & Right-Click — Images #6 & #7) -->
+  <div id="project-context-menu" class="ctx-menu pctx-menu hidden" role="menu">
+    <button id="pctx-act-open" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+        <span>Open in</span>
+      </span>
+      <span class="ctx-key">›</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button id="pctx-act-pin" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+        <span id="pctx-pin-label">Pin project</span>
+      </span>
+      <span class="ctx-key">P</span>
+    </button>
+    <button id="pctx-act-rename" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+        <span data-i18n="chat_rename">Rename</span>
+      </span>
+      <span class="ctx-key">R</span>
+    </button>
+    <button id="pctx-act-folder" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+        <span>Change folder...</span>
+      </span>
+      <span class="ctx-key"></span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button id="pctx-act-archive" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+        <span id="pctx-archive-label">Archive</span>
+      </span>
+      <span class="ctx-key">A</span>
+    </button>
+    <button id="pctx-act-delete" class="ctx-item danger" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+        <span>Delete project</span>
+      </span>
+      <span class="ctx-key">D</span>
+    </button>
+  </div>
+
+  <!-- Floating Project "Open in" Submenu (Image #7) -->
+  <div id="project-open-submenu" class="ctx-menu pctx-submenu hidden" role="menu">
+    <button id="pctx-open-fm" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico accent" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+        <span>File manager</span>
+      </span>
+      <span class="ctx-key">1</span>
+    </button>
+    <button id="pctx-open-term" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>Terminal</span>
+      </span>
+      <span class="ctx-key">2</span>
+    </button>
+    <button id="pctx-open-vscode" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span>VS Code</span>
+      </span>
+      <span class="ctx-key">3</span>
+    </button>
+    <button id="pctx-open-copy" class="ctx-item" type="button">
+      <span class="pctx-left">
+        <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+        <span>Copy path</span>
+      </span>
+      <span class="ctx-key">4</span>
+    </button>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Left Sidebar (Clean Linear Workspace Hierarchy) -->
+    <aside id="left-sidebar" class="sidebar">
+      <div class="sidebar-top-stack">
+        <div class="brand-card">
+          <div class="brand-top">
+            <div class="brand-left">
+              <span id="power-dot" class="brand-dot on"></span>
+              <img src="/static/icons/blob-assistant.svg" alt="" class="brand-logo" width="18" height="18" />
+              <span class="brand-title">Blob Assistant</span>
+            </div>
+            <button id="sidebar-power-btn" class="power-pill on" data-i18n-title="ai_power_title_on" title="AI Engine is ON. Click to switch to Standby & free 100% GPU VRAM.">
+              ⚡ <span id="sidebar-power-label" data-i18n="ai_power_on">AI ON</span>
+            </button>
+          </div>
+          <div id="gpu-mini" class="brand-sub">GPU • Loading…</div>
+          <div class="mini-vram-track"><div id="mini-vram-bar" class="mini-vram-fill" style="width:0%"></div></div>
+        </div>
+
+        <!-- Primary Action: + New Chat -->
+        <button id="footer-new-chat-btn" class="sidebar-new-chat-btn" data-i18n-title="btn_new_chat" title="New Chat">
+          <span class="snc-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="new_chat_short">New Chat</span>
+          </span>
+          <span class="kbd-badge">⌘N</span>
+        </button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Section 0: Pinned Chats (Collapsible — auto-shown when >=1 chat is pinned!) -->
+        <div id="pinned-sidebar-section" class="sidebar-section hidden">
+          <button id="pinned-toggle-btn" class="pinned-section-head" type="button">
+            <span>Pinned</span>
+            <svg id="pinned-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="pinned-chats-list" class="pinned-chats-list"></div>
+        </div>
+
+        <!-- Section 1: Projects & Chats (New Project button AT THE TOP!) -->
+        <div id="projects-sidebar-section" class="sidebar-section">
+          <div class="nav-label-row">
+            <span class="nav-label" data-i18n="nav_projects">PROJECTS</span>
+          </div>
+          <button id="btn-new-project" class="new-project-row-btn" type="button" data-i18n-title="btn_new_project" title="New Project">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+            <span data-i18n="btn_new_project">New Project</span>
+          </button>
+          <div id="projects-tree" class="projects-tree"></div>
+        </div>
+
+        <!-- Section 1.5: Standalone Projectless CHATS (Image #8 — created by + New Chat) -->
+        <div id="standalone-chats-section" class="sidebar-section hidden">
+          <div class="nav-label-row">
+            <span class="nav-label">CHATS</span>
+          </div>
+          <div id="standalone-chats-list" class="standalone-chats-list"></div>
+        </div>
+
+        <!-- Section 1.8: Collapsible Archived Projects & Chats -->
+        <div id="archived-sidebar-section" class="sidebar-section hidden">
+          <button id="archived-toggle-btn" class="pinned-section-head" type="button">
+            <span>Archived</span>
+            <span id="archived-count-pill" class="count-pill">0</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="archived-items-list" class="pinned-chats-list"></div>
+        </div>
+
+        <!-- Section 2: Contacts & Inbox (Live Contacts List) -->
+        <div id="sidebar-contacts-section" class="sidebar-section">
+          <div class="nav-label-row">
+            <button id="btn-open-inbox" class="nav-label-btn" data-view="inbox">
+              <span data-i18n="nav_contacts_inbox">CONTACTS &amp; INBOX</span>
+              <span id="draft-badge" class="badge hidden">0</span>
+            </button>
+            <button id="sidebar-inbox-open-icon" class="mini-icon-btn" data-view="inbox" data-i18n-title="open_inbox" title="Open Inbox">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            </button>
+          </div>
+          <div id="sidebar-contacts-list" class="sidebar-contacts-list"></div>
+        </div>
+      </div>
+
+      <!-- Sidebar Footer (Settings | Emergency Stop | Shut down everything) -->
+      <div class="sidebar-footer-row">
+        <button id="footer-settings-btn" class="foot-btn" data-view="settings" data-i18n-title="nav_settings" title="Settings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="nav_settings">Settings</span>
+        </button>
+        <button id="kill-switch-btn" class="foot-btn danger" data-i18n-title="emergency_stop_title" title="Immediately aborts active tasks and unloads ALL models from GPU VRAM.">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none"/></svg>
+          <span data-i18n="stop_short">Stop</span>
+        </button>
+        <button id="shutdown-btn" class="foot-btn" data-i18n-title="shutdown_title" title="Close Blob Assistant and everything it started">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
+          <span data-i18n="shutdown_short">Shut down</span>
+        </button>
+      </div>
+      <div class="sidebar-version">
+        <span id="sidebar-version-text">Blob Assistant</span> ·
+        <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a>
+        <button id="sidebar-update-badge" class="update-badge hidden" type="button" data-i18n="about_update">Update</button>
+      </div>
+    </aside>
+
+    <!-- Draggable Sidebar Resizer -->
+    <div id="resizer-sidebar" class="pane-resizer" title="Drag to resize sidebar (double-click to reset)"></div>
+
+    <!-- Main Workspace -->
+    <main class="main-panel">
+      <!-- Standby Notice Banner (shown ONLY for Local GPU chats when Local VRAM is OFF) -->
+      <div id="standby-banner" class="standby-banner hidden">
+        <span>💤 <span>Local GPU/VRAM is OFF (0 VRAM · Remote APIs remain active). Turn Local GPU ON to run Ollama models.</span></span>
+        <button id="standby-wake-btn" class="btn-primary small">Turn Local GPU ON</button>
+      </div>
+
+      <!-- VIEW 1: Persona Isolated Chat -->
+      <section id="view-chat" class="view active">
+        <header class="view-header">
+          <div class="header-left single-row">
+            <button id="sidebar-toggle-btn" class="hdr-icon-btn" type="button" title="Toggle Sidebar" aria-label="Toggle Sidebar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+            </button>
+
+            <!-- Non-Agent Persona Header -->
+            <div id="hdr-persona-crumb" class="hdr-persona-crumb hidden">
+              <span id="active-persona-emoji" class="hdr-persona-emoji">🤖</span>
+              <h1 id="active-persona-name" class="hdr-persona-name">Assistant</h1>
+              <span id="active-persona-cmd" class="cmd-chip">/ass</span>
+            </div>
+
+            <!-- Agent Clean Single-Line Breadcrumb (Design Image #5) -->
+            <div id="active-project-crumb" class="hdr-breadcrumb">
+              <button id="crumb-project-btn" class="hdr-proj-btn" type="button" title="Project workspace">
+                <svg class="hdr-folder-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+                <span id="crumb-project-name">Project</span>
+              </button>
+              <span id="crumb-sep" class="hdr-sep">/</span>
+              <span id="crumb-chat-title" class="hdr-chat-title">New Chat</span>
+
+              <button id="crumb-path-chip" class="hdr-path-chip mono hidden" type="button" title="Click to copy workspace path"></button>
+              <button id="crumb-project-md-btn" class="hdr-md-pill hidden" type="button" data-i18n-title="project_md_desc" title="Inspect or edit PROJECT.md">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span>PROJECT.md</span>
+                <span class="md-live-dot"></span>
+              </button>
+
+              <!-- Standalone Chat: + Add to Project quick dropdown -->
+              <div id="hdr-add-proj-wrap" class="popover-anchor hidden">
+                <button id="hdr-add-proj-btn" class="hdr-add-proj-pill" type="button">+ Add to Project</button>
+                <div id="hdr-add-proj-menu" class="popover-panel hdr-add-proj-menu hidden"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Minimalist Right Action Bar -->
+          <div class="header-actions">
+            <button id="btn-side-chat" class="tool-pill" type="button" data-i18n-title="side_chat_title" title="Side chat — ask about this chat without disturbing it">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+              <span data-i18n="side_chat_short">Side chat</span>
+            </button>
+            <div class="popover-anchor">
+              <button id="btn-voice-popover" class="tool-pill" title="Voice & Reply Language">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <span data-i18n="btn_voice">Voice</span>
+                <span id="voice-auto-dot" class="mini-dot hidden"></span>
+              </button>
+              <div id="voice-popover" class="popover-panel hidden">
+                <div class="popover-title" data-i18n="voice_popover_title">Voice &amp; Reply Settings</div>
+                <label class="field-label">
+                  <span data-i18n="reply_language">Reply Language</span>
+                  <select id="global-language">
+                    <option value="auto">🌐 Auto Detect</option>
+                    <option value="en">🇺🇸 English</option>
+                    <option value="tr">🇹🇷 Türkçe</option>
+                    <option value="de">🇩🇪 Deutsch</option>
+                    <option value="es">🇪🇸 Español</option>
+                    <option value="fr">🇫🇷 Français</option>
+                    <option value="it">🇮🇹 Italiano</option>
+                    <option value="pt">🇵🇹 Português</option>
+                    <option value="ru">🇷🇺 Русский</option>
+                    <option value="ja">🇯🇵 日本語</option>
+                    <option value="zh">🇨🇳 中文</option>
+                  </select>
+                </label>
+                <label class="field-label">
+                  <span data-i18n="tts_engine">Local TTS Engine</span>
+                  <select id="global-tts-engine">
+                    <option value="chatterbox">🎙️ Chatterbox (Local • Fast)</option>
+                    <option value="qwen3_tts">✨ Qwen3-TTS TR (Local • Clone)</option>
+                    <option value="piper">⚡ Piper (Local • 0 VRAM • Instant)</option>
+                    <option value="fish_s1">🐟 OpenAudio S1-mini (Local)</option>
+                    <option value="fish_15">🐠 Fish Speech 1.5 (Local)</option>
+                  </select>
+                </label>
+                <label class="field-label">
+                  <span data-i18n="voice_profile">Voice Profile</span>
+                  <select id="global-voice-profile"></select>
+                </label>
+                <label class="check-row">
+                  <input id="voice-reply-toggle" type="checkbox" />
+                  <span data-i18n="auto_speak">Auto-Speak Replies</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="popover-anchor">
+              <button id="btn-persona-facts" class="tool-pill" data-i18n-title="facts_title" title="Global Persona Memory (shared across all chats of this persona)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 2.5 1.3 4.7 3.3 6 .4.3.7.8.7 1.3V18h6v-1.7c0-.5.3-1 .7-1.3 2-1.3 3.3-3.5 3.3-6a7 7 0 0 0-7-7z"/><line x1="9" y1="22" x2="15" y2="22"/></svg>
+                <span data-i18n="btn_memory">Memory</span>
+                <span id="facts-count-badge" class="badge hidden">0</span>
+              </button>
+              <div id="facts-drawer" class="popover-panel facts-popover hidden">
+                <div class="facts-pop-head">
+                  <div>
+                    <div id="facts-drawer-title" class="popover-title" style="border:none;padding:0;" data-i18n="facts_title">Persona Memory</div>
+                    <div class="muted" style="font-size:11px;margin-top:2px;">Saved facts shared across all chats of this persona (separate from PROJECT.md).</div>
+                  </div>
+                  <button id="close-facts-drawer" class="btn-ghost small" type="button">✕</button>
+                </div>
+                <div class="facts-add-row">
+                  <input id="new-fact-input" type="text" autocomplete="off" data-i18n-placeholder="facts_placeholder" placeholder="Add persistent fact (e.g. Always render 1280x720)..." />
+                  <button id="add-fact-btn" class="btn-primary small" type="button" data-i18n="add">Add</button>
+                </div>
+                <div id="facts-list" class="facts-list"></div>
+              </div>
+            </div>
+
+            <span class="hdr-vdiv"></span>
+
+            <div class="hdr-drawer-seg">
+              <button id="btn-open-media" class="hdr-seg-btn" title="Chat Media (Input / Output)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                <span>Media</span>
+                <span id="media-count-badge" class="badge hidden">0</span>
+              </button>
+              <button id="btn-open-terminal" class="hdr-seg-btn" data-i18n-title="btn_terminal" title="Native OS Terminal">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span data-i18n="btn_terminal">Terminal</span>
+              </button>
+              <button id="btn-open-browser" class="hdr-seg-btn" data-i18n-title="btn_browser" title="Live Autonomous Browser">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span data-i18n="btn_browser">Browser</span>
+                <span id="browser-live-dot" class="mini-dot hidden"></span>
+              </button>
+              <button id="btn-tool-logs" class="hdr-seg-btn" data-i18n-title="logs_title" title="Live Agent Logs">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                <span data-i18n="btn_logs">Logs</span> <span id="log-badge" class="badge hidden">0</span>
+              </button>
+              <button id="btn-open-tools" class="hdr-seg-btn" title="Active Tools &amp; MCP Connections">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                <span>Tools</span>
+                <span id="tools-live-dot" class="mini-dot hidden"></span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <div class="chat-workspace">
+          <div class="chat-main-col">
+            <!-- Chat Stream Stage + Turn Minimap + Floating Scroll-Down -->
+            <div class="chat-stage">
+              <div class="chat-stream-wrap">
+                <div id="chat-messages" class="chat-messages"></div>
+
+                <!-- Right-Edge Conversation Turn Navigator (Minimap) -->
+                <div id="turn-minimap" class="turn-minimap hidden" aria-label="Conversation sections">
+                  <div id="minimap-ticks" class="minimap-ticks"></div>
+                  <div id="minimap-panel" class="minimap-panel">
+                    <div id="minimap-list" class="minimap-list"></div>
+                  </div>
+                  <div id="minimap-tooltip" class="minimap-tooltip hidden"></div>
+                </div>
+
+                <!-- Floating Scroll-to-Bottom Arrow -->
+                <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" data-i18n-title="scroll_bottom" title="Scroll to bottom">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Pro Bottom Composer Dock -->
+            <div class="composer-dock">
+              <!-- Optional Active-Chat Proactive Check-In Banner -->
+              <div id="proactive-nudge-banner" class="proactive-banner hidden"></div>
+
+              <!-- Live Inline Human-in-the-Loop Cards (ask_user A/B/Other/Skip + wait_for_condition Watcher) -->
+              <div id="interaction-stack" class="interaction-stack hidden"></div>
+
+              <!-- Live Multi-Step Agent Task Tracker (manage_tasks) -->
+              <div id="task-tracker-bar" class="task-tracker-bar hidden"></div>
+
+              <!-- Queued Messages Panel (Image #2 — sends automatically after agent finishes!) -->
+              <div id="queued-messages-panel" class="queued-panel hidden">
+                <button id="queued-toggle-btn" class="queued-head" type="button">
+                  <span class="queued-head-left">
+                    <span class="queued-title">Queued Messages</span>
+                    <span id="queued-count-pill" class="count-pill">0</span>
+                    <span class="queued-sub">Sends after agent finishes working</span>
+                  </span>
+                  <svg class="queued-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div id="queued-messages-list" class="queued-list"></div>
+              </div>
+
+              <div id="chat-attach-preview" class="attach-preview hidden"></div>
+
+              <!-- Interactive Slash Command Palette -->
+              <div id="slash-menu" class="slash-menu hidden"></div>
+
+              <div class="composer-pill">
+                <input id="chat-file-input" type="file" multiple class="hidden" />
+
+                <!-- Left + Action Menu -->
+                <div class="up-popover-anchor">
+                  <button id="composer-plus-btn" class="composer-icon-btn" title="Attach file, PROJECT.md, or /clear">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  </button>
+                  <div id="composer-plus-menu" class="up-popover left hidden">
+                    <button id="menu-attach-file" class="up-menu-item">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                      <div class="up-menu-text">
+                        <span class="up-menu-title" data-i18n="plus_attach">Attach image or file</span>
+                      </div>
+                    </button>
+                    <button id="menu-open-project-md" class="up-menu-item hidden">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                      <div class="up-menu-text">
+                        <span class="up-menu-title" data-i18n="plus_project_md">Edit PROJECT.md memory</span>
+                      </div>
+                    </button>
+                    <div class="up-menu-sep"></div>
+                    <button id="menu-compact-chat" class="up-menu-item">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                      <div class="up-menu-text">
+                        <span class="up-menu-title" data-i18n="plus_compact">Compact context (/compact)</span>
+                        <span class="up-menu-desc" data-i18n="plus_compact_sub">Summarizes older turns to save tokens</span>
+                      </div>
+                    </button>
+                    <button id="menu-clear-chat" class="up-menu-item">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                      <div class="up-menu-text">
+                        <span class="up-menu-title" data-i18n="plus_clear">Clear chat context (/clear)</span>
+                        <span class="up-menu-desc" data-i18n="plus_clear_sub">Saves progress to PROJECT.md first</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Auto-Grow Input -->
+                <textarea id="chat-input" rows="1" data-i18n-placeholder="composer_placeholder_v3" placeholder="Describe a task or ask a question..."></textarea>
+
+                <!-- Right Minimalist SVG Mic + Circular Send -->
+                <div class="composer-right-btns">
+                  <button id="mic-btn" class="composer-icon-btn mic-svg-btn" title="Voice Input (Local Whisper STT)">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
+                  </button>
+                  <button id="queue-send-btn" class="composer-queue-btn hidden" type="button" title="Queue message (sends when agent finishes)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                  <button id="send-btn" class="composer-send-btn" data-i18n-title="send" title="Send (Enter)">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Sub-bar: Persona Mode • Project (left)  |  Model & Effort • Permission Mode (right) -->
+              <div class="composer-subbar">
+                <div class="subbar-left">
+                  <!-- Persona Mode Picker -->
+                  <div class="up-popover-anchor">
+                    <button id="btn-persona-picker" class="subbar-btn" title="Switch isolated persona">
+                      <span id="picker-persona-emoji">🤖</span>
+                      <span id="picker-persona-label">Assistant</span>
+                      <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <div id="persona-picker-menu" class="up-popover left wide-sm hidden">
+                      <div class="up-menu-head" data-i18n="persona_mode_title">Isolated Persona · this tab</div>
+                      <div id="persona-picker-list"></div>
+                    </div>
+                  </div>
+
+                  <!-- Project Quick Picker (Agent mode) -->
+                  <div id="project-picker-wrap" class="up-popover-anchor hidden">
+                    <button id="btn-project-picker" class="subbar-btn" title="Switch project">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                      <span id="picker-project-label">Project</span>
+                      <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
+                    <div id="project-picker-menu" class="up-popover left wide-sm hidden">
+                      <div class="up-menu-head" data-i18n="nav_projects">PROJECTS</div>
+                      <div id="project-picker-list"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="subbar-right">
+                  <!-- Context Window Live Meter & /compact Popover -->
+                  <div class="up-popover-anchor">
+                    <button id="btn-context-picker" class="subbar-btn ctx-pill-btn" title="Context window usage & /compact">
+                      <svg class="ctx-ring-svg" width="16" height="16" viewBox="0 0 20 20">
+                        <circle class="ctx-ring-bg" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.2" />
+                        <circle id="ctx-ring-fill" class="ctx-ring-fill" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.2" stroke-dasharray="47.12" stroke-dashoffset="47.12" />
+                      </svg>
+                      <span id="ctx-pct-label" class="subbar-dim">0%</span>
+                    </button>
+                    <div id="context-picker-menu" class="up-popover right wide-md hidden">
+                      <div class="ctx-pop-head">
+                        <span class="up-menu-head" style="padding:0;" data-i18n="ctx_title">Context Window</span>
+                        <span id="ctx-model-tag" class="cmd-chip">gemma4:26b</span>
+                      </div>
+                      <div class="ctx-meter-wrap">
+                        <div class="ctx-bar-track"><div id="ctx-bar-fill" class="ctx-bar-fill" style="width:0%"></div></div>
+                        <div id="ctx-tokens-label" class="small muted mt-8">0 / 16,384 tokens (0%)</div>
+                      </div>
+                      <div class="ctx-stats-grid">
+                        <div class="ctx-stat-row"><span class="muted" data-i18n="ctx_system">System + PROJECT.md</span><span id="ctx-sys-tokens" class="mono">0</span></div>
+                        <div class="ctx-stat-row"><span class="muted" data-i18n="ctx_history">Chat History</span><span id="ctx-hist-tokens" class="mono">0</span></div>
+                        <div class="ctx-stat-row"><span class="muted" data-i18n="ctx_messages">Window Messages</span><span id="ctx-msg-count" class="mono">0</span></div>
+                      </div>
+                      <div class="up-menu-sep"></div>
+                      <div class="ctx-compact-box">
+                        <input id="ctx-compact-focus" type="text" data-i18n-placeholder="ctx_compact_focus" placeholder="Optional focus (e.g. keep Blender params)..." />
+                        <div class="row-gap mt-8">
+                          <button id="btn-run-compact" class="btn-primary small" style="flex:1;">⚡ <span data-i18n="ctx_compact_btn">Compact (/compact)</span></button>
+                          <button id="btn-run-clear" class="btn-ghost small">🧹 /clear</button>
+                        </div>
+                        <div id="ctx-compact-status" class="small muted mt-8"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Model & Effort Picker -->
+                  <div class="up-popover-anchor">
+                    <button id="btn-model-picker" class="subbar-btn" title="Switch local model & reasoning effort">
+                      <span id="picker-model-label" class="subbar-strong">gemma4:26b</span>
+                      <span id="picker-effort-label" class="subbar-dim">Medium</span>
+                    </button>
+                    <div id="model-picker-menu" class="up-popover right wide-lg hidden">
+                      <div class="up-menu-head" data-i18n="model_effort_title">Model &amp; Reasoning Effort</div>
+                      <div class="effort-box">
+                        <div class="effort-head-row">
+                          <span class="effort-caption" data-i18n="effort_label">Effort</span>
+                          <span id="effort-provider-tag" class="effort-prov-tag">Local</span>
+                        </div>
+                        <div id="effort-pills-wrap" class="effort-pills-dynamic"></div>
+                        <div id="effort-desc-line" class="effort-desc-line"></div>
+                        <div class="harness-row">
+                          <span class="effort-caption">Harness</span>
+                          <div id="harness-pills-wrap" class="harness-pills" role="group" aria-label="Agent harness mode">
+                            <button class="harness-pill active" data-harness="auto" type="button" title="Auto: Freehand for Remote Frontier APIs, Guided for Local Ollama">Auto</button>
+                            <button class="harness-pill" data-harness="freehand" type="button" title="Freehand: ~200-word descriptive prompt + lean core tools + live meter">Freehand</button>
+                            <button class="harness-pill" data-harness="guided" type="button" title="Guided: structured step rules + focused local tools + auto-recovery">Guided</button>
+                          </div>
+                        </div>
+                        <label class="think-toggle-row" title="Display model thought summary (0 extra tokens — Effort level controls thinking budget)">
+                          <span class="think-toggle-label">💭 Show Thinking <span class="muted small">(0 extra tokens)</span></span>
+                          <input id="toggle-show-thinking" type="checkbox" checked />
+                        </label>
+                      </div>
+                      <div class="model-src-seg" role="tablist" aria-label="Model source">
+                        <button id="model-tab-local" class="model-src-btn active" type="button" role="tab">🖥️ Local</button>
+                        <button id="model-tab-remote" class="model-src-btn" type="button" role="tab">☁️ Remote API</button>
+                      </div>
+                      <div id="quick-model-list" class="quick-model-list"></div>
+                    </div>
+                  </div>
+
+                  <!-- Permission / Execution Mode Picker (Auto / Manual / Plan) -->
+                  <div class="up-popover-anchor">
+                    <button id="btn-perm-picker" class="subbar-btn" title="Permission mode · this session">
+                      <span id="picker-perm-label" class="subbar-strong">Auto</span>
+                      <span id="picker-perm-dot" class="perm-dot auto"></span>
+                    </button>
+                    <div id="perm-picker-menu" class="up-popover right wide-md hidden">
+                      <div class="up-menu-head" data-i18n="perm_header">Permission mode · this session</div>
+                      <button class="up-menu-item perm-opt active" data-perm="auto">
+                        <div class="up-menu-text">
+                          <span class="up-menu-title" data-i18n="perm_auto">Auto</span>
+                          <span class="up-menu-desc" data-i18n="perm_auto_desc">Runs lower-risk tools automatically, asks for risky commands</span>
+                        </div>
+                        <span class="up-check">✓</span>
+                      </button>
+                      <button class="up-menu-item perm-opt" data-perm="manual">
+                        <div class="up-menu-text">
+                          <span class="up-menu-title" data-i18n="perm_manual">Manual</span>
+                          <span class="up-menu-desc" data-i18n="perm_manual_desc">Asks before file edits, shell commands, and scripts</span>
+                        </div>
+                        <span class="up-check">✓</span>
+                      </button>
+                      <button class="up-menu-item perm-opt" data-perm="plan">
+                        <div class="up-menu-text">
+                          <span class="up-menu-title" data-i18n="perm_plan">Plan</span>
+                          <span class="up-menu-desc" data-i18n="perm_plan_desc">Explores read-only and presents a plan before making changes</span>
+                        </div>
+                        <span class="up-check">✓</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Side chat: read-only conversation next to the main chat (sees it, never changes anything) -->
+          <aside id="side-chat-panel" class="side-chat-panel hidden">
+            <div class="side-chat-head">
+              <div>
+                <div class="side-chat-title" data-i18n="side_chat_short">Side chat</div>
+                <div class="muted small" data-i18n="side_chat_sub">Sees this chat · read-only · does not disturb it</div>
+              </div>
+              <button id="side-chat-close" class="btn-ghost small" type="button">✕</button>
+            </div>
+            <div id="side-chat-messages" class="side-chat-messages"></div>
+            <div class="side-chat-composer">
+              <textarea id="side-chat-input" rows="2" data-i18n-placeholder="side_chat_placeholder" placeholder="Ask about this chat…"></textarea>
+              <button id="side-chat-send" class="btn-primary small" type="button" data-i18n="send">Send</button>
+            </div>
+          </aside>
+
+          <!-- Draggable Logs Panel Resizer -->
+          <div id="resizer-logs" class="pane-resizer hidden" title="Drag to resize logs panel (double-click to reset)"></div>
+
+          <!-- Right-Side Collapsible Utility Drawer (Controlled cleanly by Top Header Media | Terminal | Browser | Logs) -->
+          <aside id="logs-panel" class="logs-panel hidden">
+            <!-- TAB 0: Chat Media Vault (Input / Output + Type Filters + Drag-to-Chat Multi-Attach) -->
+            <div id="wb-pane-media" class="wb-pane media-pane">
+              <div class="media-pane-head">
+                <div class="media-src-seg" role="tablist" aria-label="Media source">
+                  <button class="media-src-btn active" data-media-src="all" type="button">All <span id="media-cnt-all" class="m-cnt">0</span></button>
+                  <button class="media-src-btn" data-media-src="input" type="button">Input <span id="media-cnt-in" class="m-cnt">0</span></button>
+                  <button class="media-src-btn" data-media-src="output" type="button">Output <span id="media-cnt-out" class="m-cnt">0</span></button>
+                </div>
+                <button id="media-close-btn" class="drawer-icon-btn" type="button" title="Close drawer">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <div class="media-filter-bar" role="group" aria-label="Filter media by type">
+                <button class="media-type-chip active" data-media-type="all" type="button">All</button>
+                <button class="media-type-chip" data-media-type="img" type="button">Img</button>
+                <button class="media-type-chip" data-media-type="video" type="button">Video</button>
+                <button class="media-type-chip" data-media-type="zip" type="button">Zip</button>
+                <button class="media-type-chip" data-media-type="txt" type="button">Txt</button>
+                <button class="media-type-chip" data-media-type="other" type="button">Other</button>
+              </div>
+              <div class="media-view-bar">
+                <div class="media-view-seg" role="group" aria-label="View mode">
+                  <button id="media-view-grid" class="media-v-btn active" type="button" title="Thumbnail grid view">▦ Thumbs</button>
+                  <button id="media-view-list" class="media-v-btn" type="button" title="Filename-only compact list">☰ Names</button>
+                </div>
+                <div id="media-zoom-wrap" class="media-zoom-wrap" title="Resize thumbnails">
+                  <span class="muted" style="font-size:11px;">−</span>
+                  <input id="media-zoom-slider" type="range" min="88" max="220" step="8" value="132" />
+                  <span class="muted" style="font-size:11px;">+</span>
+                </div>
+              </div>
+              <div class="media-drag-hint">Drag to chat · 🔗 copies cross-project link · Checkbox for multi-select</div>
+              <div id="chat-media-list" class="media-grid"></div>
+              <div id="media-select-bar" class="media-select-bar hidden">
+                <span id="media-selected-label" class="small">0 selected</span>
+                <div class="row-gap">
+                  <button id="media-clear-select-btn" class="btn-ghost small" type="button">Clear</button>
+                  <button id="media-attach-selected-btn" class="btn-primary small" type="button">+ Attach to Chat</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 1: Live Agent Logs -->
+            <div id="wb-pane-logs" class="wb-pane active">
+              <div class="logs-panel-head">
+                <div class="drawer-head-title">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                  <span data-i18n="btn_logs">Logs</span>
+                  <span id="logs-count-pill" class="drawer-count-pill">0</span>
+                </div>
+                <div class="drawer-head-actions">
+                  <button id="logs-copy-btn" class="drawer-icon-btn" type="button" title="Copy logs">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                    <span data-i18n="copy">Copy</span>
+                  </button>
+                  <button id="logs-refresh-btn" class="drawer-icon-btn icon-only" type="button" title="Refresh logs">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                  </button>
+                  <button id="logs-clear-btn" class="drawer-icon-btn icon-only" type="button" title="Clear display">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                  </button>
+                  <button id="logs-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="logs-file-hint" class="logs-file-hint muted small"></div>
+              <div id="logs-transcript" class="logs-transcript logs-cards-list"></div>
+            </div>
+
+            <!-- TAB 2: Pure Native OS-Style Terminal (Independent of Agent Logs) -->
+            <div id="wb-pane-terminal" class="wb-pane os-terminal-pane">
+              <div class="os-term-bar">
+                <span id="term-cwd-label" class="muted small mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">~</span>
+                <div class="drawer-head-actions">
+                  <button id="term-copy-btn" class="drawer-icon-btn icon-only" type="button" title="Copy terminal text">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  </button>
+                  <button id="term-clear-btn" class="drawer-icon-btn icon-only" type="button" title="Clear (Ctrl+L)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                  </button>
+                  <button id="term-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                  <button id="term-run-btn" class="hidden" type="button">Run</button>
+                </div>
+              </div>
+              <div id="os-term-screen" class="os-term-screen" tabindex="0">
+                <div id="term-output" class="os-term-history"></div>
+                <div class="os-term-live-line">
+                  <span id="os-term-prompt" class="os-term-prompt"><span class="os-t-user">user@host</span>:<span class="os-t-cwd">~</span><span class="os-t-sym">$</span></span>
+                  <input id="term-input" name="os_shell_cmd_input" class="os-term-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: Live Autonomous Multi-Tab Chrome Browser -->
+            <div id="wb-pane-browser" class="wb-pane">
+              <div id="br-tabs-bar" class="br-tabs-bar">
+                <div id="br-tabs-strip" class="br-tabs-strip"></div>
+                <button id="br-new-tab-btn" class="br-new-tab-btn" type="button" title="New Tab">+</button>
+              </div>
+              <div class="br-toolbar">
+                <button id="br-back-btn" class="br-ico-btn" type="button" title="Back">←</button>
+                <button id="br-forward-btn" class="br-ico-btn" type="button" title="Forward">→</button>
+                <button id="br-reload-btn" class="br-ico-btn" type="button" title="Reload">↻</button>
+                <input id="br-url-input" class="br-url-pill" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="br_placeholder" placeholder="Enter URL or search query…" />
+                <button id="br-go-btn" class="br-ico-btn br-go-pill" type="button" title="Go">Go</button>
+                <span id="br-fps-pill" class="br-fps-pill hidden" title="Live binary stream FPS">60 fps</span>
+                <button id="br-gpu-btn" class="br-ico-btn" type="button" title="Browser Graphics: 0-VRAM (Click for Hardware GPU WebGL2)">⚡</button>
+                <button id="br-mute-btn" class="br-ico-btn" type="button" title="Toggle Browser Audio (Unmuted)">🔊</button>
+                <button id="br-kb-toggle-btn" class="br-ico-btn" type="button" title="Toggle manual text bar (or just click page and type)">⌨</button>
+                <button id="br-close-btn" class="br-ico-btn" type="button" title="Stop Chrome">⏹</button>
+                <button id="br-panel-close-btn" class="br-ico-btn" type="button" title="Close drawer">✕</button>
+              </div>
+              <div id="br-status-line" class="br-status-slim hidden">Browser idle</div>
+              <div id="br-stage" class="br-stage" tabindex="0">
+                <div id="br-empty" class="empty-state small" data-i18n="br_empty">Browser is idle. Enter a URL above or ask the Agent to browse any website.</div>
+                <canvas id="br-canvas" class="br-screen-canvas hidden"></canvas>
+                <img id="br-screen-img" class="br-screen-img hidden" src="" alt="Live browser view" draggable="false" />
+              </div>
+              <div id="br-type-bar" class="term-input-row hidden">
+                <input id="br-type-input" type="text" autocomplete="off" data-i18n-placeholder="br_type_placeholder" placeholder="Type into focused browser field & press Enter…" />
+                <button id="br-type-send" class="btn-ghost small" type="button">↵</button>
+              </div>
+            </div>
+
+            <!-- TAB 4: Active Tools & MCP Bridges -->
+            <div id="wb-pane-tools" class="wb-pane tools-pane">
+              <div class="logs-panel-head">
+                <div class="drawer-head-title">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                  <span>Tools &amp; MCP</span>
+                  <span id="tools-count-pill" class="drawer-count-pill">0</span>
+                </div>
+                <div class="drawer-head-actions">
+                  <button id="tools-refresh-btn" class="drawer-icon-btn icon-only" type="button" title="Refresh status">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                  </button>
+                  <button id="tools-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="tools-pane-body">
+                <div class="tools-section-label">MCP &amp; Live Bridges</div>
+                <div id="tools-bridges-list" class="tools-bridges-list"></div>
+                <div class="tools-section-label">App Playbooks</div>
+                <div id="tools-playbooks-list" class="tools-playbooks-list"></div>
+                <div class="tools-section-head">
+                  <span class="tools-section-label" style="margin:0;">Registered Tools</span>
+                  <input id="tools-filter-input" class="tools-filter-input" type="search" placeholder="Filter tools…" autocomplete="off" />
+                </div>
+                <div id="tools-groups-list" class="tools-groups-list"></div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VIEW 2: Unified Live Inbox (Signal + WhatsApp + Telegram) -->
+      <section id="view-inbox" class="view">
+        <header class="view-header">
+          <div>
+            <h1>💬 <span data-i18n="inbox_title">Contacts &amp; Live Inbox</span></h1>
+            <div class="muted small" data-i18n="inbox_sub">Signal • WhatsApp • Telegram — one-click Off / Draft / Auto</div>
+          </div>
+          <div class="row-gap">
+            <button id="inbox-back-chat-btn" class="btn-ghost small">← <span data-i18n="ed_back_chat">Back to Chat</span></button>
+            <button id="btn-add-contact" class="btn-primary small">+ <span data-i18n="add_contact">Add Contact</span></button>
+          </div>
+        </header>
+
+        <div id="drafts-panel" class="drafts-panel hidden">
+          <div class="panel-title">📝 <span data-i18n="pending_drafts">Pending Drafts</span></div>
+          <div id="drafts-list" class="drafts-list"></div>
+        </div>
+
+        <div class="inbox-grid">
+          <div id="contacts-list" class="contacts-list"></div>
+          <div id="resizer-inbox" class="pane-resizer" title="Drag to resize contacts list (double-click to reset)"></div>
+          <div id="contact-detail" class="contact-detail">
+            <div class="empty-state" data-i18n="inbox_select_contact">Select a contact to inspect messages, toggle auto-reply, and manage AI style.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: Unified Extensible Settings (Tabbed!) -->
+      <section id="view-settings" class="view">
+        <header class="view-header">
+          <div>
+            <h1>⚙️ <span data-i18n="settings_title">Settings</span></h1>
+            <div class="muted small" data-i18n="settings_sub">Configure interface language, AI power &amp; VRAM, personas, local models, and voice engines.</div>
+          </div>
+          <div class="row-gap">
+            <button id="settings-back-chat-btn" class="btn-ghost small">← <span data-i18n="ed_back_chat">Back to Chat</span></button>
+            <button id="refresh-status-btn" class="btn-ghost small">🔄 <span data-i18n="refresh">Refresh</span></button>
+          </div>
+        </header>
+
+        <!-- Extensible Settings Tabs Bar (4 Clean Tabs — Zero Scrollbar) -->
+        <div id="settings-tabs-bar" class="settings-tabs-bar">
+          <button class="settings-tab active" data-settings-tab="general">⚙️ <span data-i18n="tab_general">General</span></button>
+          <button class="settings-tab" data-settings-tab="providers">🔑 <span>Providers &amp; Keys</span></button>
+          <button class="settings-tab" data-settings-tab="personas">🎛️ <span data-i18n="tab_personas">Personas &amp; Models</span></button>
+          <button class="settings-tab" data-settings-tab="voice">🎙️ <span data-i18n="tab_voice">Voice Lab &amp; System</span></button>
+        </div>
+
+        <div class="settings-body">
+          <!-- TAB 1: General (Interface Language, Power/VRAM, PIN) -->
+          <div id="stab-general" class="settings-pane active">
+            <div class="settings-container">
+            <div class="cards-grid no-pad">
+              <div class="card about-card">
+                <div class="about-head">
+                  <img src="/static/icons/blob-assistant.svg" alt="" class="about-logo" width="44" height="44" />
+                  <div>
+                    <h3>Blob Assistant</h3>
+                    <div class="muted small"><span data-i18n="about_version">Version</span> <span id="about-version">—</span> · MIT</div>
+                  </div>
+                </div>
+                <p class="muted small">
+                  <span data-i18n="about_developed_by">Developed by</span>
+                  <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a> ·
+                  <a id="about-repo" href="https://github.com/siyahkarga/blob-assistant" target="_blank" rel="noopener noreferrer">GitHub</a>
+                </p>
+                <div id="about-update-status" class="small muted"></div>
+                <div class="row-gap mt-8">
+                  <button id="about-check-btn" class="btn-ghost small" type="button" data-i18n="about_check">Check for updates</button>
+                  <button id="about-update-btn" class="btn-primary small hidden" type="button" data-i18n="about_update">Update</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>🌐 <span data-i18n="ui_language_label">Interface Language</span></h3>
+                <p class="muted small" data-i18n="ui_language_desc">Changes the entire web UI immediately across 10 major languages.</p>
+                <select id="ui-language-select" class="mt-8"></select>
+              </div>
+
+              <div class="card">
+                <h3>⚡ <span data-i18n="power_card_title">AI Engine Power &amp; Emergency Stop</span></h3>
+                <p class="muted small" data-i18n="power_card_desc">
+                  Power OFF puts the AI stack in Standby and evicts all Ollama, TTS, Whisper &amp; ComfyUI models from GPU VRAM while keeping this UI open. Emergency Stop aborts running tasks immediately and unloads VRAM.
+                </p>
+                <div class="row-gap mt-12">
+                  <button id="settings-power-on-btn" class="btn-success small">⚡ <span data-i18n="btn_power_on">Power ON (Wake AI)</span></button>
+                  <button id="settings-power-off-btn" class="btn-danger small">💤 <span data-i18n="btn_power_off">Power OFF (Unload All VRAM)</span></button>
+                </div>
+                <div id="settings-power-status" class="small muted mt-8"></div>
+              </div>
+
+              <div class="card">
+                <h3>🔑 <span data-i18n="lock_card_title">Local Access &amp; Password Lock</span></h3>
+                <p class="muted small" data-i18n="lock_card_desc">Password login protects remote/LAN access. Keep it OFF on 127.0.0.1 for instant desktop entry, or turn it ON to lock the app.</p>
+                <div id="lock-status-text" class="small muted mt-8"></div>
+                <div class="row-gap mt-12">
+                  <button id="btn-lock-disable" class="btn-ghost small" data-i18n="lock_disable_btn">Disable Lock (Local Auto-Enter)</button>
+                  <button id="btn-lock-enable" class="btn-ghost small" data-i18n="lock_enable_btn">Enable Password Lock</button>
+                  <button id="btn-lock-now" class="btn-danger small" data-i18n="lock_now_btn">Lock / Sign Out Now</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3>🔒 <span data-i18n="pin_card_title">Protected Personas PIN</span></h3>
+                <p class="muted small" data-i18n="pin_card_desc">Require an extra PIN for personas marked as PIN protected. Save blank to disable.</p>
+                <div class="row-gap mt-8">
+                  <input id="set-pin-input" type="text" class="secret-mask" data-i18n-placeholder="pin_new_placeholder" placeholder="New PIN" autocomplete="off" spellcheck="false" data-lpignore="true" />
+                  <button id="set-pin-btn" class="btn-primary small" data-i18n="pin_save_btn">Save PIN</button>
+                  <button id="clear-pin-btn" class="btn-ghost small" data-i18n="pin_clear_btn">Disable PIN</button>
+                </div>
+                <div id="set-pin-status" class="small muted mt-8"></div>
+              </div>
+
+              <div class="card">
+                <h3>🔔 <span>Active-Chat Proactive Check-In (Optional)</span></h3>
+                <p class="muted small">
+                  Off by default. Strictly limited to the currently open chat — never touches background chats and never loads unloaded local VRAM models.
+                </p>
+                <label class="think-toggle-row mt-8">
+                  <span class="think-toggle-label">Enable Active-Chat Pulse</span>
+                  <input id="proactive-enabled-toggle" type="checkbox" />
+                </label>
+                <div class="row-gap mt-8" style="align-items:center; flex-wrap:wrap;">
+                  <label class="small muted" style="display:flex; align-items:center; gap:6px;">
+                    Idle check-in (min):
+                    <input id="proactive-idle-min" type="number" min="1" max="120" value="8" style="width:68px;" />
+                  </label>
+                  <label class="small muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                    <input id="proactive-watch-procs" type="checkbox" checked />
+                    Alert on exited dev server / process
+                  </label>
+                </div>
+                <div id="proactive-save-status" class="small muted mt-8"></div>
+              </div>
+            </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: Encrypted Providers & API Key Vault + Blind Secrets -->
+          <div id="stab-providers" class="settings-pane">
+            <div class="settings-container">
+              <div class="settings-section-intro">
+                <div>
+                  <h3>🔐 Encrypted Remote API Providers</h3>
+                  <p class="muted small">All API keys are encrypted locally at rest via AES-Fernet (SQLite vault) and never exposed to the browser or LLM.</p>
+                </div>
+              </div>
+              <div id="settings-providers-grid" class="providers-vault-grid"></div>
+
+              <div class="card mt-16">
+                <div class="ed-rk-head">
+                  <div>
+                    <h3>🛡️ Blind Terminal Secrets (`request_secret_input`)</h3>
+                    <p class="muted small">Passwords/tokens injected blindly as `$ENV_VAR` into Agent shell commands (auto-redacted from all outputs &amp; logs).</p>
+                  </div>
+                </div>
+                <div id="settings-blind-secrets-list" class="stack mt-8"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: Personas & Models (4 Distinct Clean Cards: Identity | Model+API Key | Voice TTS | System Prompt) -->
+          <div id="stab-personas" class="settings-pane">
+            <div class="settings-container">
+              <div id="editor-tabs" class="pill-row"></div>
+
+              <div class="editor-form ed-card-stack mt-12">
+                <!-- CARD 1: Persona Identity (Display Name + Emoji) -->
+                <div class="card ed-subcard">
+                  <div class="ed-section-title">1. Identity</div>
+                  <div class="ed-grid-2">
+                    <label><span data-i18n="ed_display_name">Display Name</span> <input id="ed-name" type="text" /></label>
+                    <label><span data-i18n="ed_emoji">Emoji</span> <input id="ed-emoji" type="text" /></label>
+                  </div>
+                </div>
+
+                <!-- CARD 2: Provider, Model, Reasoning & Encrypted API Key -->
+                <div class="card ed-subcard">
+                  <div class="ed-section-title">2. Model, Reasoning &amp; API Key <span class="muted small" style="font-weight:400;">(Default for new chats; each chat can also override from the bottom bar)</span></div>
+                  <div class="ed-grid-2">
+                    <label><span data-i18n="ed_backend">Provider / Backend</span>
+                      <select id="ed-backend">
+                        <option value="ollama">🖥️ Ollama (Local GPU)</option>
+                        <option value="openai_compat">🖥️ OpenAI-Compat (Local llama-server / vLLM)</option>
+                        <option value="anthropic">☁️ Anthropic Claude (Remote API)</option>
+                        <option value="gemini">☁️ Google Gemini (Remote API)</option>
+                        <option value="openai">☁️ OpenAI (Remote API)</option>
+                        <option value="openrouter">☁️ OpenRouter (Remote API)</option>
+                        <option value="deepseek">☁️ DeepSeek (Remote API)</option>
+                        <option value="xai">☁️ xAI Grok (Remote API)</option>
+                        <option value="groq">☁️ Groq (Remote API)</option>
+                        <option value="mistral">☁️ Mistral AI (Remote API)</option>
+                        <option value="custom">☁️ Custom OpenAI API (Remote)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span data-i18n="ed_model">Model (Strongest → Fastest)</span>
+                      <div class="ed-model-field-row">
+                        <select id="ed-model-select"></select>
+                        <input id="ed-model" list="installed-models-list" type="text" class="hidden" placeholder="Custom model slug…" />
+                        <datalist id="installed-models-list"></datalist>
+                      </div>
+                    </label>
+                    <div class="ed-slider-field">
+                      <div class="ed-slider-head">
+                        <span data-i18n="ed_temp">Temperature</span>
+                        <span id="ed-temp-val" class="ed-val-pill">0.5</span>
+                      </div>
+                      <div class="ed-slider-shell">
+                        <input id="ed-temp" type="range" min="0" max="1.5" step="0.05" />
+                      </div>
+                    </div>
+                    <label><span data-i18n="ed_max_tools">Max Tool Steps (0 = Pure Chat)</span>
+                      <input id="ed-max-tools" type="number" min="0" max="42" />
+                    </label>
+                  </div>
+
+                  <!-- Inline Encrypted Remote API Key Box (lives right inside the Model card!) -->
+                  <div id="ed-remote-key-panel" class="ed-remote-key-panel hidden">
+                    <div class="ed-rk-head">
+                      <div>
+                        <strong id="ed-rk-title">☁️ Remote Provider API Key</strong>
+                        <div id="ed-rk-status" class="muted small">🔐 Stored encrypted at rest (AES-Fernet)</div>
+                      </div>
+                      <div class="row-gap">
+                        <button id="ed-rk-refresh-btn" class="remote-mini-btn" type="button">↻ Sync Models</button>
+                        <button id="ed-rk-delete-btn" class="remote-mini-btn danger hidden" type="button">🗑 Remove Key</button>
+                      </div>
+                    </div>
+                    <div id="ed-rk-base-row" class="hidden">
+                      <input id="ed-rk-base-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="Custom OpenAI-compatible Base URL (e.g. https://api.example.com/v1)" />
+                    </div>
+                    <div class="remote-key-row">
+                      <input id="ed-rk-key-input" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="Paste API key…" />
+                      <button id="ed-rk-save-btn" class="btn-primary small" type="button">🔐 Save Key</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- CARD 3: Local Voice (TTS Engine + TTS Voice Profile side-by-side) -->
+                <div class="card ed-subcard">
+                  <div class="ed-section-head-row">
+                    <div class="ed-section-title" style="margin-bottom:0;">3. Voice (100% Local TTS)</div>
+                    <button id="ed-apply-tts-all-btn" class="btn-ghost small" type="button">🔊 <span data-i18n="ed_apply_all_tts">Apply TTS to All 4 Personas</span></button>
+                  </div>
+                  <div class="ed-grid-2 mt-12">
+                    <label><span data-i18n="ed_tts_engine">TTS Engine (100% Local)</span>
+                      <select id="ed-tts-engine">
+                        <option value="auto">Use Quick Voice Setting (Auto)</option>
+                        <option value="chatterbox">🎙️ Chatterbox (Local • Fast + 23 Langs)</option>
+                        <option value="qwen3_tts">✨ Qwen3-TTS TR (Local • 0.8GB VRAM • Clone)</option>
+                        <option value="piper">⚡ Piper (Local • 0 VRAM • Instant)</option>
+                        <option value="fish_s1">🐟 OpenAudio S1-mini (Local • 44.1kHz)</option>
+                        <option value="fish_15">🐠 Fish Speech 1.5 (Local • Light)</option>
+                      </select>
+                    </label>
+                    <label><span data-i18n="ed_tts_voice">TTS Voice Profile</span>
+                      <select id="ed-tts-voice"></select>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- CARD 4: Tools & System Prompt -->
+                <div class="card ed-subcard">
+                  <div class="ed-section-title">4. Capabilities &amp; System Prompt</div>
+                  <label class="full"><span data-i18n="ed_tool_groups">Tool Groups (comma-separated; blank = chat only)</span>
+                    <input id="ed-tool-groups" type="text" placeholder="files, shell, browser, blender, web, memory, mcp" />
+                  </label>
+                  <label class="full" style="margin-bottom:0;"><span data-i18n="ed_system_prompt">System Prompt (No Limits)</span>
+                    <textarea id="ed-prompt" rows="10"></textarea>
+                  </label>
+                </div>
+
+                <div class="ed-footer-bar">
+                  <button id="ed-save-btn" class="btn-primary">💾 <span data-i18n="ed_save_btn">Save &amp; Apply</span></button>
+                  <button id="ed-back-chat-btn" class="btn-ghost small">← <span data-i18n="ed_back_chat">Back to Chat</span></button>
+                  <span id="ed-save-status" class="muted small"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: Voice Lab & System -->
+          <div id="stab-voice" class="settings-pane">
+            <div class="settings-container">
+            <div class="cards-grid no-pad">
+              <div class="card">
+                <h3>🎮 <span data-i18n="gpu_card_title">GPU &amp; VRAM</span></h3>
+                <div id="vram-detail" class="muted">Loading…</div>
+                <div class="progress-track"><div id="vram-bar" class="progress-fill" style="width:0%"></div></div>
+                <div id="loaded-models-detail" class="small muted mt-8"></div>
+                <button id="btn-unload-vram-now" class="btn-ghost small mt-8">🧹 <span data-i18n="btn_unload_vram">Unload All VRAM Now</span></button>
+              </div>
+
+              <div class="card">
+                <h3>📡 <span data-i18n="channels_card_title">Messaging Channels</span></h3>
+                <div id="channels-detail" class="stack"></div>
+                <button id="btn-wa-qr" class="btn-ghost small mt-8">📱 <span data-i18n="wa_qr_btn">Show WhatsApp QR</span></button>
+                <pre id="wa-qr-box" class="code-box hidden"></pre>
+              </div>
+            </div>
+
+            <div class="card mt-16">
+              <h3>🎤 <span data-i18n="voices_card_title">Local Voice Profiles</span> (<span id="sounds-dir-label" class="small muted">~/.my_assistant/sounds</span>)</h3>
+              <p class="muted small" data-i18n="voices_card_desc">A single 6–15s clean clip clones across 23 languages; add language-specific clips if desired.</p>
+              <div id="voice-profiles-list" class="bench-results mt-8"></div>
+              <div class="row-gap mt-12">
+                <input id="voice-upload-file" type="file" accept=".mp3,.wav,.ogg,.flac,.m4a" />
+                <input id="voice-upload-name" type="text" data-i18n-placeholder="voice_name_placeholder" placeholder="Voice name (e.g. ayla or kerem)" />
+                <input id="voice-upload-lang" type="text" data-i18n-placeholder="voice_lang_placeholder" placeholder="Lang code (optional: en, tr; blank = all)" />
+                <button id="voice-upload-btn" class="btn-primary small">⬆️ <span data-i18n="voice_upload_btn">Add Voice</span></button>
+                <span id="voice-upload-status" class="small muted"></span>
+              </div>
+            </div>
+
+            <div class="card mt-16">
+              <h3>🔊 <span data-i18n="bench_card_title">Voice Lab — Local TTS Benchmark</span></h3>
+              <div class="row-gap mt-8">
+                <select id="bench-lang" style="width:auto;">
+                  <option value="en">English (EN)</option>
+                  <option value="tr">Türkçe (TR)</option>
+                  <option value="de">Deutsch (DE)</option>
+                  <option value="es">Español (ES)</option>
+                </select>
+                <input id="bench-text" type="text" data-i18n-placeholder="bench_text_placeholder" placeholder="Test sentence (leave blank for default)" />
+                <button id="bench-run-btn" class="btn-primary">▶️ <span data-i18n="bench_run_btn">Test All Engines</span></button>
+              </div>
+              <div id="bench-results" class="bench-results mt-12"></div>
+            </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/i18n.js?v=20261209_31"></script>
+  <script src="/static/widgets.js?v=20261209_31"></script>
+  <script src="/static/app.js?v=20261209_31"></script>
+</body>
+</html>

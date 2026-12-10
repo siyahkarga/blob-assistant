@@ -1,0 +1,26 @@
+{
+  "name": "Blob Assistant",
+  "short_name": "Blob Assistant",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#0f172a",
+  "description": "Local-first AI agent for local and frontier models — by blobidea.com",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icons/blob-assistant.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

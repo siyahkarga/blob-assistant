@@ -1,0 +1,420 @@
+"""
+Blob Assistant — Unified Multi-Channel Gateway & Live Inbox Manager.
+
+Bridges Signal, WhatsApp, and Telegram into the Core Orchestrator and pushes
+every incoming/outgoing message, draft, and contact update LIVE to the WebApp over WebSocket!
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from pathlib import Path
+from typing import Any
+
+from channels.base import ChannelAdapter
+from config.settings import settings
+from core.bus import EventBus
+from core.models import InboundMessage, OutboundMessage
+from core.orchestrator import Orchestrator
+from core.personas import DEFAULT_PERSONA_ID, PersonaManager
+from core.router import parse_command
+from memory.db import MemoryDB
+from voice.stt import STTEngine
+from voice.tts import TTSEngine
+
+log = logging.getLogger("my_assistant.channels")
+
+
+class ChannelManager:
+    def __init__(
+        self,
+        *,
+        db: MemoryDB,
+        orchestrator: Orchestrator,
+        personas: PersonaManager,
+        bus: EventBus,
+        stt: STTEngine,
+        tts: TTSEngine,
+    ) -> None:
+        self.db = db
+        self.orchestrator = orchestrator
+        self.personas = personas
+        self.bus = bus
+        self.stt = stt
+        self.tts = tts
+        self._adapters: dict[str, ChannelAdapter] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def register(self, adapter: ChannelAdapter) -> None:
+        self._adapters[adapter.name] = adapter
+        if hasattr(adapter, "set_inbound_handler"):
+            adapter.set_inbound_handler(self.handle_inbound)
+
+    def get_adapter(self, name: str) -> ChannelAdapter | None:
+        return self._adapters.get(name)
+
+    async def start_all(self) -> dict[str, bool]:
+        results: dict[str, bool] = {}
+        for name, adapter in self._adapters.items():
+            try:
+                ok = await adapter.start(self.handle_inbound)
+                results[name] = ok
+                log.info("Channel '%s' started=%s", name, ok)
+            except Exception as exc:
+                log.warning("Channel '%s' start failed: %s", name, exc)
+                results[name] = False
+        return results
+
+    async def stop_all(self) -> None:
+        for adapter in self._adapters.values():
+            try:
+                await adapter.stop()
+            except Exception:
+                pass
+
+    def statuses(self) -> dict[str, dict[str, Any]]:
+        return {name: a.status() for name, a in self._adapters.items()}
+
+    def _lock_for(self, key: str) -> asyncio.Lock:
+        if key not in self._locks:
+            self._locks[key] = asyncio.Lock()
+        return self._locks[key]
+
+    def get_channel_persona(self, channel: str) -> str:
+        return str(self.db.get_kv(f"active_persona:{channel}", DEFAULT_PERSONA_ID) or DEFAULT_PERSONA_ID)
+
+    def set_channel_persona(self, channel: str, persona_id: str) -> str:
+        pid = self.personas.resolve_id(persona_id) or DEFAULT_PERSONA_ID
+        self.db.set_kv(f"active_persona:{channel}", pid)
+        return pid
+
+    # ── Outbound Delivery ──────────────────────────────────────────
+
+    async def send_outbound(
+        self,
+        msg: OutboundMessage,
+        *,
+        contact_id: str | None = None,
+        sender_role: str = "agent",
+    ) -> bool:
+        adapter = self._adapters.get(msg.channel)
+        if not adapter:
+            log.warning("Cannot send: channel '%s' not registered", msg.channel)
+            return False
+
+        # Human-like delay for WhatsApp to protect account
+        if msg.channel == "whatsapp" and contact_id:
+            lo = float(settings.get("channels.whatsapp.min_reply_delay_sec", 1.8))
+            hi = float(settings.get("channels.whatsapp.max_reply_delay_sec", 4.5))
+            await asyncio.sleep(random.uniform(lo, hi))
+
+        ok = await adapter.send(msg)
+        if ok and contact_id:
+            saved = self.db.add_message(
+                scope=self.db.contact_scope(contact_id),
+                channel=msg.channel,
+                sender_role=sender_role,
+                sender_name=settings.get("app.owner_name", "User") if sender_role == "owner" else "Asistan",
+                content=msg.text or "(medya)",
+                attachment_path=str(msg.attachment_path) if msg.attachment_path else None,
+                attachment_kind=msg.attachment_kind if msg.attachment_path else None,
+            )
+            await self.bus.publish("inbox_message", {"contact_id": contact_id, "message": saved})
+        return ok
+
+    # ── Draft Approval Execution ───────────────────────────────────
+
+    async def approve_draft(self, draft_id: str, edited_text: str | None = None) -> dict[str, Any] | None:
+        draft = self.db.get_draft(draft_id)
+        if not draft or draft["status"] != "pending":
+            return None
+        final_text = edited_text.strip() if edited_text and edited_text.strip() else draft["draft_text"]
+        status = "edited" if (edited_text and edited_text.strip() != draft["draft_text"]) else "approved"
+
+        ok = await self.send_outbound(
+            OutboundMessage(
+                channel=draft["channel"],
+                target_external_id=draft["external_id"],
+                text=final_text,
+            ),
+            contact_id=draft["contact_id"],
+            sender_role="agent",
+        )
+        if not ok:
+            return None
+        resolved = self.db.resolve_draft(draft_id, status=status, edited_text=final_text)
+        await self.bus.publish("draft_resolved", resolved or {"id": draft_id, "status": status})
+        return resolved
+
+    async def reject_draft(self, draft_id: str) -> dict[str, Any] | None:
+        resolved = self.db.resolve_draft(draft_id, status="rejected")
+        if resolved:
+            await self.bus.publish("draft_resolved", resolved)
+        return resolved
+
+    # ── Unified Inbound Pipeline ───────────────────────────────────
+
+    async def handle_inbound(self, msg: InboundMessage) -> None:
+        lock_key = f"{msg.channel}:{msg.external_id}:{msg.target_external_id}"
+        async with self._lock_for(lock_key):
+            # 1. Transcribe incoming voice message via GPU STT
+            detected_lang = ""
+            if msg.audio_path and msg.audio_path.exists():
+                text, lang = await self.stt.transcribe(msg.audio_path)
+                if text:
+                    msg.text = f"{msg.text}\n{text}".strip() if msg.text else text
+                    msg.wants_voice = True
+                    detected_lang = lang
+
+            # 2. Case A: Owner sent a message directly to an external contact from their phone
+            if msg.is_from_owner and not msg.is_self_chat and msg.target_external_id:
+                await self._handle_owner_to_contact(msg, detected_lang)
+                return
+
+            # 3. Case B: Owner talking to their own assistant (Signal NTS / Telegram Admin / WA self)
+            if msg.is_self_chat or msg.is_from_owner:
+                await self._handle_owner_self(msg, detected_lang)
+                return
+
+            # 4. Case C: External contact messaged the owner on Signal / WhatsApp / Telegram
+            await self._handle_external_contact(msg, detected_lang)
+
+    async def _handle_owner_to_contact(self, msg: InboundMessage, lang: str) -> None:
+        """Passively observes the owner's own real messages to contacts so memory & style stay live!"""
+        if not msg.text and not msg.image_path:
+            return
+        contact = self.db.upsert_contact(
+            channel=msg.channel,
+            external_id=msg.target_external_id,
+            name=msg.target_name,
+            default_reply_mode="off",
+        )
+        saved = self.db.add_message(
+            scope=self.db.contact_scope(contact["id"]),
+            channel=msg.channel,
+            sender_role="owner",
+            sender_name=settings.get("app.owner_name", "User"),
+            content=msg.text or "(medya)",
+            lang=lang,
+            attachment_path=str(msg.image_path) if msg.image_path else None,
+            attachment_kind="image" if msg.image_path else None,
+        )
+        await self.bus.publish("inbox_message", {"contact_id": contact["id"], "message": saved})
+        await self.bus.publish("contact_updated", self.db.get_contact(contact["id"]) or contact)
+
+    async def _handle_owner_self(self, msg: InboundMessage, lang: str) -> None:
+        body = (msg.text or "").strip()
+        if not body and not msg.image_path:
+            return
+
+        # Parse quick slash commands (persona switches, /on, /off, /draft, /voice, /status, /reset)
+        cmd = parse_command(body, self.personas)
+        if cmd:
+            if cmd.kind == "switch_persona":
+                pid = self.set_channel_persona(msg.channel, cmd.args["persona_id"])
+                p = self.personas.get(pid)
+                if not cmd.remainder:
+                    await self.send_outbound(
+                        OutboundMessage(
+                            channel=msg.channel,
+                            target_external_id=msg.external_id,
+                            text=f"{p.emoji} **{p.name}** ({p.command}) aktif. (İzole hafıza • Model: `{p.model}`)",
+                        )
+                    )
+                    return
+                body = cmd.remainder
+            elif cmd.kind == "contact_mode":
+                updated = self.db.set_contact_reply_mode(
+                    cmd.args["name"], cmd.args["mode"], duration_minutes=cmd.args.get("duration_minutes")
+                )
+                if updated:
+                    await self.bus.publish("contact_updated", updated)
+                    txt = f"✅ {updated['name']} → `{updated['reply_mode'].upper()}`"
+                else:
+                    txt = f"⚠️ '{cmd.args['name']}' bulunamadı."
+                await self.send_outbound(
+                    OutboundMessage(channel=msg.channel, target_external_id=msg.external_id, text=txt)
+                )
+                return
+            elif cmd.kind == "contacts":
+                contacts = self.db.list_contacts()
+                lines = [
+                    f"• {c['name']} [{c['reply_mode'].upper()}] ({', '.join({i['channel'] for i in c['identities']})})"
+                    for c in contacts[:30]
+                ]
+                txt = "👥 Kişiler:\n" + ("\n".join(lines) if lines else "Kayıtlı kişi yok.")
+                await self.send_outbound(
+                    OutboundMessage(channel=msg.channel, target_external_id=msg.external_id, text=txt)
+                )
+                return
+            elif cmd.kind == "reset":
+                pid = msg.persona_id or self.get_channel_persona(msg.channel)
+                n = self.db.clear_scope_messages(self.db.persona_scope(pid))
+                p = self.personas.get(pid)
+                await self.send_outbound(
+                    OutboundMessage(
+                        channel=msg.channel,
+                        target_external_id=msg.external_id,
+                        text=f"🔄 Yalnızca {p.emoji} **{p.name}** sohbeti temizlendi ({n} mesaj). Diğer kişiliklere dokunulmadı.",
+                    )
+                )
+                return
+            elif cmd.kind == "status":
+                pid = self.get_channel_persona(msg.channel)
+                p = self.personas.get(pid)
+                gpu = self.orchestrator.vram.get_gpu_stats()
+                txt = (
+                    f"{p.emoji} Aktif Kişilik: **{p.name}** (`{p.command}`)\n"
+                    f"🧠 Model: `{p.model}` ({p.backend})\n"
+                    f"🎮 VRAM: {gpu['used_mb']}/{gpu['total_mb']} MB ({gpu['used_pct']}%)\n"
+                    "📌 Geçiş: " + " • ".join(f"`{pp.command}`" for pp in self.personas.list_personas())
+                )
+                await self.send_outbound(
+                    OutboundMessage(channel=msg.channel, target_external_id=msg.external_id, text=txt)
+                )
+                return
+            elif cmd.kind == "voice":
+                msg.wants_voice = True
+                body = cmd.remainder
+                if not body:
+                    return
+
+        pid = msg.persona_id or self.get_channel_persona(msg.channel)
+        p = self.personas.get(pid)
+        result = await self.orchestrator.chat_persona(
+            persona_id=pid,
+            user_text=body or "Bu görseli incele.",
+            channel=msg.channel,
+            image_path=msg.image_path,
+        )
+
+        # Deliver image/attachment or voice or text
+        if result.attachment and result.attachment.exists():
+            await self.send_outbound(
+                OutboundMessage(
+                    channel=msg.channel,
+                    target_external_id=msg.external_id,
+                    text=f"{p.emoji} {result.text}".strip(),
+                    attachment_path=result.attachment,
+                    attachment_kind=result.kind,
+                )
+            )
+            return
+
+        if msg.wants_voice:
+            fmt = "ogg" if msg.channel == "telegram" else "m4a"
+            audio_path, _ = await self.tts.synthesize(
+                result.text,
+                lang=lang or None,
+                engine=p.tts_engine,
+                voice=p.tts_voice,
+                output_format=fmt,
+            )
+            if audio_path:
+                await self.send_outbound(
+                    OutboundMessage(
+                        channel=msg.channel,
+                        target_external_id=msg.external_id,
+                        text="",
+                        attachment_path=audio_path,
+                        attachment_kind="audio",
+                        voice_note=True,
+                    )
+                )
+                return
+
+        prefix = f"{p.emoji} " if pid != DEFAULT_PERSONA_ID else ""
+        await self.send_outbound(
+            OutboundMessage(
+                channel=msg.channel,
+                target_external_id=msg.external_id,
+                text=f"{prefix}{result.text}".strip(),
+            )
+        )
+
+    async def _handle_external_contact(self, msg: InboundMessage, lang: str) -> None:
+        default_mode = (
+            settings.get("channels.whatsapp.default_contact_mode", "off")
+            if msg.channel == "whatsapp"
+            else "off"
+        )
+        contact = self.db.upsert_contact(
+            channel=msg.channel,
+            external_id=msg.external_id,
+            name=msg.sender_name,
+            default_reply_mode=default_mode,
+            lang=lang,
+        )
+        detected = lang or self.tts.detect_language(msg.text or "", fallback=contact.get("lang") or "tr")
+        if detected and detected != contact.get("lang"):
+            self.db.update_contact(contact["id"], lang=detected)
+
+        saved = self.db.add_message(
+            scope=self.db.contact_scope(contact["id"]),
+            channel=msg.channel,
+            sender_role="contact",
+            sender_name=contact["name"],
+            content=msg.text or "(medya)",
+            lang=detected,
+            attachment_path=str(msg.image_path) if msg.image_path else None,
+            attachment_kind="image" if msg.image_path else None,
+        )
+        await self.bus.publish("inbox_message", {"contact_id": contact["id"], "message": saved})
+        await self.bus.publish("contact_updated", self.db.get_contact(contact["id"]) or contact)
+
+        mode = contact["reply_mode"]
+        if mode == "off" or not msg.text:
+            return
+
+        reply = await self.orchestrator.generate_contact_reply(contact["id"], msg.text, lang=detected)
+        if not reply.text:
+            return
+
+        if mode == "draft":
+            draft = self.db.create_draft(
+                contact_id=contact["id"],
+                channel=msg.channel,
+                external_id=msg.external_id,
+                incoming_text=msg.text,
+                draft_text=reply.text,
+            )
+            await self.bus.publish("draft_created", draft)
+            # Also push a 1-tap approval card to Telegram admin bot if active!
+            tg = self._adapters.get("telegram")
+            if tg and hasattr(tg, "notify_admin_draft"):
+                await tg.notify_admin_draft(draft)
+            return
+
+        # AUTO mode: send directly (voice if contact sent voice)
+        if msg.wants_voice:
+            fmt = "ogg" if msg.channel == "telegram" else "m4a"
+            ass = self.personas.get("ass")
+            audio_path, _ = await self.tts.synthesize(
+                reply.text, lang=detected, engine=ass.tts_engine, voice=ass.tts_voice, output_format=fmt
+            )
+            if audio_path:
+                await self.send_outbound(
+                    OutboundMessage(
+                        channel=msg.channel,
+                        target_external_id=msg.external_id,
+                        text=reply.text,
+                        attachment_path=audio_path,
+                        attachment_kind="audio",
+                        voice_note=True,
+                    ),
+                    contact_id=contact["id"],
+                    sender_role="agent",
+                )
+                return
+
+        await self.send_outbound(
+            OutboundMessage(
+                channel=msg.channel,
+                target_external_id=msg.external_id,
+                text=reply.text,
+            ),
+            contact_id=contact["id"],
+            sender_role="agent",
+        )

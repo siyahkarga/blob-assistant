@@ -1,0 +1,7 @@
+{
+  "uuid": "my-assistant-windows@myassistant.local",
+  "name": "My_Assistant Window Placement",
+  "description": "Local GNOME Shell D-Bus bridge so My_Assistant places launched desktop apps without stealing browser focus or covering the assistant UI.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

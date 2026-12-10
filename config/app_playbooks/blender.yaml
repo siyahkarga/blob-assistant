@@ -1,0 +1,38 @@
+app: "blender"
+title: "Blender 5.3 Live MCP (localhost:9876) & Headless Control Playbook"
+preferred_method: "blender_bridge"
+detect:
+  words: ["blender", "bpy", "blend", "viewport", "cycles", "eevee", "mesh", "rig", "armature"]
+  files: ["*.blend"]
+  live:
+    tcp_port: 9876
+    require_word_hint: true
+connect:
+  first_call: "blender_scene_info"
+  if_not_running: "blender_open"
+  never:
+    - "launch_app('blender')"
+    - "run_shell ile doğrudan blender başlatma"
+    - "Görev ortasında Blender'ı kapatıp yeniden açma"
+workflow:
+  - "Önce `blender_scene_info` çağır; port 9876 kapalıysa `blender_open()` ile başlat (zaten açıksa yeniden açma)."
+  - "Emin olmadığın karmaşık simülasyon/animasyon tekniklerinde (yörünge, kısıtlar, Blender 5.x API) körü körüne deneme yapmak yerine `web_search` ile 1 kısa örnek/dokümantasyon bak."
+  - "Bir Blender eklentisi kullanmadan önce `blender_inspect_addons(query=...)` çağır; operatör adlarını asla tahmin etme."
+  - "`blender_exec_python` otomatik VIEW_3D context'i ile çalışır; her operatör dönüş değerini yazdır (`ret = bpy.ops.xxx(); print('RET:', ret)`)."
+  - "Animasyon veya fizik/kırılma simülasyonu kurduktan sonra MUTLAKA `blender_verify_animation` ile farklı karelerde gerçek hareket/yörünge açısı/parçalanma değişimini ölç ve `blender_viewport_capture(frame=...)` ile aksiyon karesinden görsel al; doğrulanmayan sonucu 'oldu' diye raporlama!"
+  - "Final render için `blender_render` (Cycles CUDA / Eevee) kullan."
+failure_signals:
+  - "CANCELLED"
+  - "poll() failed"
+  - "Traceback"
+  - "Baked nothing"
+  - "changed: false"
+done_when: "`blender_scene_info` veya `blender_viewport_capture` beklenen obje/sahne değişimini doğruluyor."
+examples:
+  - 'blender_scene_info()'
+  - 'blender_exec_python(code="import bpy\nret = bpy.ops.mesh.primitive_cube_add(location=(0,0,0))\nprint(\"RET:\", ret)")'
+notes: |
+  - Blender zaten açıksa yeniden başlatma ve iş bitince kullanıcı istemedikçe kapatma.
+  - BLENDER 5.x KRİTİK API FARKI: `action.fcurves` Blender 5.x'te KALDIRILDI! Asla `obj.animation_data.action.fcurves` yazma (`AttributeError` verir!). Linear interpolasyon için katmanlı erişim kullan:
+    `for lay in act.layers: for st in lay.strips: for cb in st.channelbags: for fc in cb.fcurves: [setattr(kp, 'interpolation', 'LINEAR') for kp in fc.keyframe_points]`
+  - Yörünge hareketi için `Empty` pivot oluşturup `obj.parent = pivot` ve pivot `rotation_euler[2]` keyframe'i ver; çarpışma/kırılma için `blender_verify_animation` ile doğrula.

@@ -1,0 +1,1 @@
+"""Blob Assistant configuration package."""

@@ -1,0 +1,16 @@
+# Changelog
+
+## 1.0.0 — first public release
+
+- New name and icon: **Blob Assistant** (by blobidea.com), version and About card in Settings, version line in the sidebar.
+- One-command installers for Linux, macOS (`install.sh`) and Windows (`install.ps1`) with app menu / Dock / Start menu icons.
+- In-app update: checks GitHub releases, updates files and packages, restarts by itself.
+- Side chat: a read-only panel next to a chat that can see it and answer questions without disturbing it.
+- Agent-to-agent messages between chats of the same project (`list_project_agents`, `send_agent_message`) with a hop limit.
+- Agent harness for local and frontier models: model profiles, output budgets, streaming, prompt caching, reasoning
+  round-trips (Anthropic, OpenAI Responses, Gemini), cross-turn transcripts, repeated-error advisor.
+- Security: origin/host guard (CSRF, cross-site WebSocket, DNS rebinding), security headers, login rate limiting,
+  no shell=True launches, hardened XML parsing, updated dependencies.
+- Process lifecycle: everything the assistant starts is tracked and closed by *Shut down*; the agent's browser closes
+  itself when idle; local models leave VRAM 5 minutes after the last request.
+- Personas: Assistant and Agent built in; personal personas and prompt changes live in `~/.my_assistant/personas/`.

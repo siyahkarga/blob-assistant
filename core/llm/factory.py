@@ -1,0 +1,288 @@
+"""
+Blob Assistant — Shared LLM Backend Factory.
+Pools local Ollama + OpenAI-compatible + Encrypted Multi-Provider Remote API clients
+(Google Gemini, OpenAI, Anthropic Claude, OpenRouter, DeepSeek, xAI Grok, Groq, Mistral, Custom).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from config.settings import settings
+from core.llm.base import LLMBackend
+from core.llm.ollama import OllamaBackend
+from core.llm.openai_compat import OpenAICompatBackend
+from core.llm.remote_providers import (
+    LOCAL_EFFORT_LEVELS,
+    REMOTE_PROVIDER_MAP,
+    REMOTE_PROVIDERS,
+    AnthropicBackend,
+    format_and_rank_models,
+    mask_api_key,
+)
+
+log = logging.getLogger("my_assistant.llm.factory")
+
+
+class LLMFactory:
+    def __init__(self, db: Any = None) -> None:
+        self._db = db
+        self._ollama: OllamaBackend | None = None
+        self._openai_compat: OpenAICompatBackend | None = None
+        self._remote_clients: dict[str, tuple[str, str, LLMBackend]] = {}
+
+    def attach_db(self, db: Any) -> None:
+        self._db = db
+
+    def _get_provider_creds(self, provider_id: str) -> tuple[str, str]:
+        """Return `(api_key, base_url)` from encrypted DB vault first, falling back to env var."""
+        spec = REMOTE_PROVIDER_MAP.get(provider_id) or {}
+        api_key = ""
+        base_url = spec.get("base_url") or ""
+        if self._db is not None:
+            rec = self._db.get_provider_secret(provider_id)
+            if rec:
+                api_key = (rec.get("api_key") or "").strip()
+                if rec.get("base_url"):
+                    base_url = rec["base_url"].strip()
+        if not api_key and spec.get("env_var"):
+            api_key = settings.env(spec["env_var"], "").strip()
+        return api_key, base_url
+
+    def invalidate_provider(self, provider_id: str) -> None:
+        self._remote_clients.pop((provider_id or "").lower(), None)
+
+    def get(self, backend_name: str = "ollama", model: str | None = None) -> LLMBackend:
+        name = (backend_name or "ollama").lower().strip()
+        if name == "ollama":
+            if self._ollama is None:
+                self._ollama = OllamaBackend(model=model or "gemma4:26b")
+            if model:
+                return _ModelBoundProxy(self._ollama, model)
+            return self._ollama
+
+        if name in ("openai_compat", "llamacpp", "llama.cpp", "vllm", "local"):
+            if self._openai_compat is None:
+                self._openai_compat = OpenAICompatBackend(
+                    name="openai_compat",
+                    base_url=settings.get("llm.openai_compat_url", "http://127.0.0.1:8080/v1"),
+                    model=settings.get("llm.openai_compat_model", "local-model"),
+                    api_key=settings.env("OPENAI_COMPAT_API_KEY", ""),
+                )
+            return _ModelBoundProxy(self._openai_compat, model or self._openai_compat.model)
+
+        if name in REMOTE_PROVIDER_MAP:
+            spec = REMOTE_PROVIDER_MAP[name]
+            api_key, base_url = self._get_provider_creds(name)
+            if not base_url:
+                raise ValueError(f"Provider '{spec['name']}' requires a Base URL.")
+            if not api_key and name != "custom":
+                raise ValueError(f"No API key saved for {spec['name']}. Enter your API key in Model Picker → Remote.")
+            cached = self._remote_clients.get(name)
+            if cached and cached[0] == api_key and cached[1] == base_url:
+                client = cached[2]
+            else:
+                default_m = (spec.get("default_models") or [{}])[0].get("name", "")
+                if spec.get("protocol") == "anthropic":
+                    client = AnthropicBackend(api_key=api_key, model=model or default_m, base_url=base_url)
+                else:
+                    client = OpenAICompatBackend(
+                        name=name,
+                        base_url=base_url,
+                        model=model or default_m,
+                        api_key=api_key,
+                        extra_headers=spec.get("extra_headers"),
+                    )
+                self._remote_clients[name] = (api_key, base_url, client)
+            return _ModelBoundProxy(client, model or client.model)
+
+        raise ValueError(f"Unknown LLM backend: {backend_name}")
+
+    async def list_remote_providers(self, *, fetch_live_for: str | None = None) -> list[dict[str, Any]]:
+        """Return safe provider status list (NEVER exposes plaintext API keys!)."""
+        out: list[dict[str, Any]] = []
+        for spec in REMOTE_PROVIDERS:
+            pid = spec["id"]
+            api_key, base_url = self._get_provider_creds(pid)
+            configured = bool(api_key) or (pid == "custom" and bool(base_url))
+            cached_models: list[dict[str, Any]] = []
+            if self._db is not None:
+                rec = self._db.get_provider_secret(pid)
+                if rec and isinstance(rec.get("models"), list):
+                    cached_models = rec["models"]
+
+            models: list[dict[str, Any]] = []
+            if configured:
+                if fetch_live_for == pid:
+                    try:
+                        client = self.get(pid)
+                        live = await client.list_models()
+                        if live:
+                            # Live API catalog is the source of truth — format clean labels & rank strongest first!
+                            models = format_and_rank_models(pid, live[:120])
+                            if self._db is not None:
+                                self._db.update_provider_models_cache(pid, models)
+                    except Exception as exc:
+                        log.warning("Live model list fetch failed for %s: %s", pid, exc)
+                if not models:
+                    # Also normalize & re-rank any previously cached models so stale date IDs clean up immediately!
+                    raw_cached = cached_models or list(spec.get("default_models") or [])
+                    models = format_and_rank_models(pid, raw_cached)
+
+            out.append(
+                {
+                    "id": pid,
+                    "name": spec["name"],
+                    "protocol": spec["protocol"],
+                    "base_url": base_url,
+                    "needs_base_url": bool(spec.get("needs_base_url")),
+                    "key_placeholder": spec.get("key_placeholder", "sk-..."),
+                    "docs_hint": spec.get("docs_hint", ""),
+                    "effort_levels": list(spec.get("effort_levels") or LOCAL_EFFORT_LEVELS),
+                    "configured": configured,
+                    "key_hint": mask_api_key(api_key),
+                    "models": models,
+                }
+            )
+        return out
+
+    async def list_all_models(self) -> dict[str, Any]:
+        ollama = self.get("ollama")
+        return {
+            "ollama": await ollama.list_models(),
+            "remote_providers": await self.list_remote_providers(),
+        }
+
+    @staticmethod
+    def rank_local_ollama_models(models: list[str], *, prefer_light: bool = False) -> list[str]:
+        import re as _re
+
+        if not models:
+            return []
+        embed_hints = ("embed", "bge-", "nomic-", "mxbai", "minilm", "e5-", "rerank")
+        candidates = [m for m in models if not any(h in m.lower() for h in embed_hints)]
+        if not candidates:
+            return []
+
+        def _score(name: str) -> tuple[int, float, int]:
+            low = name.lower()
+            m_b = _re.search(r"(\d+(?:\.\d+)?)\s*b\b", low)
+            params_b = float(m_b.group(1)) if m_b else 7.0
+            is_vl = "-vl" in low or "llava" in low
+            fam = 0
+            for idx, prefix in enumerate(("qwen3", "gemma4", "qwen2.5", "llama3.3", "llama3.2", "llama3.1", "mistral", "deepseek", "gemma3")):
+                if prefix in low:
+                    fam = 20 - idx
+                    break
+            if prefer_light:
+                return (0 if is_vl else 1, -abs(params_b - 5.0), fam)
+            return (0 if is_vl else 1, params_b, fam)
+
+        candidates.sort(key=_score, reverse=True)
+        return candidates
+
+    async def pick_best_local_ollama_model(self, *, prefer_light: bool = False) -> str:
+        """
+        Auto-detect and rank installed local Ollama chat/tool models so any user who clones
+        from GitHub works out of the box without manually editing YAML files!
+        """
+        models = await self.get("ollama").list_models()
+        ranked = self.rank_local_ollama_models(models, prefer_light=prefer_light)
+        return ranked[0] if ranked else (models[0] if models else "")
+
+    async def auto_sync_installed_ollama_models(self, persona_manager: Any) -> dict[str, Any]:
+        """
+        Probe Ollama on startup: if a persona points to an Ollama model not installed on this machine
+        (or `"auto"`), seamlessly bind it to the strongest installed local Ollama model!
+        """
+        installed = await self.get("ollama").list_models()
+        if not installed:
+            return {"installed": [], "best": "", "rebound": {}}
+        ranked_heavy = self.rank_local_ollama_models(installed, prefer_light=False)
+        ranked_light = self.rank_local_ollama_models(installed, prefer_light=True)
+        best = ranked_heavy[0] if ranked_heavy else installed[0]
+        best_light = ranked_light[0] if ranked_light else best
+        installed_set = set(installed)
+        rebound: dict[str, str] = {}
+        try:
+            list_fn = getattr(persona_manager, "list_personas", None) or getattr(persona_manager, "list_all", None)
+            for p in (list_fn() if list_fn else []):
+                if (p.backend or "ollama").strip().lower() == "ollama":
+                    cur_m = (p.model or "").strip()
+                    if not cur_m or cur_m == "auto" or cur_m not in installed_set:
+                        target_m = best or installed[0]
+                        p.model = target_m
+                        rebound[p.id] = target_m
+        except Exception as exc:
+            log.debug("Auto-sync Ollama personas note: %s", exc)
+        return {"installed": installed, "best": best, "best_light": best_light, "rebound": rebound}
+
+    async def close(self) -> None:
+        for b in (self._ollama, self._openai_compat):
+            if b is not None:
+                await b.close()
+        for _, _, client in list(self._remote_clients.values()):
+            try:
+                await client.close()
+            except Exception:
+                pass
+        self._remote_clients.clear()
+
+
+class _ModelBoundProxy(LLMBackend):
+    """Lightweight view pinning a specific model on top of a pooled backend client."""
+
+    def __init__(self, inner: LLMBackend, model: str) -> None:
+        self._inner = inner
+        self.name = inner.name
+        self.model = model
+
+    async def chat(
+        self,
+        messages,
+        *,
+        tools=None,
+        model=None,
+        temperature=None,
+        effort=None,
+        progress_callback=None,
+        **kwargs,
+    ):
+        import inspect as _insp
+
+        inner_params = _insp.signature(self._inner.chat).parameters
+        call_kw = dict(kwargs)
+        if effort is not None and "effort" in inner_params:
+            call_kw["effort"] = effort
+        if progress_callback is not None and "progress_callback" in inner_params:
+            call_kw["progress_callback"] = progress_callback
+        return await self._inner.chat(
+            messages, tools=tools, model=model or self.model, temperature=temperature, **call_kw
+        )
+
+    async def chat_stream(
+        self,
+        messages,
+        *,
+        model=None,
+        temperature=None,
+        effort=None,
+        **kwargs,
+    ):
+        import inspect as _insp
+
+        inner_params = _insp.signature(self._inner.chat_stream).parameters
+        call_kw = dict(kwargs)
+        if effort is not None and "effort" in inner_params:
+            call_kw["effort"] = effort
+        async for chunk in self._inner.chat_stream(
+            messages, model=model or self.model, temperature=temperature, **call_kw
+        ):
+            yield chunk
+
+    async def embed(self, text: str, model: str | None = None):
+        return await self._inner.embed(text, model=model)
+
+    async def list_models(self):
+        return await self._inner.list_models()

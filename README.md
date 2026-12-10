@@ -1,0 +1,135 @@
+# Blob Assistant
+
+<img src="integrations/desktop/blob-assistant-256.png" alt="Blob Assistant" width="96" align="right" />
+
+A local-first AI agent for your own computer. It works with **local Ollama models** and **frontier APIs**
+(Anthropic Claude, Google Gemini, OpenAI, DeepSeek, xAI, OpenRouter, Groq, Mistral or any OpenAI-compatible
+server), with real tools: files and code, terminal, browser, desktop apps, Blender, image generation and more.
+
+Developed by [blobidea.com](https://blobidea.com) · MIT license
+
+---
+
+## Install (one command)
+
+**Linux / macOS**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/siyahkarga/blob-assistant/main/install.sh | bash
+```
+
+**Windows 10/11 (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/siyahkarga/blob-assistant/main/install.ps1 | iex
+```
+
+The installer gets Git and Python 3.10+ if they are missing, downloads the latest release, creates a private
+Python environment, and adds a **Blob Assistant** icon (Linux: app menu + GNOME dock, macOS: Applications + Dock,
+Windows: Desktop + Start menu). Then it opens the app at `http://127.0.0.1:8090`.
+
+For local models install [Ollama](https://ollama.com/download) and pull a model (for example
+`ollama pull gemma4:26b`). Remote APIs work without Ollama: add a key in **Settings → Providers & Keys**.
+
+Manual install from a clone: `git clone https://github.com/siyahkarga/blob-assistant && cd blob-assistant && ./install.sh`
+
+## Update
+
+**Settings → General → About → Update** (or the small *Update* badge in the sidebar). Blob Assistant downloads the new
+version, updates its Python packages and restarts by itself. Your chats, keys and settings are kept: they live
+outside the program folder.
+
+## Open and close
+
+- **Click the icon** → starts Blob Assistant in the background (if needed) and opens its window.
+- **⏻ Shut down** in the sidebar (or right-click the dock icon → *Shut down everything*) → stops running chats, the
+  agent's browser, background processes, programs the agent opened (optional) and unloads local models from VRAM.
+- Terminal: `scripts/my_assistant_ctl.sh open|start|stop|restart|status` (Windows:
+  `.venv\Scripts\python scripts\my_assistant_ctl.py …`).
+
+---
+
+## Features
+
+- **Two personas:** **Assistant** (`/ass`) for everyday questions and **Agent** (`/age`) for real work on your
+  computer. Add your own personas as YAML files in `~/.my_assistant/personas/` (see below).
+- **Projects:** every Agent chat belongs to a project folder with a `PROJECT.md` that new chats read, so work
+  continues where it stopped.
+- **Side chat:** open a panel next to a running chat and ask questions about it without disturbing it. The side chat
+  sees the main conversation and can look things up, but it never changes anything.
+- **Agents talk to each other:** chats in the same project can message each other (`list_project_agents`,
+  `send_agent_message`), for example a backend agent telling the frontend agent that an API changed. The message
+  shows up in the other chat, which starts working on it at once (or after its current turn). A hop limit stops
+  endless back-and-forth.
+- **Built for local and frontier models:** per-model profiles (context size, sampling, thinking), a lean tool set for
+  local models, streaming, prompt caching and reasoning round-trips for remote APIs, honest output budgets and
+  automatic context compaction. Optional *advisor*: a local model can ask a frontier model when it gets stuck.
+- **Per-chat settings:** model, reasoning effort, permission mode (Auto / Manual / Plan) and harness mode for each chat.
+- **Interactive agent:** clickable choices (`ask_user`), waiting for real events (`wait_for_condition`, e.g. "continue
+  when Blender is closed"), task lists, sub-agents, live browser view, terminal, logs and a media vault.
+- **VRAM care:** a local model stays loaded while you use it and leaves VRAM 5 minutes after the last request;
+  *Local GPU OFF* unloads everything without stopping remote chats.
+- **Messaging channels (optional):** Signal, WhatsApp and Telegram.
+- **Voice (optional):** speech-to-text and several text-to-speech engines.
+
+## Your data
+
+Nothing personal is stored in the program folder.
+
+| What | Where (default) |
+| :--- | :--- |
+| Chats, projects, memory, API keys (encrypted SQLite) | `~/.my_assistant/data/db/memory.sqlite3` |
+| New project folders (when you do not pick one) | `~/Documents/BlobAssistant/projects/<name>` |
+| `PROJECT.md` of a project | inside the project folder (for existing git repos: `~/.my_assistant/projects/<name>/`) |
+| Your settings | `~/.my_assistant/config.yaml` |
+| Your own personas / prompt changes | `~/.my_assistant/personas/*.yaml` |
+| Your app playbooks | `~/.my_assistant/playbooks/*.yaml` |
+| Extra rules for the Agent | `~/.my_assistant/USER.md` |
+
+Config layering: `config/default_config.yaml` → `~/.my_assistant/config.yaml` → `~/.my_assistant/local_config.yaml`
+(written by the Settings page) → environment variables.
+
+### Your own personas
+
+Built-in personas live in `config/personas/`. A file with the same `id` in `~/.my_assistant/personas/` overrides
+only the fields it sets; a file with a new `id` adds a persona (it appears in the `/` command list).
+
+```yaml
+# ~/.my_assistant/personas/ass.yaml — use a specific model and a Turkish prompt for the Assistant
+id: ass
+model: gemma4:26b
+system_prompt: "Sen {owner} için çalışan yardımcı bir asistansın. Tarih: {today}."
+```
+
+## Security
+
+- Binds to `127.0.0.1` by default. Requests from other websites are blocked (origin/host checks against CSRF,
+  cross-site WebSocket hijacking and DNS rebinding); every API route requires a login session.
+- Optional password lock (**Settings → General**), login rate limiting, encrypted API keys, and terminal secrets
+  that are injected without ever being shown to the model.
+- Dangerous shell commands need approval; the *Plan* mode and side chats are read-only.
+- Remote access from a phone: `tailscale serve --bg 8090` and turn on the password lock.
+
+Found a security problem? Please open a private security advisory on GitHub instead of a public issue.
+
+## Development
+
+```bash
+PYTHONPATH=. .venv/bin/python tests/test_system.py
+PYTHONPATH=. .venv/bin/python tests/test_harness_v25.py
+PYTHONPATH=. .venv/bin/python tests/test_security.py
+PYTHONPATH=. .venv/bin/python tests/test_release_features.py
+PYTHONPATH=. .venv/bin/python tests/test_window_placement.py
+```
+
+Compare models on the same checkable tasks:
+
+```bash
+PYTHONPATH=. .venv/bin/python scripts/agent_eval.py --target ollama:gemma4:26b --target anthropic:claude-sonnet-4-5
+```
+
+A working copy without the installer marker is a *development copy*: the in-app updater never overwrites it.
+
+## License
+
+MIT © [blobidea.com](https://blobidea.com)
