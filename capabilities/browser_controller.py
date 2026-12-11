@@ -157,7 +157,7 @@ class BrowserController:
             "tabs": [],
             "active_tab_id": "",
             "muted": False,
-            "gpu_enabled": False,
+            "gpu_enabled": self._gpu_enabled,
             "updated_at": 0,
         }
 
@@ -1304,7 +1304,7 @@ async def browser_set_gpu(enabled: bool = True, ctx: ToolContext | None = None) 
         browser_ctrl.attach_bus(ctx.bus)
     try:
         st = await browser_ctrl.set_gpu_mode(bool(enabled))
-        mode_lbl = "🎮 Hardware GPU WebGL2 (Vulkan)" if st.get("gpu_enabled") else "⚡ 0-VRAM Mode (SwiftShader)"
+        mode_lbl = "🎮 GPU rendering" if st.get("gpu_enabled") else "⚡ CPU-only rendering (SwiftShader)"
         return f"✅ Browser graphics mode switched to **{mode_lbl}** (open={st.get('open')}, url=`{st.get('url') or ''}`)."
     except Exception as exc:
         return f"❌ browser_set_gpu failed: {exc}"

@@ -454,7 +454,9 @@ class ReleaseFeatureTests(unittest.TestCase):
     def test_60_browser_defaults(self):
         from capabilities import browser_controller as bc
 
-        self.assertTrue(bc.BrowserController()._gpu_enabled)  # hardware rendering unless turned off
+        ctrl = bc.BrowserController()
+        self.assertTrue(ctrl._gpu_enabled)  # hardware rendering unless turned off
+        self.assertTrue(ctrl.get_cached_state()["gpu_enabled"])  # the UI toggle shows the real mode
         args = bc._gpu_launch_args()
         self.assertIn("--use-gl=angle", args)
         self.assertNotIn("--disable-gpu", args)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.5
+
+- Browser panel: the graphics button now shows the real mode before the browser opens (it showed "CPU" while the
+  GPU was on, so clicking it turned the GPU off).
+
 ## 1.1.4
 
 - Built-in browser is much faster: it now renders with the GPU by default (a WebGL page went from ~10 CPU cores

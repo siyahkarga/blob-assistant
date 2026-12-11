@@ -1552,8 +1552,8 @@ function syncBrowserGpuBtn(enabled) {
   btn.textContent = isGpu ? "🎮" : "⚡";
   btn.classList.toggle("gpu-on", isGpu);
   btn.title = isGpu
-    ? "Hardware GPU WebGL2 Active (RTX 4090) — Click to switch back to 0-VRAM"
-    : "0-VRAM Mode (SwiftShader) — Click to enable Hardware GPU WebGL2";
+    ? "Graphics: GPU (fast, ~100 MB video memory) — click for CPU-only mode"
+    : "Graphics: CPU only (no video memory, heavy pages are slow) — click to use the GPU";
 }
 
 function applyShowThinkingPref() {
