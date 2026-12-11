@@ -8313,31 +8313,15 @@ function bindStaticEvents() {
     else sendBrowserAction({ action: "key", key: "Enter" });
   };
   $("br-type-input").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("br-type-send").click(); } };
-  $("br-stage").addEventListener("keydown", (e) => {
-    if (!state.browserState?.open) return;
-    if (document.activeElement !== $("br-stage")) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const specialKeys = new Set(["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "]);
-    if (specialKeys.has(e.key)) {
-      e.preventDefault();
-      const kName = e.key === " " ? "Space" : e.key;
-      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-        state.ws.send(JSON.stringify({ action: "browser_input", kind: "key", key: kName }));
-      } else {
-        sendBrowserAction({ action: "key", key: kName });
-      }
-    } else if (e.key.length === 1) {
-      e.preventDefault();
-      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-        state.ws.send(JSON.stringify({ action: "browser_input", kind: "text", text: e.key }));
-      } else {
-        sendBrowserAction({ action: "type", text: e.key, press_enter: false });
-      }
+  // ── Live browser input: real mouse (hover, drag, double-click, right-click), smooth wheel, keyboard ──
+  const sendBrInput = (ev) => {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ action: "browser_input", ...ev }));
+      return true;
     }
-  });
-  const handleBrowserSurfaceClick = (e) => {
-    $("br-stage")?.focus();
-    const el = e.currentTarget;
+    return false;
+  };
+  const brPoint = (e, el) => {
     const rect = el.getBoundingClientRect();
     const rawW = el.tagName === "CANVAS" ? el.width : el.naturalWidth;
     const rawH = el.tagName === "CANVAS" ? el.height : el.naturalHeight;
@@ -8348,36 +8332,114 @@ function bindStaticEvents() {
     const drawW = natW * scale;
     const drawH = natH * scale;
     const offX = (rect.width - drawW) / 2;
-    const offY = 0; // object-position: top center
     const relX = Math.max(0, Math.min(drawW, e.clientX - rect.left - offX));
-    const relY = Math.max(0, Math.min(drawH, e.clientY - rect.top - offY));
-    const x = Math.round((relX / Math.max(1, drawW)) * vp.width);
-    const y = Math.round((relY / Math.max(1, drawH)) * vp.height);
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ action: "browser_input", kind: "click", x, y }));
-    } else {
-      sendBrowserAction({ action: "click_xy", x, y });
-    }
+    const relY = Math.max(0, Math.min(drawH, e.clientY - rect.top));
+    return { x: Math.round((relX / Math.max(1, drawW)) * vp.width), y: Math.round((relY / Math.max(1, drawH)) * vp.height) };
   };
-  let lastWheelSent = 0;
-  const handleBrowserSurfaceWheel = (e) => {
-    e.preventDefault();
-    const now = performance.now();
-    if (now - lastWheelSent < 40) return;
-    lastWheelSent = now;
-    const dir = e.deltaY >= 0 ? "down" : "up";
-    const amt = Math.min(600, Math.max(140, Math.round(Math.abs(e.deltaY) * 2.2)));
-    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
-      state.ws.send(JSON.stringify({ action: "browser_input", kind: "wheel", direction: dir, amount: amt }));
-    } else {
-      sendBrowserAction({ action: "scroll", direction: dir, amount: amt });
-    }
+  const BTN = ["left", "middle", "right"];
+  const br = { down: null, lastDownAt: 0, lastDownPos: null, clicks: 1, movePending: null, moveRaf: 0, wheel: null, wheelRaf: 0, touch: null };
+  const flushMove = () => {
+    br.moveRaf = 0;
+    if (br.movePending) sendBrInput({ kind: "move", ...br.movePending });
+    br.movePending = null;
+  };
+  const flushWheel = () => {
+    br.wheelRaf = 0;
+    const w = br.wheel;
+    br.wheel = null;
+    if (w && (w.dx || w.dy)) sendBrInput({ kind: "wheel", x: w.x, y: w.y, dx: Math.round(w.dx), dy: Math.round(w.dy) });
   };
   for (const surface of [$("br-canvas"), $("br-screen-img")]) {
     if (!surface) continue;
-    surface.onclick = handleBrowserSurfaceClick;
-    surface.addEventListener("wheel", handleBrowserSurfaceWheel, { passive: false });
+    surface.style.touchAction = "none";
+    surface.addEventListener("contextmenu", (e) => e.preventDefault());
+    surface.addEventListener("pointerdown", (e) => {
+      if (!state.browserState?.open) return;
+      e.preventDefault();
+      $("br-stage")?.focus({ preventScroll: true });
+      const p = brPoint(e, surface);
+      if (e.pointerType === "touch") {
+        br.touch = { start: p, last: p, moved: false };
+        return;
+      }
+      try { surface.setPointerCapture(e.pointerId); } catch (_) {}
+      const now = performance.now();
+      const near = br.lastDownPos && Math.hypot(p.x - br.lastDownPos.x, p.y - br.lastDownPos.y) < 6;
+      br.clicks = now - br.lastDownAt < 450 && near ? Math.min(3, br.clicks + 1) : 1;
+      br.lastDownAt = now;
+      br.lastDownPos = p;
+      br.down = { button: BTN[e.button] || "left" };
+      if (!sendBrInput({ kind: "down", ...p, button: br.down.button, clicks: br.clicks })) {
+        sendBrowserAction({ action: "click_xy", x: p.x, y: p.y });
+      }
+    });
+    surface.addEventListener("pointermove", (e) => {
+      if (!state.browserState?.open) return;
+      const p = brPoint(e, surface);
+      if (e.pointerType === "touch" && br.touch) {
+        // A finger drag scrolls the page; a tap clicks
+        const dy = br.touch.last.y - p.y;
+        const dx = br.touch.last.x - p.x;
+        if (Math.abs(p.y - br.touch.start.y) + Math.abs(p.x - br.touch.start.x) > 8) br.touch.moved = true;
+        br.touch.last = p;
+        if (br.touch.moved) {
+          br.wheel = { x: p.x, y: p.y, dx: (br.wheel?.dx || 0) + dx, dy: (br.wheel?.dy || 0) + dy };
+          if (!br.wheelRaf) br.wheelRaf = requestAnimationFrame(flushWheel);
+        }
+        return;
+      }
+      br.movePending = p;
+      if (!br.moveRaf) br.moveRaf = requestAnimationFrame(flushMove);
+    });
+    const endPointer = (e) => {
+      if (e.pointerType === "touch") {
+        if (br.touch && !br.touch.moved) sendBrInput({ kind: "click", ...br.touch.start });
+        br.touch = null;
+        return;
+      }
+      if (!br.down) return;
+      const p = brPoint(e, surface);
+      if (br.moveRaf) { cancelAnimationFrame(br.moveRaf); flushMove(); }
+      sendBrInput({ kind: "up", ...p, button: br.down.button, clicks: br.clicks });
+      br.down = null;
+      try { surface.releasePointerCapture(e.pointerId); } catch (_) {}
+    };
+    surface.addEventListener("pointerup", endPointer);
+    surface.addEventListener("pointercancel", endPointer);
+    surface.addEventListener("wheel", (e) => {
+      if (!state.browserState?.open) return;
+      e.preventDefault();
+      const p = brPoint(e, surface);
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+      br.wheel = { x: p.x, y: p.y, dx: (br.wheel?.dx || 0) + e.deltaX * unit, dy: (br.wheel?.dy || 0) + e.deltaY * unit };
+      if (!br.wheelRaf) br.wheelRaf = requestAnimationFrame(flushWheel);
+    }, { passive: false });
   }
+
+  $("br-stage").addEventListener("keydown", (e) => {
+    if (!state.browserState?.open) return;
+    if (document.activeElement !== $("br-stage")) return;
+    const mods = [e.ctrlKey && "Control", e.altKey && "Alt", e.metaKey && "Meta"].filter(Boolean);
+    // Paste goes through the paste event below (it can read the clipboard)
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") return;
+    if (["Control", "Shift", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
+    e.preventDefault();
+    if (!mods.length && e.key.length === 1) {
+      if (!sendBrInput({ kind: "text", text: e.key })) sendBrowserAction({ action: "type", text: e.key, press_enter: false });
+      return;
+    }
+    const keyName = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const combo = [...mods, e.shiftKey && e.key.length > 1 ? "Shift" : null, keyName].filter(Boolean).join("+");
+    if (!sendBrInput({ kind: "key", key: combo })) sendBrowserAction({ action: "key", key: combo });
+  });
+  $("br-stage").addEventListener("paste", (e) => {
+    if (!state.browserState?.open) return;
+    const text = e.clipboardData?.getData("text/plain") || "";
+    if (text) {
+      e.preventDefault();
+      sendBrInput({ kind: "text", text });
+    }
+  });
 
   // Projects & PROJECT.md Modals + Linear-style 2-Mode Workspace Picker
   $("btn-new-project").onclick = openNewProjectModal;

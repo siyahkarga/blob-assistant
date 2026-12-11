@@ -450,6 +450,20 @@ class ReleaseFeatureTests(unittest.TestCase):
         last = rt.db.get_recent_messages(rt.db.persona_scope("age", sid), limit=1)[0]
         self.assertEqual(last["meta"]["outputs"][0]["kind"], "image")
 
+    # ── built-in browser ─────────────────────────────────────────────────
+    def test_60_browser_defaults(self):
+        from capabilities import browser_controller as bc
+
+        self.assertTrue(bc.BrowserController()._gpu_enabled)  # hardware rendering unless turned off
+        args = bc._gpu_launch_args()
+        self.assertIn("--use-gl=angle", args)
+        self.assertNotIn("--disable-gpu", args)
+        ua = bc._desktop_user_agent("143.0.7499.40")
+        self.assertIn("Chrome/143.0.0.0", ua)
+        self.assertNotIn("Headless", ua)
+        with patch.object(bc.settings, "get", side_effect=lambda k, d=None: False if k == "capabilities.browser_gpu" else d):
+            self.assertFalse(bc.BrowserController()._gpu_enabled)
+
     # ── cross-platform lifecycle (own registry folder — never the real one) ──
     def setUp(self):
         run_tmp = Path(self.tmp.name) / "run"

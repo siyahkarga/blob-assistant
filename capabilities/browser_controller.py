@@ -91,11 +91,36 @@ def _find_chrome_executable() -> str | None:
     return None
 
 
+def _gpu_launch_args() -> list[str]:
+    """Hardware-accelerated rendering in headless Chrome, per operating system."""
+    base = ["--enable-webgl", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"]
+    if os.name == "nt":
+        return base + ["--use-gl=angle", "--use-angle=d3d11"]
+    if sys.platform == "darwin":
+        return base + ["--use-gl=angle", "--use-angle=metal"]
+    return base + ["--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan"]
+
+
+def _desktop_user_agent(version: str) -> str:
+    """A normal desktop Chrome user agent (headless Chrome says "HeadlessChrome", which some sites block)."""
+    major = (version or "").split(".")[0] if (version or "").split(".")[0].isdigit() else "140"
+    if os.name == "nt":
+        plat = "Windows NT 10.0; Win64; x64"
+    elif sys.platform == "darwin":
+        plat = "Macintosh; Intel Mac OS X 10_15_7"
+    else:
+        plat = "X11; Linux x86_64"
+    return f"Mozilla/5.0 ({plat}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+
+
 class BrowserController:
     """Persistent Playwright + CDP Screencast browser session shared by LLM tools and WebApp UI."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
+        # Live-view input (mouse/keyboard from the UI) uses its own lock: it never waits for screenshots or
+        # page loads the agent is doing, and keeps events in order.
+        self._input_lock = asyncio.Lock()
         self._pw = None
         self._browser = None
         self._context = None
@@ -107,7 +132,11 @@ class BrowserController:
         self._tab_seq: int = 0
         self._creating_page: bool = False
         self._muted: bool = False
-        self._gpu_enabled: bool = False
+        # Hardware rendering by default: software (SwiftShader) WebGL can burn 10+ CPU cores and makes the live
+        # view crawl; the GPU process needs ~100 MB of video memory. `capabilities.browser_gpu: false` = CPU only.
+        self._gpu_enabled: bool = str(settings.get("capabilities.browser_gpu", True)).strip().lower() not in (
+            "false", "0", "off", "no", "cpu"
+        )
         self._bin_subscribers: set[asyncio.Queue[bytes]] = set()
         self._viewport = {"width": 1200, "height": 760}
         self._live_jpeg_bytes: bytes = b""
@@ -320,17 +349,7 @@ class BrowserController:
 
         self._pw = await async_playwright().start()
         exe = _find_chrome_executable()
-        gpu_args = (
-            [
-                "--enable-webgl",
-                "--ignore-gpu-blocklist",
-                "--use-gl=angle",
-                "--use-angle=vulkan",
-                "--enable-features=Vulkan",
-            ]
-            if self._gpu_enabled
-            else ["--disable-gpu"]  # Default: 0 MB RTX 4090 VRAM, 60 FPS video + SwiftShader WebGL2
-        )
+        gpu_args = _gpu_launch_args() if self._gpu_enabled else ["--disable-gpu"]
         if exe:
             # `--headless=new` with `ignore_default_args=["--mute-audio"]` gives FULL native PipeWire/PulseAudio
             # sound for YouTube/videos AND verified 60.0 FPS screencast with zero window popup!
@@ -363,10 +382,7 @@ class BrowserController:
         self._browser = await self._pw.chromium.launch(**launch_kwargs)
         self._context = await self._browser.new_context(
             viewport=self._viewport,
-            user_agent=(
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
+            user_agent=_desktop_user_agent(getattr(self._browser, "version", "") or ""),
         )
         # Keep mute state synchronized across dynamically created <video>/<audio> elements (YouTube, Twitch, etc.)
         await self._context.add_init_script(
@@ -707,6 +723,50 @@ class BrowserController:
             except Exception:
                 pass
         return dict(self._last_state)
+
+    async def input_event(self, ev: dict[str, Any]) -> None:
+        """
+        One mouse / keyboard event from the live view. No screenshot and no wait for the agent's work:
+        the screencast shows the result by itself.
+          move | down | up | click (x, y, button, clicks) · wheel (x, y, dx, dy) · key ("Enter", "Control+a") · text
+        """
+        self.touch()
+        page = self._page
+        if page is None or page.is_closed():
+            return
+        kind = str(ev.get("kind") or "")
+        x = float(ev.get("x") or 0)
+        y = float(ev.get("y") or 0)
+        button = ev.get("button") if ev.get("button") in ("left", "right", "middle") else "left"
+        clicks = max(1, min(3, int(ev.get("clicks") or 1)))
+        async with self._input_lock:
+            mouse = page.mouse
+            if kind == "move":
+                await mouse.move(x, y)
+            elif kind == "down":
+                await mouse.move(x, y)
+                await mouse.down(button=button, click_count=clicks)
+            elif kind == "up":
+                await mouse.move(x, y)
+                await mouse.up(button=button, click_count=clicks)
+            elif kind == "click":
+                await mouse.click(x, y, button=button, click_count=clicks)
+            elif kind == "wheel":
+                if "x" in ev and "y" in ev:
+                    await mouse.move(x, y)
+                dy = ev.get("dy")
+                if dy is None:  # older clients: direction + amount
+                    amt = float(ev.get("amount") or 360)
+                    dy = -amt if str(ev.get("direction") or "down") == "up" else amt
+                await mouse.wheel(float(ev.get("dx") or 0), float(dy))
+            elif kind == "key":
+                key = str(ev.get("key") or "")
+                if key:
+                    await page.keyboard.press(key)
+            elif kind == "text":
+                text = str(ev.get("text") or "")
+                if text:
+                    await page.keyboard.insert_text(text)
 
     async def send_direct_text(self, text: str) -> None:
         self.touch()

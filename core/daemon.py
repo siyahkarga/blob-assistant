@@ -3210,6 +3210,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                 pass
 
         pusher = asyncio.create_task(_push_events())
+        br_input_q: asyncio.Queue | None = None
+        br_input_task: asyncio.Task | None = None
         try:
             while True:
                 data = await ws.receive_json()
@@ -3304,45 +3306,39 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                         file_name=file_name,
                     )
                 elif action == "browser_input":
-                    async def _do_br_input(_d=data):
-                        from capabilities.browser_controller import browser_ctrl
+                    # Live-view input: one worker per connection keeps events in order; mouse moves are coalesced
+                    if br_input_q is None:
+                        br_input_q = asyncio.Queue(maxsize=400)
 
-                        browser_ctrl.attach_bus(rt.bus)
-                        kind = str(_d.get("kind") or "")
-                        try:
-                            if kind == "wheel":
-                                await browser_ctrl.scroll(
-                                    direction=str(_d.get("direction") or "down"),
-                                    amount=int(_d.get("amount") or 360),
-                                    save_tool_copy=False,
-                                    fast_ui=True,
-                                )
-                            elif kind == "click":
-                                await browser_ctrl.click(
-                                    x=float(_d.get("x", 0)),
-                                    y=float(_d.get("y", 0)),
-                                    save_tool_copy=False,
-                                    fast_ui=True,
-                                )
-                            elif kind == "resize":
-                                await browser_ctrl.resize(
-                                    int(_d.get("width", 1200)),
-                                    int(_d.get("height", 760)),
-                                )
-                            elif kind == "text":
-                                await browser_ctrl.send_direct_text(str(_d.get("text") or ""))
-                            elif kind == "key":
-                                await browser_ctrl.send_direct_key(str(_d.get("key") or ""))
-                        except Exception:
-                            pass
+                        async def _br_input_worker(_q=br_input_q):
+                            from capabilities.browser_controller import browser_ctrl
 
-                    asyncio.create_task(_do_br_input())
+                            browser_ctrl.attach_bus(rt.bus)
+                            while True:
+                                ev = await _q.get()
+                                if ev.get("kind") == "move" and not _q.empty():
+                                    continue  # a newer position is already waiting
+                                try:
+                                    if ev.get("kind") == "resize":
+                                        await browser_ctrl.resize(int(ev.get("width", 1200)), int(ev.get("height", 760)))
+                                    else:
+                                        await browser_ctrl.input_event(ev)
+                                except Exception as exc_in:
+                                    log.debug("Browser input %s failed: %s", ev.get("kind"), exc_in)
+
+                        br_input_task = asyncio.create_task(_br_input_worker())
+                    try:
+                        br_input_q.put_nowait(dict(data))
+                    except asyncio.QueueFull:
+                        pass
                 elif action == "ping":
                     await ws.send_json({"type": "pong", "data": {"gpu": rt.vram.get_gpu_stats()}})
         except WebSocketDisconnect:
             pass
         finally:
             pusher.cancel()
+            if br_input_task is not None:
+                br_input_task.cancel()
             rt.bus.unsubscribe(queue)
 
     # ── Static WebApp / Mobile PWA ─────────────────────────────────

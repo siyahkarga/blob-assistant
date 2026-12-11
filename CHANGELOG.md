@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.4
+
+- Built-in browser is much faster: it now renders with the GPU by default (a WebGL page went from ~10 CPU cores
+  to ~0.3; about 100 MB of video memory). `capabilities.browser_gpu: false` keeps the old CPU-only mode.
+- The live browser view behaves like a real browser: hover, drag (sliders, selections), double-click, right-click,
+  smooth trackpad/mouse-wheel scrolling, keyboard shortcuts (Ctrl+A, Ctrl+Z, Shift+arrows …), paste, and finger
+  scrolling on phones. Clicks no longer wait for a screenshot, and your input never waits for the agent's work.
+- The browser identifies itself as a normal, current desktop Chrome (some sites blocked "HeadlessChrome").
+
 ## 1.1.3
 
 - Files the agent produces in a turn (renders, generated images, videos, 3D exports, PDFs …) are shown under the

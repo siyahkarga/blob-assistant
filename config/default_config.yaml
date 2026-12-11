@@ -125,6 +125,9 @@ capabilities:
   # Close the agent's headless browser after this many minutes without any agent/UI use
   # (x3 while the browser panel is being watched). 0 = never. Saves CPU (software WebGL) and RAM.
   browser_idle_minutes: 10
+  # The agent's browser renders with the GPU (smooth pages and WebGL, ~100 MB video memory).
+  # false = CPU only (software rendering: no video memory, but heavy pages become very slow).
+  browser_gpu: true
   gui_agent_step_delay: 1.0
   # Smart desktop window placement: auto | off (K1-K8)
   window_placement: "auto"
