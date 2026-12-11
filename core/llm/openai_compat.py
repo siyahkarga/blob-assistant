@@ -51,7 +51,9 @@ class OpenAICompatBackend(LLMBackend):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
-        headers = {"Content-Type": "application/json"}
+        from core.version import __version__
+
+        headers = {"Content-Type": "application/json", "User-Agent": f"BlobAssistant/{__version__} (+https://blobidea.com)"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         if extra_headers:
@@ -355,11 +357,15 @@ class OpenAICompatBackend(LLMBackend):
                 elif et == "response.failed":
                     err = ((ev.get("response") or {}).get("error")) or {}
                     msg = str(err.get("message") or err or "response.failed")
+                    if isinstance(err, dict) and err.get("code") and str(err["code"]) not in msg:
+                        msg = f"{err['code']}: {msg}"
                     if any(k in msg.lower() for k in ("overload", "rate", "server", "timeout")):
                         raise RetryableStreamError(msg)
                     return 500, {}, msg, {}
                 elif et == "error":
                     msg = str(ev.get("message") or ev.get("error") or "stream error")
+                    if ev.get("code") and str(ev["code"]) not in msg:
+                        msg = f"{ev['code']}: {msg}"
                     if any(k in msg.lower() for k in ("overload", "rate", "server", "timeout")):
                         raise RetryableStreamError(msg)
                     return 500, {}, msg, {}
@@ -383,7 +389,7 @@ class OpenAICompatBackend(LLMBackend):
             raise RetryableStreamError("Responses stream ended without a final response")
         return 200, final, "", {}
 
-    async def _chat_responses(self, messages, *, tools, model, effort, progress_callback) -> ChatResponse:
+    def _responses_payload(self, messages, *, tools, model, effort) -> dict[str, Any]:
         instructions, items = self._responses_input(messages)
         eff = (effort or "medium").strip().lower()
         payload: dict[str, Any] = {
@@ -407,6 +413,26 @@ class OpenAICompatBackend(LLMBackend):
                 for t in tools
                 if isinstance(t, dict) and (t.get("function") or {}).get("name")
             ]
+        return payload
+
+    def _adapt_responses_400(self, payload: dict[str, Any], err_text: str) -> bool:
+        """Drop a request field the server refused; True when the request should be sent again."""
+        low = err_text.lower()
+        changed = False
+        if "summary" in low and "summary" in payload.get("reasoning", {}):
+            payload["reasoning"].pop("summary", None)
+            changed = True
+        if "include" in low and "include" in payload:
+            payload.pop("include", None)
+            changed = True
+        return changed
+
+    def _responses_fatal(self, status: int, err_text: str) -> Exception | None:
+        """An error that must not be retried (subclasses: quota/plan errors). None = normal handling."""
+        return None
+
+    async def _chat_responses(self, messages, *, tools, model, effort, progress_callback) -> ChatResponse:
+        payload = self._responses_payload(messages, tools=tools, model=model, effort=effort)
         retries = max_retries()
         attempt = 0
         adapt_rounds = 0
@@ -414,28 +440,25 @@ class OpenAICompatBackend(LLMBackend):
             try:
                 status, resp_obj, err_text, headers = await self._responses_once(payload, progress_callback)
             except (*RETRYABLE_EXC, RetryableStreamError) as exc:
+                fatal = self._responses_fatal(0, str(exc))
+                if fatal is not None:
+                    raise fatal from exc
                 if attempt < retries:
                     attempt += 1
-                    await sleep_before_retry(f"openai-responses {model}", attempt, f"{type(exc).__name__}: {exc}")
+                    await sleep_before_retry(f"{self.name}-responses {model}", attempt, f"{type(exc).__name__}: {exc}")
                     continue
-                raise RuntimeError(f"OpenAI Responses API failed after {attempt} retries: {type(exc).__name__}: {exc}") from exc
+                raise RuntimeError(f"{self.name} Responses API failed after {attempt} retries: {type(exc).__name__}: {exc}") from exc
             if status == 200:
                 break
-            if status == 400 and adapt_rounds < 3:
-                low = err_text.lower()
-                changed = False
-                if "summary" in low and "summary" in payload.get("reasoning", {}):
-                    payload["reasoning"].pop("summary", None)
-                    changed = True
-                if "include" in low and "include" in payload:
-                    payload.pop("include", None)
-                    changed = True
-                if changed:
-                    adapt_rounds += 1
-                    continue
+            if status == 400 and adapt_rounds < 3 and self._adapt_responses_400(payload, err_text):
+                adapt_rounds += 1
+                continue
+            fatal = self._responses_fatal(status, err_text)
+            if fatal is not None:
+                raise fatal
             if status in RETRYABLE_STATUS and attempt < retries:
                 attempt += 1
-                await sleep_before_retry(f"openai-responses {model}", attempt, f"HTTP {status}: {err_text[:160]}", headers.get("retry-after"))
+                await sleep_before_retry(f"{self.name}-responses {model}", attempt, f"HTTP {status}: {err_text[:160]}", headers.get("retry-after"))
                 continue
             raise _ResponsesUnavailable(status, err_text)
 

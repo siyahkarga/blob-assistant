@@ -980,10 +980,16 @@ class MemoryDB:
         api_key: str | None = None,
         base_url: str | None = None,
         models: list[dict[str, Any]] | None = None,
+        oauth: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         pid = (provider_id or "").lower().strip()
         vault = self._read_provider_vault()
         cur = dict(vault.get(pid) or {})
+        if oauth is not None:  # subscription sign-in tokens (core/subscriptions); {} removes them
+            if oauth:
+                cur["oauth"] = oauth
+            else:
+                cur.pop("oauth", None)
         if api_key is not None:
             cur["api_key"] = api_key.strip()
         if base_url is not None:

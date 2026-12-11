@@ -31,9 +31,22 @@ class LLMFactory:
         self._ollama: OllamaBackend | None = None
         self._openai_compat: OpenAICompatBackend | None = None
         self._remote_clients: dict[str, tuple[str, str, LLMBackend]] = {}
+        self._subscriptions: Any = None
 
     def attach_db(self, db: Any) -> None:
         self._db = db
+        if self._subscriptions is not None:
+            self._subscriptions.attach_db(db)
+
+    @property
+    def subscriptions(self) -> Any:
+        """Sign-in manager for subscription providers (ChatGPT, GitHub Copilot, …) — created on first use."""
+        if self._subscriptions is None:
+            from core.subscriptions.manager import SubscriptionManager
+
+            self._subscriptions = SubscriptionManager(self._db)
+            self._subscriptions.on_change = self.invalidate_provider
+        return self._subscriptions
 
     def _get_provider_creds(self, provider_id: str) -> tuple[str, str]:
         """Return `(api_key, base_url)` from encrypted DB vault first, falling back to env var."""
@@ -72,6 +85,17 @@ class LLMFactory:
                 )
             return _ModelBoundProxy(self._openai_compat, model or self._openai_compat.model)
 
+        if name in REMOTE_PROVIDER_MAP and REMOTE_PROVIDER_MAP[name].get("auth") == "subscription":
+            from core.subscriptions.backend import SubscriptionBackend
+
+            cached = self._remote_clients.get(name)
+            if cached is not None:
+                client = cached[2]
+            else:
+                client = SubscriptionBackend(self.subscriptions, name, model or "")
+                self._remote_clients[name] = ("", "", client)
+            return _ModelBoundProxy(client, model or client.model)
+
         if name in REMOTE_PROVIDER_MAP:
             spec = REMOTE_PROVIDER_MAP[name]
             api_key, base_url = self._get_provider_creds(name)
@@ -104,8 +128,18 @@ class LLMFactory:
         out: list[dict[str, Any]] = []
         for spec in REMOTE_PROVIDERS:
             pid = spec["id"]
-            api_key, base_url = self._get_provider_creds(pid)
-            configured = bool(api_key) or (pid == "custom" and bool(base_url))
+            is_sub = spec.get("auth") == "subscription"
+            sub_status: dict[str, Any] = {}
+            if is_sub:
+                api_key, base_url = "", ""
+                try:
+                    sub_status = self.subscriptions.status(pid)
+                except Exception:
+                    sub_status = {}
+                configured = bool(sub_status.get("signed_in"))
+            else:
+                api_key, base_url = self._get_provider_creds(pid)
+                configured = bool(api_key) or (pid == "custom" and bool(base_url))
             cached_models: list[dict[str, Any]] = []
             if self._db is not None:
                 rec = self._db.get_provider_secret(pid)
@@ -130,21 +164,28 @@ class LLMFactory:
                     raw_cached = cached_models or list(spec.get("default_models") or [])
                     models = format_and_rank_models(pid, raw_cached)
 
-            out.append(
-                {
-                    "id": pid,
-                    "name": spec["name"],
-                    "protocol": spec["protocol"],
-                    "base_url": base_url,
-                    "needs_base_url": bool(spec.get("needs_base_url")),
-                    "key_placeholder": spec.get("key_placeholder", "sk-..."),
-                    "docs_hint": spec.get("docs_hint", ""),
-                    "effort_levels": list(spec.get("effort_levels") or LOCAL_EFFORT_LEVELS),
-                    "configured": configured,
-                    "key_hint": mask_api_key(api_key),
-                    "models": models,
-                }
-            )
+            entry = {
+                "id": pid,
+                "name": spec["name"],
+                "protocol": spec["protocol"],
+                "base_url": base_url,
+                "needs_base_url": bool(spec.get("needs_base_url")),
+                "key_placeholder": spec.get("key_placeholder", "sk-..."),
+                "docs_hint": spec.get("docs_hint", ""),
+                "key_guide": spec.get("key_guide") or [],
+                "effort_levels": list(spec.get("effort_levels") or LOCAL_EFFORT_LEVELS),
+                "configured": configured,
+                "key_hint": mask_api_key(api_key),
+                "models": models,
+                "auth": "subscription" if is_sub else "api_key",
+            }
+            if is_sub:
+                adapter = self.subscriptions.adapter(pid)
+                entry.update(adapter.describe())
+                entry["key_hint"] = sub_status.get("account") or ""
+                entry["needs_reauth"] = bool(sub_status.get("needs_reauth"))
+                entry["subscription"] = spec.get("subscription", "")
+            out.append(entry)
         return out
 
     async def list_all_models(self) -> dict[str, Any]:
@@ -208,6 +249,8 @@ class LLMFactory:
             except Exception:
                 pass
         self._remote_clients.clear()
+        if self._subscriptions is not None:
+            await self._subscriptions.close()
 
 
 class _ModelBoundProxy(LLMBackend):

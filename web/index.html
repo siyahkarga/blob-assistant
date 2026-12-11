@@ -1296,8 +1296,31 @@
             <div class="settings-container">
               <div class="settings-section-intro">
                 <div>
-                  <h3>🔐 Encrypted Remote API Providers</h3>
-                  <p class="muted small">All API keys are encrypted locally at rest via AES-Fernet (SQLite vault) and never exposed to the browser or LLM.</p>
+                  <h3>🔐 Remote Providers</h3>
+                  <p class="muted small">API keys and sign-ins are encrypted locally at rest via AES-Fernet (SQLite vault) and never exposed to the browser or LLM.</p>
+                </div>
+              </div>
+              <div class="settings-section-intro mt-16">
+                <div>
+                  <h3 data-i18n="sub_section_title">🔑 Use your AI subscription</h3>
+                  <p class="muted small" data-i18n="sub_section_desc">Sign in with a plan you already pay for — no API key. Only official sign-ins that let Blob Assistant identify itself are offered.</p>
+                </div>
+              </div>
+              <div id="settings-subscriptions-grid" class="providers-vault-grid"></div>
+              <details class="sub-why">
+                <summary data-i18n="sub_why_title">Why not Claude Pro/Max, GitHub Copilot, Google AI Ultra, SuperGrok or Muse?</summary>
+                <ul>
+                  <li><strong>Claude Pro/Max</strong> — Anthropic does not allow other apps to use these plans. Use an Anthropic API key (guide on the Claude card below).</li>
+                  <li><strong>GitHub Copilot</strong> — needs Blob Assistant's own registered GitHub app (coming); copying VS Code's sign-in is not allowed.</li>
+                  <li><strong>Google AI Ultra</strong> — Google currently allows only a few partner apps. Use a Gemini API key.</li>
+                  <li><strong>SuperGrok / X Premium</strong> — offered to xAI partner apps only. Use an xAI API key.</li>
+                  <li><strong>Muse Code (Meta)</strong> — the plan works only in Meta's own CLI.</li>
+                  <li><strong>Kimi Code</strong> — supported with your plan's API key (Kimi Code card below).</li>
+                </ul>
+              </details>
+              <div class="settings-section-intro mt-16">
+                <div>
+                  <h3 data-i18n="api_keys_title">🔐 API keys</h3>
                 </div>
               </div>
               <div id="settings-providers-grid" class="providers-vault-grid"></div>
@@ -1337,6 +1360,7 @@
                       <select id="ed-backend">
                         <option value="ollama">🖥️ Ollama (Local GPU)</option>
                         <option value="openai_compat">🖥️ OpenAI-Compat (Local llama-server / vLLM)</option>
+                        <option value="chatgpt">🔑 ChatGPT (your plan — sign in)</option>
                         <option value="anthropic">☁️ Anthropic Claude (Remote API)</option>
                         <option value="gemini">☁️ Google Gemini (Remote API)</option>
                         <option value="openai">☁️ OpenAI (Remote API)</option>
@@ -1345,6 +1369,7 @@
                         <option value="xai">☁️ xAI Grok (Remote API)</option>
                         <option value="groq">☁️ Groq (Remote API)</option>
                         <option value="mistral">☁️ Mistral AI (Remote API)</option>
+                        <option value="kimi_code">☁️ Kimi Code (plan API key)</option>
                         <option value="custom">☁️ Custom OpenAI API (Remote)</option>
                       </select>
                     </label>

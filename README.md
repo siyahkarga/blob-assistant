@@ -2,9 +2,9 @@
 
 <img src="integrations/desktop/blob-assistant-256.png" alt="Blob Assistant" width="96" align="right" />
 
-A local-first AI agent for your own computer. It works with **local Ollama models** and **frontier APIs**
-(Anthropic Claude, Google Gemini, OpenAI, DeepSeek, xAI, OpenRouter, Groq, Mistral or any OpenAI-compatible
-server), with real tools: files and code, terminal, browser, desktop apps, Blender, image generation and more.
+A local-first AI agent for your own computer. It works with **local Ollama models**, your **ChatGPT plan**
+(Sign in with ChatGPT — no API key) and **frontier APIs** (Anthropic Claude, Google Gemini, OpenAI, DeepSeek, xAI,
+OpenRouter, Groq, Mistral, Kimi Code or any OpenAI-compatible server), with real tools: files and code, terminal, browser, desktop apps, Blender, image generation and more.
 
 Developed by [blobidea.com](https://blobidea.com) · MIT license
 
@@ -34,7 +34,11 @@ on your computer:
 - **Local models:** if [Ollama](https://ollama.com/download) is running, the installed models are detected and the
   best one that fits your GPU (and supports tool calling) is chosen automatically. **Settings → Add-ons & Models**
   lists your models and a few that fit your GPU, with a Download button.
-- **Remote models:** add a key in **Settings → Providers & Keys** (Claude, Gemini, OpenAI, …).
+- **Your ChatGPT plan:** **Settings → Providers & Keys → Continue with ChatGPT** (Go, Plus, Pro or Business). Blob
+  Assistant registers itself with OpenAI under its own name; usage counts against your plan and you can see and cap
+  it in ChatGPT settings → Usage.
+- **Remote models:** add a key in **Settings → Providers & Keys** (Claude, Gemini, OpenAI, Kimi Code, …). Each card
+  has a step-by-step *How do I get a key?* guide.
 - **Add-ons** (Settings → Add-ons & Models, install only if you want them): browser tools (uses your Chrome or
   Edge), spoken replies (Piper), voice input (faster-whisper). Anything you installed yourself is detected.
 
@@ -81,13 +85,26 @@ outside the program folder.
   speaks) and voice input with faster-whisper. GPU voices such as Chatterbox are used automatically if you install
   them yourself.
 
+### Subscriptions: what works and why
+
+| Plan | In Blob Assistant |
+| :--- | :--- |
+| ChatGPT Go / Plus / Pro / Business | **Sign in with ChatGPT** (OpenAI's official flow for open-source apps; Blob Assistant gets its own client id) |
+| Kimi Code membership | the plan's **API key** from the Kimi Code console (Kimi's official way for other tools) |
+| Claude Pro / Max | not possible — Anthropic does not let other apps use these plans; use an Anthropic API key |
+| GitHub Copilot | not yet — needs Blob Assistant's own registered GitHub app; reusing VS Code's sign-in is not allowed |
+| Google AI Ultra | not possible today — Google allows only a few partner apps; use a Gemini API key |
+| SuperGrok / X Premium, Muse Code | not possible — partner apps / the vendor's own CLI only; use an API key |
+
+Blob Assistant never borrows another program's identity to reach a subscription.
+
 ## Your data
 
 Nothing personal is stored in the program folder.
 
 | What | Where (default) |
 | :--- | :--- |
-| Chats, projects, memory, API keys (encrypted SQLite) | `~/.my_assistant/data/db/memory.sqlite3` |
+| Chats, projects, memory, API keys and sign-ins (encrypted SQLite) | `~/.my_assistant/data/db/memory.sqlite3` |
 | New project folders (when you do not pick one) | `~/Documents/BlobAssistant/projects/<name>` |
 | `PROJECT.md` of a project | inside the project folder (for existing git repos: `~/.my_assistant/projects/<name>/`) |
 | Your settings | `~/.my_assistant/config.yaml` |
@@ -129,6 +146,7 @@ PYTHONPATH=. .venv/bin/python tests/test_harness_v25.py
 PYTHONPATH=. .venv/bin/python tests/test_security.py
 PYTHONPATH=. .venv/bin/python tests/test_release_features.py
 PYTHONPATH=. .venv/bin/python tests/test_window_placement.py
+PYTHONPATH=. .venv/bin/python tests/test_subscriptions.py
 ```
 
 Compare models on the same checkable tasks:

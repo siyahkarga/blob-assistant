@@ -1156,6 +1156,14 @@ class ProviderKeyPayload(BaseModel):
     base_url: str | None = None
 
 
+class SubscriptionPastePayload(BaseModel):
+    redirect: str = ""
+
+
+class SubscriptionLoginPayload(BaseModel):
+    fresh: bool = False  # True: sign in with a different account (new registration)
+
+
 class ProjectMemoryPayload(BaseModel):
     content: str
 
@@ -2438,6 +2446,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         if pid not in REMOTE_PROVIDER_MAP:
             raise HTTPException(status_code=404, detail=f"Unknown provider: {pid}")
         spec = REMOTE_PROVIDER_MAP[pid]
+        if spec.get("auth") == "subscription":
+            raise HTTPException(status_code=400, detail=f"{spec['name']} uses sign-in, not an API key.")
         key_val = (payload.api_key or "").strip()
         base_val = (payload.base_url or "").strip() if payload.base_url is not None else None
         if pid == "custom" and not (base_val or (rt.db.get_provider_secret(pid) or {}).get("base_url")):
@@ -2467,10 +2477,74 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.delete("/api/providers/{provider_id}/key")
     async def api_delete_provider_key(provider_id: str, _sess=Depends(_require_auth)):
         pid = (provider_id or "").lower().strip()
-        rt.db.delete_provider_secret(pid)
+        if rt.llm_factory.subscriptions.is_subscription(pid):
+            await rt.llm_factory.subscriptions.sign_out(pid)
+        else:
+            rt.db.delete_provider_secret(pid)
         rt.llm_factory.invalidate_provider(pid)
         providers = await rt.llm_factory.list_remote_providers()
         return {"ok": True, "providers": providers}
+
+    # ── Subscription sign-in (ChatGPT, GitHub Copilot, …; see core/subscriptions) ──
+
+    def _subscription_error(exc: Exception) -> HTTPException:
+        from core.subscriptions.base import SubscriptionError
+
+        if isinstance(exc, SubscriptionError):
+            return HTTPException(status_code=400, detail=str(exc))
+        log.exception("subscription sign-in error")
+        return HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
+
+    @app.post("/api/subscriptions/{provider_id}/login")
+    async def api_subscription_login(
+        provider_id: str, payload: SubscriptionLoginPayload | None = None, _sess=Depends(_require_auth)
+    ):
+        mgr = rt.llm_factory.subscriptions
+        pid = (provider_id or "").lower().strip()
+        if not mgr.is_subscription(pid):
+            raise HTTPException(status_code=404, detail=f"Unknown subscription: {pid}")
+        try:
+            return {"ok": True, "login": await mgr.start_login(pid, fresh=bool(payload and payload.fresh))}
+        except Exception as exc:
+            raise _subscription_error(exc) from exc
+
+    @app.get("/api/subscriptions/login/{login_id}")
+    async def api_subscription_login_status(login_id: str, _sess=Depends(_require_auth)):
+        mgr = rt.llm_factory.subscriptions
+        try:
+            login = mgr.login_status(login_id)
+        except Exception as exc:
+            raise _subscription_error(exc) from exc
+        out: dict[str, Any] = {"ok": True, "login": login}
+        if login["status"] == "done":
+            pid = login["provider"]
+            providers = await rt.llm_factory.list_remote_providers(fetch_live_for=pid)
+            out["providers"] = providers
+            out["provider"] = next((p for p in providers if p["id"] == pid), None)
+        return out
+
+    @app.post("/api/subscriptions/login/{login_id}/redirect")
+    async def api_subscription_login_paste(login_id: str, payload: SubscriptionPastePayload, _sess=Depends(_require_auth)):
+        mgr = rt.llm_factory.subscriptions
+        try:
+            return {"ok": True, "login": mgr.submit_redirect(login_id, payload.redirect)}
+        except Exception as exc:
+            raise _subscription_error(exc) from exc
+
+    @app.delete("/api/subscriptions/login/{login_id}")
+    async def api_subscription_login_cancel(login_id: str, _sess=Depends(_require_auth)):
+        rt.llm_factory.subscriptions.cancel_login(login_id)
+        return {"ok": True}
+
+    @app.delete("/api/subscriptions/{provider_id}")
+    async def api_subscription_sign_out(provider_id: str, _sess=Depends(_require_auth)):
+        mgr = rt.llm_factory.subscriptions
+        pid = (provider_id or "").lower().strip()
+        if not mgr.is_subscription(pid):
+            raise HTTPException(status_code=404, detail=f"Unknown subscription: {pid}")
+        res = await mgr.sign_out(pid)
+        rt.llm_factory.invalidate_provider(pid)
+        return {"ok": True, "note": res.get("note", ""), "providers": await rt.llm_factory.list_remote_providers()}
 
     @app.post("/api/terminal/exec")
     async def api_terminal_exec(payload: TerminalExecPayload, _sess=Depends(_require_auth)):

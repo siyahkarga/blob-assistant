@@ -27,6 +27,7 @@ from core.llm.http_retry import (
 )
 from core.llm.model_profiles import anthropic_max_output_tokens
 from core.models import ChatResponse, ToolCall
+from core.version import __version__
 
 log = logging.getLogger("my_assistant.llm.remote")
 
@@ -66,6 +67,21 @@ STANDARD_CLOUD_EFFORT_LEVELS: list[dict[str, Any]] = [
 
 # Curated catalog of remote providers (plus custom OpenAI-compatible endpoint)
 REMOTE_PROVIDERS: list[dict[str, Any]] = [
+    # Subscription sign-in (core/subscriptions): no API key, the user signs in with their plan.
+    {
+        "id": "chatgpt",
+        "name": "ChatGPT (your plan)",
+        "protocol": "openai_responses",
+        "auth": "subscription",
+        "subscription": "ChatGPT Go / Plus / Pro / Business",
+        "base_url": "https://api.openai.com/v1",
+        "docs_hint": "Sign in with ChatGPT",
+        "effort_levels": OPENAI_EFFORT_LEVELS,
+        "default_models": [
+            {"name": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "tier": "Flagship"},
+            {"name": "gpt-6.1-sol", "label": "GPT-6.1 Sol", "tier": "Balanced"},
+        ],
+    },
     {
         "id": "anthropic",
         "name": "Anthropic Claude",
@@ -74,6 +90,14 @@ REMOTE_PROVIDERS: list[dict[str, Any]] = [
         "env_var": "ANTHROPIC_API_KEY",
         "key_placeholder": "sk-ant-...",
         "docs_hint": "console.anthropic.com/settings/keys",
+        "key_guide": [
+            "Claude Pro/Max subscriptions cannot be used by other apps; Claude in Blob Assistant needs an API key (billed per use, separate from Pro/Max).",
+            "Open the [Claude Console](https://console.anthropic.com/) and sign in (or create an account).",
+            "Add credit under Settings → Billing (API usage is prepaid).",
+            "Go to Settings → [API keys](https://console.anthropic.com/settings/keys) and click “Create key”.",
+            "Name it (e.g. Blob Assistant), copy the key that starts with sk-ant- — it is shown only once.",
+            "Paste it here and click Save. The key is stored encrypted on this computer only.",
+        ],
         "effort_levels": ANTHROPIC_EFFORT_LEVELS,
         "default_models": [
             {"name": "claude-opus-4-20250514", "label": "Opus 4", "tier": "Flagship"},
@@ -90,6 +114,12 @@ REMOTE_PROVIDERS: list[dict[str, Any]] = [
         "env_var": "GEMINI_API_KEY",
         "key_placeholder": "AIzaSy...",
         "docs_hint": "aistudio.google.com/apikey",
+        "key_guide": [
+            "Google AI Pro/Ultra plans cannot be used in Blob Assistant yet (Google allows only a few partner apps); use a Gemini API key.",
+            "Open [Google AI Studio → API keys](https://aistudio.google.com/apikey) and sign in with your Google account.",
+            "Click “Create API key”, pick or create a project, and copy the key (starts with AIza).",
+            "Paste it here and click Save. Free-tier keys have low limits; add billing in AI Studio for more.",
+        ],
         "effort_levels": STANDARD_CLOUD_EFFORT_LEVELS,
         "default_models": [
             {"name": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "tier": "Flagship"},
@@ -106,6 +136,12 @@ REMOTE_PROVIDERS: list[dict[str, Any]] = [
         "env_var": "OPENAI_API_KEY",
         "key_placeholder": "sk-proj-...",
         "docs_hint": "platform.openai.com/api-keys",
+        "key_guide": [
+            "Have ChatGPT Go/Plus/Pro/Business? Use “ChatGPT (your plan)” above instead — no API key needed.",
+            "Otherwise open the [OpenAI Platform → API keys](https://platform.openai.com/api-keys) and sign in.",
+            "Add credit under Settings → Billing, then click “Create new secret key” and copy it (starts with sk-).",
+            "Paste it here and click Save.",
+        ],
         "effort_levels": OPENAI_EFFORT_LEVELS,
         "default_models": [
             {"name": "o3", "label": "o3", "tier": "Reasoning"},
@@ -190,6 +226,28 @@ REMOTE_PROVIDERS: list[dict[str, Any]] = [
             {"name": "mistral-large-latest", "label": "Mistral Large", "tier": "Flagship"},
             {"name": "codestral-latest", "label": "Codestral", "tier": "Coding"},
             {"name": "pixtral-large-latest", "label": "Pixtral Large", "tier": "Vision"},
+        ],
+    },
+    {
+        "id": "kimi_code",
+        "name": "Kimi Code (plan key)",
+        "protocol": "openai_compat",
+        "base_url": "https://api.kimi.ai/coding/v1",
+        "env_var": "KIMI_CODE_API_KEY",
+        "key_placeholder": "Kimi Code API key",
+        "docs_hint": "kimi.com/code → Console → API Keys",
+        "effort_levels": STANDARD_CLOUD_EFFORT_LEVELS,
+        "key_guide": [
+            "Kimi Code members can use their plan in other tools with a Kimi Code API key (this is Kimi's official way).",
+            "Open [Kimi Code](https://www.kimi.com/code/) and sign in with the account that has the membership.",
+            "Open the Console → API Keys and create a key; copy it.",
+            "Paste it here and click Save. Blob Assistant identifies itself honestly to Kimi (no client spoofing).",
+            "Kimi Code is for personal, interactive use: do not run scripted batch jobs with it.",
+            "Mainland China accounts: use “Custom OpenAI API” with https://api.kimi.com/coding/v1 instead.",
+        ],
+        "default_models": [
+            {"name": "kimi-for-coding", "label": "Kimi for Coding", "tier": "Flagship"},
+            {"name": "kimi-for-coding-highspeed", "label": "Kimi for Coding (high speed)", "tier": "Fast"},
         ],
     },
     {
@@ -419,6 +477,17 @@ def format_and_rank_models(provider_id: str, raw_models: list[dict[str, Any]]) -
     from STRONGEST / NEWEST down to lightest!
     """
     pid = (provider_id or "").lower().strip()
+    if REMOTE_PROVIDER_MAP.get(pid, {}).get("auth") == "subscription":
+        # Subscription catalogs come per account, already ordered and labelled by the provider: keep them
+        seen: set[str] = set()
+        kept: list[dict[str, Any]] = []
+        for item in raw_models or []:
+            mid = str((item or {}).get("name") or (item or {}).get("id") or "").strip() if isinstance(item, dict) else ""
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            kept.append({"name": mid, "label": str(item.get("label") or mid), "tier": item.get("tier") or "", "meta": item.get("meta") or ""})
+        return kept
     enriched: list[tuple[tuple, dict[str, Any]]] = []
     for item in raw_models or []:
         if not isinstance(item, dict):
@@ -479,6 +548,7 @@ class AnthropicBackend(LLMBackend):
                 "Content-Type": "application/json",
                 "x-api-key": api_key,
                 "anthropic-version": "2023-06-01",
+                "User-Agent": f"BlobAssistant/{__version__} (+https://blobidea.com)",
             },
             timeout=stream_timeout(),
         )

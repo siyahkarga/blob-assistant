@@ -3867,9 +3867,12 @@ function renderQuickModelList() {
     const head = document.createElement("button");
     head.type = "button";
     head.className = "remote-prov-head";
-    const rightBadge = prov.configured
-      ? `<span class="remote-key-hint" title="Encrypted API key saved">${escapeHtml(prov.key_hint || "Configured")}</span>`
-      : `<span class="muted" style="font-size:10.8px;">+ API key</span>`;
+    const isSub = isSubscriptionProvider(prov);
+    const rightBadge = isSub && prov.needs_reauth
+      ? `<span class="sub-badge warn">${escapeHtml(window.t("sub_reauth"))}</span>`
+      : prov.configured
+        ? `<span class="remote-key-hint" title="${isSub ? escapeHtml(window.t("sub_connected")) : "Encrypted API key saved"}">${escapeHtml(prov.key_hint || "Configured")}</span>`
+        : `<span class="muted" style="font-size:10.8px;">${isSub ? escapeHtml(window.t("sub_signin_short")) : "+ API key"}</span>`;
     head.innerHTML = `
       <span class="remote-prov-left">
         <span class="remote-status-dot ${prov.configured ? "on" : ""}"></span>
@@ -3895,7 +3898,18 @@ function renderQuickModelList() {
       body.className = "remote-prov-body";
       body.onclick = (e) => e.stopPropagation();
 
-      if (!prov.configured || isEditing) {
+      if (isSub && (!prov.configured || prov.needs_reauth)) {
+        const note = document.createElement("div");
+        note.className = "remote-key-note";
+        note.textContent = prov.plan_hint || "";
+        body.appendChild(note);
+        const sbtn = document.createElement("button");
+        sbtn.type = "button";
+        sbtn.className = "btn-primary small";
+        sbtn.textContent = prov.signin_label || window.t("sub_signin_btn");
+        sbtn.onclick = (e) => { e.stopPropagation(); startSubscriptionSignIn(prov); };
+        body.appendChild(sbtn);
+      } else if (!prov.configured || isEditing) {
         const note = document.createElement("div");
         note.className = "remote-key-note";
         note.innerHTML = `🔐 Encrypted at rest (AES-Fernet) · Never stored in browser${prov.docs_hint ? ` · <span class="mono">${escapeHtml(prov.docs_hint)}</span>` : ""}`;
@@ -3977,7 +3991,9 @@ function renderQuickModelList() {
         // Configured provider: toolbar + searchable models list + custom model slug
         const bar = document.createElement("div");
         bar.className = "remote-prov-bar";
-        bar.innerHTML = `<span>🔐 Key: <span class="mono">${escapeHtml(prov.key_hint || "saved")}</span></span>`;
+        bar.innerHTML = isSub
+          ? `<span>✅ ${escapeHtml(window.t("sub_using_plan").replace("{name}", subDisplayName(prov)))}${prov.usage_url ? ` · <a href="${escapeHtml(prov.usage_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(window.t("sub_manage_usage"))}</a>` : ""}</span>`
+          : `<span>🔐 Key: <span class="mono">${escapeHtml(prov.key_hint || "saved")}</span></span>`;
         const barActs = document.createElement("span");
         barActs.style.cssText = "display:inline-flex;gap:4px;";
 
@@ -4020,8 +4036,17 @@ function renderQuickModelList() {
         };
 
         barActs.appendChild(refBtn);
-        barActs.appendChild(editBtn);
-        barActs.appendChild(delBtn);
+        if (isSub) {
+          const outBtn = document.createElement("button");
+          outBtn.type = "button";
+          outBtn.className = "remote-mini-btn danger";
+          outBtn.textContent = window.t("sub_signout_btn");
+          outBtn.onclick = (e) => { e.stopPropagation(); signOutSubscription(prov); };
+          barActs.appendChild(outBtn);
+        } else {
+          barActs.appendChild(editBtn);
+          barActs.appendChild(delBtn);
+        }
         bar.appendChild(barActs);
         body.appendChild(bar);
 
@@ -7268,15 +7293,380 @@ async function loadSettingsBlindSecrets() {
   } catch (_) {}
 }
 
+/* ── Subscription sign-in (ChatGPT, GitHub Copilot, …) ───────────────── */
+
+function isSubscriptionProvider(prov) {
+  return Boolean(prov && prov.auth === "subscription");
+}
+
+function subDisplayName(prov) {
+  return String(prov?.name || "").replace(/\s*\(.*\)$/, "");
+}
+
+function subscriptionProviderById(pid) {
+  return (state.remoteProviders || []).find((p) => p.id === pid) || null;
+}
+
+function afterSubscriptionChange(res) {
+  if (res && Array.isArray(res.providers)) state.remoteProviders = res.providers;
+  if (state.activeView === "settings" && state.activeSettingsTab === "providers") renderSettingsProvidersVault();
+  if (state.activeView === "settings" && state.activeSettingsTab === "personas") renderEditorBackendModels(false);
+  if (!$("model-picker-menu")?.classList.contains("hidden") && state.modelPickerTab === "remote") renderQuickModelList();
+  refreshActivePersonaHeader();
+}
+
+async function signOutSubscription(prov) {
+  if (!(await uiConfirm(window.t("sub_signout_confirm").replace("{name}", prov.name), { title: prov.name, danger: true }))) return;
+  try {
+    const res = await api(`/api/subscriptions/${encodeURIComponent(prov.id)}`, { method: "DELETE" });
+    uiToast(res.note || window.t("sub_signed_out").replace("{name}", prov.name), res.note ? "warn" : "info", res.note ? 6000 : 2400);
+    afterSubscriptionChange(res);
+  } catch (e) {
+    uiToast(e.message, "error");
+  }
+}
+
+function showSubscriptionWelcome(prov) {
+  // OpenAI UI guideline: confirm plan use once, after the first sign-in
+  uiDialog({
+    title: window.t("sub_welcome_title").replace("{name}", subDisplayName(prov)),
+    message: window.t("sub_welcome_text").replace(/\{name\}/g, subDisplayName(prov)),
+    icon: "✅",
+    confirmText: window.t("sub_got_it"),
+    cancelText: window.t("sub_manage_usage"),
+  }).then((ok) => {
+    if (ok === null && prov.usage_url) window.open(prov.usage_url, "_blank", "noopener");
+  });
+}
+
+function startSubscriptionSignIn(prov, opts = {}) {
+  if (!prov) return;
+  document.getElementById("sub-signin-modal")?.remove();
+  const modal = document.createElement("div");
+  modal.id = "sub-signin-modal";
+  modal.className = "overlay";
+  modal.innerHTML = `
+    <div class="pro-dialog-card sub-signin-card" role="dialog" aria-modal="true">
+      <div class="pro-dialog-head">
+        <span class="pro-dialog-icon">🔑</span>
+        <div class="pro-dialog-title-wrap">
+          <h3></h3>
+          <p class="muted small sub-plan"></p>
+        </div>
+      </div>
+      <div class="sub-notice hidden"></div>
+      <div class="sub-body"><div class="muted small">${escapeHtml(window.t("sub_starting"))}</div></div>
+      <div class="sub-status muted small"></div>
+      <div class="pro-dialog-actions">
+        <button type="button" class="btn-ghost small sub-cancel">${escapeHtml(window.t("cancel"))}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  modal.querySelector("h3").textContent = window.t("sub_signin_title").replace("{name}", subDisplayName(prov));
+  modal.querySelector(".sub-plan").textContent = prov.plan_hint || "";
+  if (prov.notice) {
+    const n = modal.querySelector(".sub-notice");
+    n.textContent = prov.notice;
+    n.classList.remove("hidden");
+  }
+  const body = modal.querySelector(".sub-body");
+  const statusEl = modal.querySelector(".sub-status");
+  let loginId = null;
+  let closed = false;
+  let timer = null;
+
+  const close = async (cancel = true) => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearTimeout(timer);
+    document.removeEventListener("keydown", onKey);
+    modal.remove();
+    if (cancel && loginId) {
+      try { await api(`/api/subscriptions/login/${encodeURIComponent(loginId)}`, { method: "DELETE" }); } catch (_) {}
+    }
+  };
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(true); } };
+  document.addEventListener("keydown", onKey);
+  modal.querySelector(".sub-cancel").onclick = () => close(true);
+
+  const showError = (msg) => {
+    statusEl.textContent = "";
+    body.innerHTML = "";
+    const err = document.createElement("div");
+    err.className = "sub-error";
+    err.textContent = msg;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn-primary small";
+    retry.textContent = window.t("sub_try_again");
+    retry.onclick = () => { close(false); startSubscriptionSignIn(prov); };
+    body.appendChild(err);
+    body.appendChild(retry);
+  };
+
+  const poll = async () => {
+    if (closed || !loginId) return;
+    try {
+      const res = await api(`/api/subscriptions/login/${encodeURIComponent(loginId)}`);
+      const lg = res.login || {};
+      if (lg.status === "done") {
+        loginId = null;
+        await close(false);
+        const cnt = res.provider?.models?.length || 0;
+        uiToast(window.t("sub_signed_in").replace("{name}", prov.name).replace("{account}", lg.account || "").replace("{n}", cnt), "success", 3600);
+        afterSubscriptionChange(res);
+        if (lg.welcome) showSubscriptionWelcome(res.provider || prov);
+        return;
+      }
+      if (lg.status === "error") { loginId = null; showError(lg.error || window.t("sub_failed")); return; }
+      if (lg.status === "cancelled") { await close(false); return; }
+    } catch (e) {
+      if (e.status === 400) { loginId = null; showError(e.message); return; }
+    }
+    timer = setTimeout(poll, 2000);
+  };
+
+  const renderBrowser = (lg) => {
+    body.innerHTML = "";
+    const open = document.createElement("a");
+    open.className = "btn-primary sub-open-btn";
+    open.href = lg.auth_url;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    open.textContent = prov.signin_label || window.t("sub_open_signin").replace("{name}", subDisplayName(prov));
+    if (prov.signin_label) open.classList.add("sub-signin-btn");
+    body.appendChild(open);
+    const hint = document.createElement("div");
+    hint.className = "muted small";
+    hint.textContent = window.t("sub_browser_hint");
+    body.appendChild(hint);
+
+    const det = document.createElement("details");
+    det.className = "sub-paste";
+    if (!lg.callback_ready) det.open = true;
+    const sum = document.createElement("summary");
+    sum.textContent = window.t("sub_other_device");
+    det.appendChild(sum);
+    const how = document.createElement("div");
+    how.className = "muted small";
+    how.textContent = window.t("sub_paste_hint");
+    det.appendChild(how);
+    const row = document.createElement("div");
+    row.className = "remote-key-row";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    inp.placeholder = "http://localhost:…/…?code=…";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn-primary small";
+    go.textContent = window.t("sub_continue");
+    const submit = async () => {
+      const v = inp.value.trim();
+      if (!v) { inp.focus(); return; }
+      go.disabled = true;
+      try {
+        await api(`/api/subscriptions/login/${encodeURIComponent(loginId)}/redirect`, { method: "POST", body: { redirect: v } });
+        statusEl.textContent = window.t("sub_finishing");
+      } catch (e) {
+        uiToast(e.message, "error", 4200);
+      } finally {
+        go.disabled = false;
+      }
+    };
+    go.onclick = submit;
+    inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } };
+    row.appendChild(inp);
+    row.appendChild(go);
+    det.appendChild(row);
+    body.appendChild(det);
+    if (!opts.fresh && lg.returning) {
+      const other = document.createElement("button");
+      other.type = "button";
+      other.className = "sub-link-btn small";
+      other.textContent = window.t("sub_different_account");
+      other.onclick = () => { close(true); startSubscriptionSignIn(prov, { fresh: true }); };
+      body.appendChild(other);
+    }
+    statusEl.textContent = window.t("sub_waiting");
+  };
+
+  const renderDevice = (lg) => {
+    body.innerHTML = "";
+    const step1 = document.createElement("div");
+    step1.className = "muted small";
+    step1.textContent = window.t("sub_device_step");
+    body.appendChild(step1);
+    const codeRow = document.createElement("div");
+    codeRow.className = "sub-code-row";
+    const code = document.createElement("span");
+    code.className = "sub-user-code mono";
+    code.textContent = lg.user_code || "";
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "remote-mini-btn";
+    copy.textContent = window.t("copy") || "Copy";
+    copy.onclick = async () => { await copyText(lg.user_code || ""); uiToast(window.t("sub_code_copied"), "success", 1600); };
+    codeRow.appendChild(code);
+    codeRow.appendChild(copy);
+    body.appendChild(codeRow);
+    const open = document.createElement("a");
+    open.className = "btn-primary sub-open-btn";
+    open.href = lg.verification_uri_complete || lg.verification_uri;
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    open.textContent = window.t("sub_open_page").replace("{url}", (lg.verification_uri || "").replace(/^https?:\/\//, ""));
+    open.onclick = () => copyText(lg.user_code || "");
+    body.appendChild(open);
+    statusEl.textContent = window.t("sub_waiting");
+  };
+
+  (async () => {
+    try {
+      const res = await api(`/api/subscriptions/${encodeURIComponent(prov.id)}/login`, { method: "POST", body: { fresh: Boolean(opts.fresh) } });
+      if (closed) {
+        try { await api(`/api/subscriptions/login/${encodeURIComponent(res.login.login_id)}`, { method: "DELETE" }); } catch (_) {}
+        return;
+      }
+      const lg = res.login || {};
+      loginId = lg.login_id;
+      if (lg.flow === "device") renderDevice(lg);
+      else renderBrowser(lg);
+      timer = setTimeout(poll, 2000);
+    } catch (e) {
+      showError(e.message);
+    }
+  })();
+}
+
+function renderSubscriptionCard(prov) {
+  const card = document.createElement("div");
+  card.className = `prov-vault-card sub-card ${prov.configured ? "configured" : ""} ${prov.needs_reauth ? "reauth" : ""}`;
+  const cnt = (prov.models || []).length;
+  card.innerHTML = `
+    <div class="prov-vault-head">
+      <span class="prov-vault-name">
+        <span class="remote-status-dot ${prov.configured && !prov.needs_reauth ? "on" : ""}"></span>
+        <span>${escapeHtml(prov.name)}</span>
+      </span>
+      <span class="sub-state"></span>
+    </div>
+    <div class="prov-vault-sub sub-plan-line"></div>
+  `;
+  const st = card.querySelector(".sub-state");
+  if (prov.needs_reauth) st.innerHTML = `<span class="sub-badge warn">${escapeHtml(window.t("sub_reauth"))}</span>`;
+  else if (prov.configured) st.innerHTML = `<span class="remote-key-hint">${escapeHtml(prov.key_hint || window.t("sub_connected"))}</span>`;
+  else st.innerHTML = `<span class="muted small">${escapeHtml(window.t("sub_not_connected"))}</span>`;
+  card.querySelector(".sub-plan-line").textContent = prov.configured
+    ? `${cnt} ${window.t("sub_models_ready")}${prov.plan_hint ? " · " + prov.plan_hint : ""}`
+    : (prov.plan_hint || "");
+  if (prov.notice && !prov.configured) {
+    const n = document.createElement("div");
+    n.className = "sub-notice small";
+    n.textContent = prov.notice;
+    card.appendChild(n);
+  }
+  const row = document.createElement("div");
+  row.className = "remote-key-row";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = prov.configured && !prov.needs_reauth ? "btn-ghost small" : "btn-primary small";
+  btn.textContent = prov.configured && !prov.needs_reauth ? window.t("sub_switch_account") : (prov.signin_label || window.t("sub_signin_btn"));
+  btn.onclick = () => startSubscriptionSignIn(prov, { fresh: Boolean(prov.configured && !prov.needs_reauth) });
+  if (!(prov.configured && !prov.needs_reauth)) btn.classList.add("sub-signin-btn");
+  row.appendChild(btn);
+  if (prov.configured) {
+    const refBtn = document.createElement("button");
+    refBtn.type = "button";
+    refBtn.className = "remote-mini-btn";
+    refBtn.title = "Refresh live models";
+    refBtn.textContent = "↻";
+    refBtn.onclick = async () => {
+      try {
+        const res = await api(`/api/providers/${encodeURIComponent(prov.id)}/refresh`, { method: "POST" });
+        uiToast(`${prov.name}: ${res.provider?.models?.length || 0} models synced`, "success", 2200);
+        afterSubscriptionChange(res);
+      } catch (e) {
+        uiToast(e.message, "error");
+      }
+    };
+    const outBtn = document.createElement("button");
+    outBtn.type = "button";
+    outBtn.className = "remote-mini-btn danger";
+    outBtn.textContent = window.t("sub_signout_btn");
+    outBtn.onclick = () => signOutSubscription(prov);
+    row.appendChild(refBtn);
+    row.appendChild(outBtn);
+  }
+  if (prov.configured && prov.usage_url) {
+    const u = document.createElement("a");
+    u.className = "sub-docs-link small";
+    u.href = prov.usage_url;
+    u.target = "_blank";
+    u.rel = "noopener noreferrer";
+    u.textContent = window.t("sub_manage_usage");
+    row.appendChild(u);
+  }
+  if (prov.docs_url) {
+    const a = document.createElement("a");
+    a.className = "sub-docs-link small";
+    a.href = prov.docs_url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = window.t("sub_about");
+    row.appendChild(a);
+  }
+  card.appendChild(row);
+  return card;
+}
+
+function renderKeyGuide(prov) {
+  const steps = prov.key_guide || [];
+  if (!steps.length) return null;
+  const det = document.createElement("details");
+  det.className = "key-guide";
+  const sum = document.createElement("summary");
+  sum.textContent = window.t("key_guide_title");
+  det.appendChild(sum);
+  const ol = document.createElement("ol");
+  for (const s of steps) {
+    const li = document.createElement("li");
+    // Steps may contain one link written as [text](https://…)
+    const m = /\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/.exec(s);
+    if (m) {
+      li.appendChild(document.createTextNode(s.slice(0, m.index)));
+      const a = document.createElement("a");
+      a.href = m[2];
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = m[1];
+      li.appendChild(a);
+      li.appendChild(document.createTextNode(s.slice(m.index + m[0].length)));
+    } else {
+      li.textContent = s;
+    }
+    ol.appendChild(li);
+  }
+  det.appendChild(ol);
+  return det;
+}
+
 function renderSettingsProvidersVault() {
   const grid = $("settings-providers-grid");
   if (!grid) return;
-  const providers = state.remoteProviders || [];
+  const allProviders = state.remoteProviders || [];
   grid.innerHTML = "";
-  if (!providers.length) {
+  const subGrid = $("settings-subscriptions-grid");
+  if (subGrid) subGrid.innerHTML = "";
+  if (!allProviders.length) {
     grid.innerHTML = `<div class="muted small">Loading providers…</div>`;
     return;
   }
+  for (const prov of allProviders.filter(isSubscriptionProvider)) {
+    (subGrid || grid).appendChild(renderSubscriptionCard(prov));
+  }
+  const providers = allProviders.filter((p) => !isSubscriptionProvider(p));
   for (const prov of providers) {
     const card = document.createElement("div");
     card.className = `prov-vault-card ${prov.configured ? "configured" : ""}`;
@@ -7378,6 +7768,8 @@ function renderSettingsProvidersVault() {
       row.appendChild(delBtn);
     }
     card.appendChild(row);
+    const guide = renderKeyGuide(prov);
+    if (guide) card.appendChild(guide);
     grid.appendChild(card);
   }
 }
@@ -7425,7 +7817,9 @@ function renderEditorBackendModels(autoSwitchModel = false) {
     if (!srcModels.length && isRemote && !prov?.configured) {
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = `Enter ${prov?.name || backend} API key below to load models…`;
+      opt.textContent = isSubscriptionProvider(prov)
+        ? `Sign in to ${prov?.name || backend} below to load models…`
+        : `Enter ${prov?.name || backend} API key below to load models…`;
       modelSel.appendChild(opt);
     } else {
       for (const m of srcModels) {
@@ -7484,6 +7878,39 @@ function renderEditorBackendModels(autoSwitchModel = false) {
       : (prov?.key_placeholder || "Paste API key…");
   }
   if (delBtn) delBtn.classList.toggle("hidden", !prov?.configured);
+
+  // Subscription providers: a sign-in button instead of the key field
+  const keyRow = keyInp ? keyInp.closest(".remote-key-row") : null;
+  const isSub = isSubscriptionProvider(prov);
+  if (keyRow) keyRow.classList.toggle("hidden", isSub);
+  let subRow = $("ed-sub-row");
+  if (isSub) {
+    if (!subRow) {
+      subRow = document.createElement("div");
+      subRow.id = "ed-sub-row";
+      subRow.className = "remote-key-row";
+      panel.appendChild(subRow);
+    }
+    subRow.classList.remove("hidden");
+    subRow.innerHTML = "";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = prov.configured && !prov.needs_reauth ? "btn-ghost small" : "btn-primary small";
+    btn.textContent = prov.configured && !prov.needs_reauth ? window.t("sub_switch_account") : (prov.signin_label || window.t("sub_signin_btn"));
+    btn.onclick = () => startSubscriptionSignIn(prov);
+    subRow.appendChild(btn);
+    if (titleEl) titleEl.textContent = `🔑 ${provName}`;
+    if (statusEl) {
+      statusEl.textContent = prov.needs_reauth
+        ? window.t("sub_reauth")
+        : prov.configured
+          ? `🟢 ${prov.key_hint || window.t("sub_connected")} · ${srcModels.length} ${window.t("sub_models_ready")}`
+          : (prov.plan_hint || "");
+    }
+    if (delBtn) delBtn.classList.add("hidden");
+  } else if (subRow) {
+    subRow.classList.add("hidden");
+  }
 }
 
 function populateEditor(pid) {
@@ -8713,6 +9140,8 @@ function bindStaticEvents() {
   $("ed-rk-delete-btn").onclick = async () => {
     const pid = ($("ed-backend")?.value || "").trim();
     if (!isRemoteBackend(pid)) return;
+    const subProv = subscriptionProviderById(pid);
+    if (isSubscriptionProvider(subProv)) { signOutSubscription(subProv); return; }
     if (!(await uiConfirm(`Remove encrypted API key for ${pid}?`, { title: "Remove API Key", danger: true }))) return;
     const res = await api(`/api/providers/${encodeURIComponent(pid)}/key`, { method: "DELETE" });
     state.remoteProviders = res.providers || [];

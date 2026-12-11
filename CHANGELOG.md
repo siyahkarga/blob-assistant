@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+- **Use your ChatGPT plan — no API key.** Settings → Providers & Keys → *Continue with ChatGPT* (Go, Plus, Pro or
+  Business). This is OpenAI's official "Sign in with ChatGPT" flow for open-source apps: Blob Assistant registers
+  under its own name, your sign-in stays encrypted on this computer, tokens renew by themselves and *Sign out*
+  revokes them at OpenAI. Chats then run on `api.openai.com` with your plan's usage (a *Manage usage* link opens
+  ChatGPT's usage settings; limit errors say so instead of retrying). Signing in from a phone or another computer:
+  paste the address the browser ends on.
+- **Kimi Code** provider: use a Kimi Code membership with the plan's API key (Kimi's official way for other tools).
+- **How do I get a key?** — step-by-step guides on the Claude, Gemini, OpenAI and Kimi Code cards.
+- Settings explains which subscriptions cannot be used and why (Claude Pro/Max, GitHub Copilot, Google AI Ultra,
+  SuperGrok, Muse Code): Blob Assistant never borrows another program's sign-in.
+- Requests to model APIs identify themselves as Blob Assistant.
+
 ## 1.1.5
 
 - Browser panel: the graphics button now shows the real mode before the browser opens (it showed "CPU" while the
