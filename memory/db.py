@@ -226,6 +226,38 @@ class MemoryDB:
                     source_project TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS checkpoints (
+                    id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    persona_id TEXT NOT NULL DEFAULT '',
+                    message_id TEXT NOT NULL DEFAULT '',
+                    workspace_dir TEXT NOT NULL,
+                    commit_sha TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'turn',
+                    label TEXT NOT NULL DEFAULT '',
+                    created_ts REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_checkpoints_scope ON checkpoints(scope, created_ts DESC);
+
+                CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    persona_id TEXT NOT NULL DEFAULT 'age',
+                    schedule TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    workspace_dir TEXT NOT NULL DEFAULT '',
+                    deliver TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_ts REAL NOT NULL DEFAULT 0,
+                    next_run_ts REAL NOT NULL DEFAULT 0,
+                    last_status TEXT NOT NULL DEFAULT '',
+                    last_result TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Safe schema migrations for existing DBs
@@ -1447,6 +1479,150 @@ class MemoryDB:
             except Exception:
                 continue
         return out
+
+    # ── Checkpoints (per-turn snapshots of a project folder; see core/checkpoints.py) ─
+
+    def add_checkpoint(
+        self,
+        *,
+        scope: str,
+        workspace_dir: str,
+        commit_sha: str,
+        session_id: str = "",
+        persona_id: str = "",
+        message_id: str = "",
+        kind: str = "turn",
+        label: str = "",
+    ) -> dict[str, Any]:
+        row = {
+            "id": f"cp_{uuid.uuid4().hex[:12]}",
+            "scope": scope,
+            "session_id": session_id or "",
+            "persona_id": persona_id or "",
+            "message_id": message_id or "",
+            "workspace_dir": workspace_dir,
+            "commit_sha": commit_sha,
+            "kind": kind,
+            "label": label[:300],
+            "created_ts": time.time(),
+        }
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO checkpoints(id, scope, session_id, persona_id, message_id, workspace_dir, commit_sha, "
+                "kind, label, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"], scope, row["session_id"], row["persona_id"], row["message_id"], workspace_dir,
+                    commit_sha, kind, self.cipher.encrypt(row["label"]), row["created_ts"],
+                ),
+            )
+            self._conn.commit()
+        return row
+
+    def _checkpoint_row(self, r: sqlite3.Row) -> dict[str, Any]:
+        d = dict(r)
+        try:
+            d["label"] = self.cipher.decrypt(d.get("label") or "")
+        except Exception:
+            d["label"] = ""
+        return d
+
+    def list_checkpoints(self, scope: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM checkpoints WHERE scope=? ORDER BY created_ts DESC LIMIT ?", (scope, int(limit))
+            ).fetchall()
+        return [self._checkpoint_row(r) for r in rows]
+
+    def get_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM checkpoints WHERE id=?", (checkpoint_id,)).fetchone()
+        return self._checkpoint_row(r) if r else None
+
+    # ── Scheduled tasks (core/scheduler.py) ─
+
+    _SCHED_FIELDS = (
+        "name", "prompt", "persona_id", "schedule", "session_id", "workspace_dir", "deliver", "enabled",
+        "last_run_ts", "next_run_ts", "last_status", "last_result",
+    )
+
+    def _sched_row(self, r: sqlite3.Row) -> dict[str, Any]:
+        d = dict(r)
+        for k in ("prompt", "last_result"):
+            try:
+                d[k] = self.cipher.decrypt(d.get(k) or "")
+            except Exception:
+                d[k] = ""
+        d["enabled"] = bool(d.get("enabled"))
+        return d
+
+    def add_scheduled_task(self, **fields: Any) -> dict[str, Any]:
+        now = _utcnow()
+        row = {
+            "id": f"st_{uuid.uuid4().hex[:10]}",
+            "name": str(fields.get("name") or "Task")[:120],
+            "prompt": str(fields.get("prompt") or ""),
+            "persona_id": str(fields.get("persona_id") or "age"),
+            "schedule": str(fields.get("schedule") or ""),
+            "session_id": str(fields.get("session_id") or ""),
+            "workspace_dir": str(fields.get("workspace_dir") or ""),
+            "deliver": str(fields.get("deliver") or ""),
+            "enabled": 1 if fields.get("enabled", True) else 0,
+            "next_run_ts": float(fields.get("next_run_ts") or 0),
+        }
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO scheduled_tasks(id, name, prompt, persona_id, schedule, session_id, workspace_dir, deliver, "
+                "enabled, next_run_ts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["id"], row["name"], self.cipher.encrypt(row["prompt"]), row["persona_id"], row["schedule"],
+                    row["session_id"], row["workspace_dir"], row["deliver"], row["enabled"], row["next_run_ts"], now, now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_scheduled_task(row["id"]) or row
+
+    def list_scheduled_tasks(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM scheduled_tasks ORDER BY created_at").fetchall()
+        return [self._sched_row(r) for r in rows]
+
+    def get_scheduled_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM scheduled_tasks WHERE id=?", (task_id,)).fetchone()
+        return self._sched_row(r) if r else None
+
+    def update_scheduled_task(self, task_id: str, **fields: Any) -> dict[str, Any] | None:
+        sets: list[str] = []
+        vals: list[Any] = []
+        for k, v in fields.items():
+            if k not in self._SCHED_FIELDS:
+                continue
+            if k in ("prompt", "last_result"):
+                v = self.cipher.encrypt(str(v or ""))
+            elif k == "enabled":
+                v = 1 if v else 0
+            sets.append(f"{k}=?")
+            vals.append(v)
+        if not sets:
+            return self.get_scheduled_task(task_id)
+        sets.append("updated_at=?")
+        vals.append(_utcnow())
+        with self._lock:
+            self._conn.execute(f"UPDATE scheduled_tasks SET {', '.join(sets)} WHERE id=?", (*vals, task_id))
+            self._conn.commit()
+        return self.get_scheduled_task(task_id)
+
+    def delete_scheduled_task(self, task_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM scheduled_tasks WHERE id=?", (task_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def prune_checkpoints(self, older_than_ts: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM checkpoints WHERE created_ts < ?", (older_than_ts,))
+            self._conn.commit()
+            return cur.rowcount
 
     def delete_messages_from(self, scope: str, message_id: str) -> int:
         """Delete `message_id` and all subsequent messages within `scope` (for Edit & Resend)."""

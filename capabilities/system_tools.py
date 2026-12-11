@@ -11,6 +11,7 @@ import re
 import signal
 import time
 from pathlib import Path
+from typing import Any
 
 from capabilities.registry import ToolContext, tool
 from config.settings import settings
@@ -485,7 +486,9 @@ def search_files(root: str, pattern: str, content_search: bool = True, max_depth
         "`cwd` is given. Hard timeout: 120 s — for servers, watchers or long builds use process_manager(action='start') "
         "instead. Prefer the dedicated tools for files (read_file, grep_code, glob_files, patch_file) over cat/sed/grep. "
         "Non-interactive only: pass flags like -y, never wait for input. Long output keeps its beginning and end; "
-        "filter it (grep, tail, head) when you need a specific part."
+        "filter it (grep, tail, head) when you need a specific part. When the sandbox is on, only the project "
+        "folder, temp folders and package caches are writable; set sandbox=false only if a command truly must "
+        "write elsewhere (the user is asked to approve)."
     ),
     group="shell",
     risk="moderate",
@@ -493,10 +496,15 @@ def search_files(root: str, pattern: str, content_search: bool = True, max_depth
     parameters={
         "command": {"type": "string", "description": "The bash command to run", "required": True},
         "cwd": {"type": "string", "description": "Working directory (default: active project folder)"},
+        "sandbox": {
+            "type": "boolean",
+            "description": "Run inside the sandbox (default true). false = full access, needs the user's approval.",
+        },
     },
     keywords=["komut", "shell", "terminal", "çalıştır", "bash", "git", "python", "kur"],
 )
-async def run_shell(command: str, cwd: str = "", ctx: ToolContext | None = None) -> str:
+async def run_shell(command: str, cwd: str = "", sandbox: bool = True, ctx: ToolContext | None = None) -> str:
+    from capabilities import sandbox as sbx
     from capabilities.secret_vault import secret_vault
 
     if cwd:
@@ -512,14 +520,26 @@ async def run_shell(command: str, cwd: str = "", ctx: ToolContext | None = None)
     if secret_env:
         env.update(secret_env)
 
-    proc = await asyncio.create_subprocess_shell(
-        command,
-        cwd=work_dir,
-        env=env,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
-    )
+    ws_for_sandbox = str(Path(ctx.workspace_dir).resolve()) if (ctx and ctx.workspace_dir and Path(ctx.workspace_dir).is_dir()) else ""
+    argv = sbx.build_argv(command, workspace_dir=ws_for_sandbox, work_dir=work_dir) if _as_bool(sandbox, True) else None
+    if argv:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=work_dir,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    else:
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            cwd=work_dir,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
     try:
         stdout_b, stderr_b = await proc.communicate()
     except (asyncio.CancelledError, asyncio.TimeoutError):
@@ -544,7 +564,7 @@ async def run_shell(command: str, cwd: str = "", ctx: ToolContext | None = None)
     err = secret_vault.redact_secrets(stderr_b.decode("utf-8", errors="replace").strip(), ctx.db if ctx else None)
     safe_cmd = secret_vault.redact_secrets(command, ctx.db if ctx else None)
     if ctx and ctx.db is not None:
-        ctx.db.log_audit(ctx.scope, "shell", safe_cmd[:200], {"rc": proc.returncode, "cwd": work_dir})
+        ctx.db.log_audit(ctx.scope, "shell", safe_cmd[:200], {"rc": proc.returncode, "cwd": work_dir, "sandbox": bool(argv)})
     budget = int(getattr(ctx, "output_budget_chars", 0) or 0) or 18000
     budget = max(2000, budget - 300)
     # stderr usually holds the actual error: give it up to 40% of the budget, keep head AND tail of each stream
@@ -556,7 +576,17 @@ async def run_shell(command: str, cwd: str = "", ctx: ToolContext | None = None)
     if err:
         combined.append(f"[STDERR]\n{_head_tail(err, max(600, err_cap))}")
     body = "\n".join(combined) or "(no output)"
+    if argv and proc.returncode != 0 and sbx.looks_blocked(err):
+        body += "\n" + sbx.SANDBOX_HINT
     return f"$ {safe_cmd}\n[exit={proc.returncode}]\n{body}"
+
+
+def _as_bool(val: Any, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None or val == "":
+        return default
+    return str(val).strip().lower() not in ("false", "0", "no", "off")
 
 
 def _head_tail(text: str, cap: int) -> str:

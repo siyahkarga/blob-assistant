@@ -80,6 +80,15 @@ outside the program folder.
   when Blender is closed"), task lists, sub-agents, live browser view, terminal, logs and a media vault.
 - **VRAM care:** a local model stays loaded while you use it and leaves VRAM 5 minutes after the last request;
   *Local GPU OFF* unloads everything without stopping remote chats.
+- **Undo:** the project folder is snapshotted before each Agent turn; *⋯ → Checkpoints* or `/undo` puts the files
+  back (your own git repository is never touched).
+- **Skills:** reads Agent Skills (`SKILL.md` folders in `~/.my_assistant/skills`, `~/.agents/skills` or a project's
+  `.agents/skills`), the format Claude Code, Codex and OpenCode use. Run one with `/skill-name`; the Agent can save
+  new ones after asking.
+- **Scheduled tasks:** prompts that run by themselves (daily, weekdays, every N hours, once, or cron), each in its
+  own chat, with the result optionally sent to you on Telegram, Signal or WhatsApp (*Settings → Scheduled*).
+- **MCP server (opt-in):** let Claude Code, Codex, OpenCode and other agents use Blob Assistant's desktop, Blender,
+  image and browser tools (*Settings → Add-ons → MCP server* shows the command or config for each).
 - **Messaging channels (optional):** Signal, WhatsApp and Telegram.
 - **Voice (add-on):** spoken replies with Piper (small, CPU only; the voice for a language downloads the first time it
   speaks) and voice input with faster-whisper. GPU voices such as Chatterbox are used automatically if you install
@@ -134,6 +143,11 @@ system_prompt: "Sen {owner} için çalışan yardımcı bir asistansın. Tarih: 
 - Optional password lock (**Settings → General**), login rate limiting, encrypted API keys, and terminal secrets
   that are injected without ever being shown to the model.
 - Dangerous shell commands need approval; the *Plan* mode and side chats are read-only.
+- The Agent's commands run in an OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that can write only to the
+  project and temp folders; leaving it always asks first.
+- Outside-content rule: after the Agent reads web pages, search results, others' messages or MCP results, anything
+  that sends data out (messages, `git push`, uploads, ssh, data-carrying URLs) needs your approval.
+- The MCP server is off by default, needs a private token and never offers files, shell or messaging.
 - Remote access from a phone: `tailscale serve --bg 8090` and turn on the password lock.
 
 Found a security problem? Please open a private security advisory on GitHub instead of a public issue.
@@ -147,6 +161,7 @@ PYTHONPATH=. .venv/bin/python tests/test_security.py
 PYTHONPATH=. .venv/bin/python tests/test_release_features.py
 PYTHONPATH=. .venv/bin/python tests/test_window_placement.py
 PYTHONPATH=. .venv/bin/python tests/test_subscriptions.py
+PYTHONPATH=. .venv/bin/python tests/test_v13_features.py
 ```
 
 Compare models on the same checkable tasks:

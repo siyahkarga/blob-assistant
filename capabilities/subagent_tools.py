@@ -288,7 +288,7 @@ async def _run_isolated_subagent(
                     res_kind = "error"
                 else:
                     # Unified Security Approval Gate — subagents can NEVER bypass dangerous/manual checks!
-                    needs_ok, reason = tool_requires_approval(tc.name, tc.arguments, perm_mode)
+                    needs_ok, reason = tool_requires_approval(tc.name, tc.arguments, perm_mode, ctx)
                     if needs_ok:
                         if approvals is None:
                             res_text = f"🚫 Blocked by approval policy (no interactive approval gate available): {reason}"

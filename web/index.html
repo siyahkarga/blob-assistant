@@ -365,6 +365,10 @@
       <span data-i18n="chat_compact">Compact (/compact)</span>
       <span class="ctx-key">🗜</span>
     </button>
+    <button id="ctx-act-checkpoints" class="ctx-item">
+      <span data-i18n="chat_checkpoints">Checkpoints (/undo)</span>
+      <span class="ctx-key">↶</span>
+    </button>
     <button id="ctx-act-export" class="ctx-item">
       <span data-i18n="chat_export">Export Markdown</span>
       <span class="ctx-key">↓</span>
@@ -1199,6 +1203,7 @@
           <button class="settings-tab" data-settings-tab="personas">🎛️ <span data-i18n="tab_personas">Personas &amp; Models</span></button>
           <button class="settings-tab" data-settings-tab="voice">🎙️ <span data-i18n="tab_voice">Voice Lab &amp; System</span></button>
           <button class="settings-tab" data-settings-tab="addons">🧩 <span data-i18n="tab_addons">Add-ons &amp; Models</span></button>
+          <button class="settings-tab" data-settings-tab="schedules">⏰ <span data-i18n="tab_schedules">Scheduled</span></button>
         </div>
 
         <div class="settings-body">
@@ -1253,6 +1258,16 @@
                   <button id="btn-lock-enable" class="btn-ghost small" data-i18n="lock_enable_btn">Enable Password Lock</button>
                   <button id="btn-lock-now" class="btn-danger small" data-i18n="lock_now_btn">Lock / Sign Out Now</button>
                 </div>
+              </div>
+
+              <div class="card" id="safety-card">
+                <h3>🛡️ <span data-i18n="safety_title">Safety: sandbox, undo, outbound guard</span></h3>
+                <p class="muted small" data-i18n="safety_desc">Limits what the agent can change on your computer and lets you take changes back.</p>
+                <label class="toggle-row mt-8"><input type="checkbox" id="safety-sandbox" /> <span data-i18n="safety_sandbox">Run the agent's commands in a sandbox (only the project folder, temp folders and package caches are writable)</span></label>
+                <label class="toggle-row"><input type="checkbox" id="safety-sandbox-net" /> <span data-i18n="safety_sandbox_net">Allow internet access inside the sandbox</span></label>
+                <div id="safety-sandbox-status" class="small muted"></div>
+                <label class="toggle-row mt-8"><input type="checkbox" id="safety-checkpoints" /> <span data-i18n="safety_checkpoints">Save a checkpoint of the project folder before each Agent turn (undo with /undo)</span></label>
+                <label class="toggle-row mt-8"><input type="checkbox" id="safety-guard" /> <span data-i18n="safety_guard">After the agent reads web pages, messages or other outside content, ask me before it sends anything out (messages, git push, uploads)</span></label>
               </div>
 
               <div class="card">
@@ -1511,8 +1526,71 @@
           </div>
 
           <!-- TAB 5: Add-ons & local models (nothing is downloaded unless the user asks) -->
+          <div id="stab-schedules" class="settings-pane">
+            <div class="settings-container">
+              <div class="card">
+                <h3>⏰ <span data-i18n="sch_title">Scheduled tasks</span></h3>
+                <p class="muted small" data-i18n="sch_desc">A prompt that runs by itself at set times, each in its own chat. Nothing is approved for you while it runs: an action that needs approval waits for you here. You can also just ask the Agent, e.g. "every weekday at 9, summarize the news".</p>
+                <div id="sch-list" class="sch-list"></div>
+              </div>
+              <div class="card">
+                <h3>➕ <span data-i18n="sch_new">New scheduled task</span></h3>
+                <div class="sch-form">
+                  <label class="small"><span data-i18n="sch_name">Name</span><input id="sch-name" type="text" maxlength="120" /></label>
+                  <label class="small"><span data-i18n="sch_prompt">What to do on each run</span><textarea id="sch-prompt" rows="3"></textarea></label>
+                  <div class="sch-row">
+                    <label class="small"><span data-i18n="sch_when">When</span>
+                      <select id="sch-preset">
+                        <option value="0 9 * * *" data-i18n="sch_p_daily">Every day at…</option>
+                        <option value="0 9 * * 1-5" data-i18n="sch_p_weekdays">Weekdays at…</option>
+                        <option value="0 9 * * 1" data-i18n="sch_p_weekly">Every Monday at…</option>
+                        <option value="every 1h" data-i18n="sch_p_hourly">Every hour</option>
+                        <option value="once" data-i18n="sch_p_once">Once, on…</option>
+                        <option value="custom" data-i18n="sch_p_custom">Custom (cron or "every 30m")</option>
+                      </select>
+                    </label>
+                    <label class="small" id="sch-time-wrap"><span data-i18n="sch_time">Time</span><input id="sch-time" type="time" value="09:00" /></label>
+                    <label class="small hidden" id="sch-date-wrap"><span data-i18n="sch_date">Date</span><input id="sch-date" type="date" /></label>
+                    <label class="small hidden" id="sch-custom-wrap"><span>cron</span><input id="sch-custom" type="text" placeholder="*/30 * * * *" /></label>
+                  </div>
+                  <div class="sch-row">
+                    <label class="small"><span data-i18n="sch_persona">Who runs it</span><select id="sch-persona"></select></label>
+                    <label class="small"><span data-i18n="sch_deliver">Also send the result to</span>
+                      <select id="sch-deliver">
+                        <option value="" data-i18n="sch_d_chat">Only its chat</option>
+                        <option value="telegram">Telegram</option>
+                        <option value="signal">Signal</option>
+                        <option value="whatsapp">WhatsApp</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div id="sch-deliver-note" class="muted small hidden" data-i18n="sch_deliver_note">Send Blob a message on that app once, so it knows where to reach you.</div>
+                  <div><button id="sch-add" class="btn-primary small" data-i18n="sch_add">Add</button></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div id="stab-addons" class="settings-pane">
             <div class="settings-container">
+              <div class="card">
+                <h3>🧩 <span data-i18n="skills_title">Skills (SKILL.md)</span></h3>
+                <p class="muted small" data-i18n="skills_desc">Saved procedures the agent follows when a task matches, in the open Agent Skills format used by Claude Code, Codex, OpenCode and others. Start a message with /name to run one. The agent can also save new skills (it always asks first).</p>
+                <p class="muted small"><span data-i18n="skills_where">Add a skill as a folder with a SKILL.md in:</span> <code id="skills-user-dir"></code> <span data-i18n="skills_where_project">or in a project's .agents/skills folder.</span></p>
+                <div id="skills-list" class="skills-list"></div>
+              </div>
+              <div class="card" id="mcp-server-card">
+                <h3>🔌 <span data-i18n="mcps_title">MCP server: use Blob's tools from other agents</span></h3>
+                <p class="muted small" data-i18n="mcps_desc">Claude Code, Codex, OpenCode and other agents can use Blob Assistant's desktop, Blender, image and browser tools. Files, shell and messaging are never offered. Actions that need approval wait for you here.</p>
+                <label class="toggle-row mt-8"><input type="checkbox" id="mcps-enabled" /> <span data-i18n="mcps_enable">Turn on the MCP server</span></label>
+                <div id="mcps-body" class="hidden">
+                  <div class="muted small mt-8" data-i18n="mcps_groups">Tool groups offered:</div>
+                  <div id="mcps-groups" class="mcps-groups"></div>
+                  <div id="mcps-tools" class="muted small"></div>
+                  <div class="muted small mt-8"><span data-i18n="mcps_token">Access token:</span> <code id="mcps-token"></code> <button type="button" id="mcps-rotate" class="btn-ghost small" data-i18n="mcps_rotate">New token</button></div>
+                  <div id="mcps-snippets" class="mcps-snippets"></div>
+                </div>
+              </div>
               <div class="card">
                 <h3>🧠 <span data-i18n="addons_models_title">Local models (Ollama)</span></h3>
                 <p id="addons-ollama-status" class="muted small">…</p>

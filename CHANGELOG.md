@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.3.0
+
+- **Undo for the Agent's file changes.** Before each Agent turn the project folder is snapshotted (a hidden git
+  copy outside the project; your own git repository is never touched). *⋯ → Checkpoints* lists each turn with the
+  files it changed and puts the folder back as it was; `/undo` reverts the last turn. Restoring first saves the
+  current state, so an undo can itself be undone. Big folders like `node_modules`, `.venv` and build output are
+  skipped; checkpoints are forgotten after 30 days.
+- **Sandbox for commands.** The Agent's terminal commands run in an OS sandbox (bubblewrap on Linux, Seatbelt on
+  macOS): they can write only to the project folder and temp/cache folders, so a wrong command cannot touch the
+  rest of your files. Running a command outside the sandbox always asks you first. *Settings → General → Safety*
+  turns it off, or blocks the network inside it.
+- **Outside-content rule.** Web pages, search results, other people's messages and MCP results are marked as
+  outside content. Once a task has read some, anything that would send data out (messages to contacts, `git push`,
+  uploads with curl, ssh/scp, creating GitHub issues, URLs carrying data) asks you first, so a hidden instruction
+  on a web page cannot quietly leak your files. This also holds for sub-agents and messages between agents.
+- **Skills (SKILL.md).** Blob Assistant reads Agent Skills, the open format Claude Code, Codex, OpenCode and others
+  use: folders with a `SKILL.md` in `~/.my_assistant/skills`, `~/.agents/skills` or a project's
+  `.agents/skills`/`.claude/skills`. The Agent sees each skill's name and description, loads the full instructions
+  when a task matches, and you can run one with `/skill-name` (they appear in the `/` menu). The Agent can save a
+  procedure that worked as a new skill, always after asking. *Settings → Add-ons → Skills* lists them.
+- **MCP server.** Other agents (Claude Code, Codex, OpenCode, pi, Hermes …) can use Blob Assistant's desktop, window,
+  screenshot, Blender, image-generation and browser tools over the Model Context Protocol (`/mcp` on the app, or
+  `scripts/blob_mcp.py` for agents that start a local command). Off until you turn it on in *Settings → Add-ons →
+  MCP server*, which shows a ready-made command or config for each agent. It needs a private token, never offers
+  files, shell or messaging, and actions that need approval wait for you in Blob Assistant.
+- **Scheduled tasks.** A prompt can run by itself at set times (every day at 9, weekdays, every 2 hours, once on a
+  date, or any cron schedule), each in its own chat "⏰ name", with the Agent or the Assistant. The result can also
+  be sent to you on Telegram, Signal or WhatsApp. Set them up in *Settings → Scheduled* or just ask the Agent
+  ("every weekday at 9, summarize the news"); creating one always asks you first. Nothing is approved on your
+  behalf while a task runs.
+
 ## 1.2.0
 
 - **Use your ChatGPT plan — no API key.** Settings → Providers & Keys → *Continue with ChatGPT* (Go, Plus, Pro or

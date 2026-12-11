@@ -27,6 +27,9 @@ security:
   require_auth: true
   session_ttl_hours: 168
   private_personas_pin_enabled: false
+  # After the agent reads outside content (web pages, other people's messages, MCP results), sending anything out
+  # (messages, git push, uploads, POST requests) needs your approval. See capabilities/outbound_guard.py
+  outbound_guard: true
 
 llm:
   default_backend: "ollama"
@@ -112,6 +115,36 @@ channels:
     min_reply_delay_sec: 1.8
     max_reply_delay_sec: 4.5
     default_contact_mode: "draft"   # off | draft | auto
+
+# Undo for file changes: the project folder is snapshotted (shadow git, outside the project) before each Agent turn
+checkpoints:
+  enabled: true
+  max_file_mb: 20
+  max_files: 20000
+  keep_days: 30
+
+# Operating-system sandbox for the agent's shell commands (Linux: bubblewrap, macOS: Seatbelt).
+# workspace = only the project folder, temp folders and package caches are writable | off = no sandbox
+sandbox:
+  mode: workspace
+  network: true
+  writable_paths: []
+
+# MCP server: other agents (Claude Code, Codex, OpenCode …) use Blob Assistant's tools at POST /mcp
+# (or through scripts/blob_mcp.py). Off until turned on in Settings → Add-ons. Files/shell are never offered.
+mcp_server:
+  enabled: false
+  groups: [desktop, gui_vision, blender, image, browser]
+  exclude_tools: []
+  workspace: ""
+
+scheduler:
+  enabled: true
+  max_run_minutes: 30
+
+skills:
+  user_dir: "~/.my_assistant/skills"
+  extra_dirs: []
 
 capabilities:
   comfyui_url: "http://127.0.0.1:8188"

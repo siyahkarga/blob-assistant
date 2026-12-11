@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -199,6 +199,9 @@ class AssistantRuntime:
         self.channels.register(self.telegram_adapter)
         self.channels.register(self.whatsapp_adapter)
         self.mcp = MCPManager()
+        from core.scheduler import Scheduler
+
+        self.scheduler = Scheduler(self)
         self.ai_powered_on: bool = True
         self._active_tasks: set[asyncio.Task] = set()
         self._task_is_remote: dict[asyncio.Task, bool] = {}
@@ -362,7 +365,7 @@ class AssistantRuntime:
         low_cmd = text.lower()
         eff_backend, eff_model = self.orchestrator._resolve_session_model(p, session_id)
         is_remote_chat = (eff_backend or "ollama").strip().lower() != "ollama"
-        if not self.ai_powered_on and not is_remote_chat and low_cmd not in ("/clear", "/reset", "/compact") and not low_cmd.startswith("/compact "):
+        if not self.ai_powered_on and not is_remote_chat and low_cmd not in ("/clear", "/reset", "/compact", "/undo", "/geri", "/geri-al") and not low_cmd.startswith("/compact "):
             await self.bus.publish(
                 "stream_done",
                 {
@@ -649,7 +652,9 @@ class AssistantRuntime:
             )
         return out
 
-    async def deliver_agent_message(self, *, from_sid: str, to_sid: str, text: str, chain_id: str, hop: int) -> dict[str, Any]:
+    async def deliver_agent_message(
+        self, *, from_sid: str, to_sid: str, text: str, chain_id: str, hop: int, tainted: bool = False
+    ) -> dict[str, Any]:
         src = self.db.get_session(from_sid) or {}
         dst = self.db.get_session(to_sid) or {}
         if not dst or dst.get("persona_id") != "age" or dst.get("kind") == "side":
@@ -665,6 +670,7 @@ class AssistantRuntime:
                     "from_title": src.get("title") or "Chat",
                     "chain_id": chain_id,
                     "hop": int(hop),
+                    **({"tainted": True} if tainted else {}),
                 }
             },
             "sender_name": f"🤖 {src.get('title') or 'Agent'}",
@@ -849,6 +855,15 @@ class AssistantRuntime:
         _set_agent_msg_runtime(self)
         if self.main_daemon and settings.get("update.auto_check", True):
             self._update_task = asyncio.create_task(self._update_check_loop())
+        # Scheduled tasks run only in the main app (never in tests or helper runtimes)
+        if self.main_daemon and settings.get("scheduler.enabled", True):
+            self.scheduler.start()
+        # Old checkpoints are forgotten after `checkpoints.keep_days`
+        try:
+            keep = float(settings.get("checkpoints.keep_days", 30) or 30)
+            self.db.prune_checkpoints(time.time() - keep * 86400)
+        except Exception as exc_cp:
+            log.debug("Checkpoint pruning skipped: %s", exc_cp)
         if self.main_daemon:
             try:
                 from core.lifecycle import write_daemon_files
@@ -965,6 +980,10 @@ class AssistantRuntime:
             self._proactive_task.cancel()
         if self._update_task and not self._update_task.done():
             self._update_task.cancel()
+        try:
+            await self.scheduler.stop()
+        except Exception:
+            pass
         for step in (
             self.profiler.stop,
             self.channels.stop_all,
@@ -1089,6 +1108,29 @@ class LocalEnterPayload(BaseModel):
 
 class LockModePayload(BaseModel):
     enabled: bool
+
+
+class MCPServerPayload(BaseModel):
+    enabled: bool | None = None
+    groups: list[str] | None = None
+    rotate: bool = False
+
+
+class SchedulePayload(BaseModel):
+    name: str | None = None
+    prompt: str | None = None
+    schedule: str | None = None
+    persona_id: str | None = None
+    deliver: str | None = None
+    workspace_dir: str | None = None
+    enabled: bool | None = None
+
+
+class SafetyPayload(BaseModel):
+    sandbox_mode: str | None = None
+    sandbox_network: bool | None = None
+    checkpoints: bool | None = None
+    outbound_guard: bool | None = None
 
 
 class TerminalExecPayload(BaseModel):
@@ -2209,6 +2251,226 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             use_llm=False,
         )
 
+    # ── MCP server: other agents use Blob Assistant's tools (core/mcp_server.py) ───
+
+    from core.mcp_server import MCPServer
+
+    _mcp_server = MCPServer(rt)
+
+    @app.post("/mcp")
+    async def mcp_endpoint(request: Request):
+        from core import mcp_server as mcps
+
+        if not mcps.enabled():
+            raise HTTPException(status_code=404, detail="MCP server is off (Settings → Add-ons → MCP server).")
+        auth_hdr = request.headers.get("Authorization", "")
+        tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
+        expected = mcps.get_token(rt.db)
+        if not expected or not tok or not hmac.compare_digest(tok, expected):
+            return JSONResponse({"error": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, status_code=400)
+        result = await _mcp_server.handle_body(body)
+        if result is None:
+            return Response(status_code=202)
+        return JSONResponse(result)
+
+    @app.get("/mcp")
+    async def mcp_endpoint_get():
+        return Response(status_code=405, headers={"Allow": "POST"})
+
+    def _mcp_state(request: Request, *, with_secret: bool = True) -> dict[str, Any]:
+        from capabilities.registry import registry
+        from core import mcp_server as mcps
+
+        on = mcps.enabled()
+        tok = mcps.get_token(rt.db) if on else ""
+        port = request.url.port or int(settings.get("app.port", 8090))
+        all_groups = sorted({s.group for s in registry.list_tools()} - set(mcps.NEVER_GROUPS))
+        return {
+            "enabled": on,
+            "groups": mcps.groups(),
+            "all_groups": all_groups,
+            "tools": [t["name"] for t in mcps.tool_list()] if on else [],
+            "token_hint": (tok[:9] + "…" + tok[-4:]) if tok else "",
+            "token_file": str(mcps.token_file()),
+            "snippets": mcps.client_snippets(port, tok) if (on and with_secret and tok) else {},
+        }
+
+    @app.get("/api/mcp-server")
+    async def get_mcp_server(request: Request, _sess=Depends(_require_auth)):
+        return _mcp_state(request)
+
+    @app.post("/api/mcp-server")
+    async def set_mcp_server(payload: MCPServerPayload, request: Request, _sess=Depends(_require_auth)):
+        from core import mcp_server as mcps
+
+        if payload.groups is not None:
+            settings.set_local("mcp_server.groups", [str(g) for g in payload.groups if str(g) not in mcps.NEVER_GROUPS])
+        if payload.enabled is not None:
+            settings.set_local("mcp_server.enabled", bool(payload.enabled))
+            if payload.enabled:
+                tok = mcps.get_token(rt.db, create=True)
+                mcps._write_token_file(tok)
+            else:
+                mcps.remove_token_file()
+        if payload.rotate and mcps.enabled():
+            mcps.rotate_token(rt.db)
+        return _mcp_state(request)
+
+    # ── Scheduled tasks (core/scheduler.py) ───
+
+    def _sched_public(t: dict[str, Any]) -> dict[str, Any]:
+        from core import scheduler as sch
+
+        try:
+            desc = sch.describe(t["schedule"])
+        except Exception:
+            desc = t["schedule"]
+        return {**t, "schedule_text": desc, "running": rt.scheduler.is_running(t["id"])}
+
+    @app.get("/api/schedules")
+    async def list_schedules(_sess=Depends(_require_auth)):
+        targets = {ch: bool(rt.db.get_kv(f"owner_target:{ch}", "")) for ch in ("telegram", "signal", "whatsapp")}
+        return {"tasks": [_sched_public(t) for t in rt.db.list_scheduled_tasks()], "channels": targets}
+
+    def _validated_schedule_fields(payload: SchedulePayload, *, creating: bool) -> dict[str, Any]:
+        from core import scheduler as sch
+
+        out: dict[str, Any] = {}
+        if creating and not ((payload.prompt or "").strip() and (payload.schedule or "").strip()):
+            raise HTTPException(status_code=400, detail="A prompt and a schedule are required.")
+        if payload.schedule is not None:
+            try:
+                out["schedule"] = sch.validate(payload.schedule)
+                nxt = sch.next_run(out["schedule"])
+            except sch.ScheduleError as exc:
+                raise HTTPException(status_code=400, detail=f"Schedule: {exc}") from exc
+            if not nxt:
+                raise HTTPException(status_code=400, detail="That time is already in the past.")
+            out["next_run_ts"] = nxt
+        if payload.name is not None:
+            out["name"] = payload.name.strip()[:120] or "Task"
+        if payload.prompt is not None:
+            out["prompt"] = payload.prompt.strip()[:8000]
+        if payload.persona_id is not None:
+            out["persona_id"] = rt.personas.get(payload.persona_id).id
+        if payload.deliver is not None:
+            d = payload.deliver.strip().lower()
+            if d not in ("", "chat", *sch.CHANNELS):
+                raise HTTPException(status_code=400, detail="deliver must be chat, telegram, signal or whatsapp")
+            out["deliver"] = "" if d == "chat" else d
+        if payload.workspace_dir is not None:
+            out["workspace_dir"] = payload.workspace_dir.strip()
+        if payload.enabled is not None:
+            out["enabled"] = bool(payload.enabled)
+        return out
+
+    @app.post("/api/schedules")
+    async def create_schedule(payload: SchedulePayload, _sess=Depends(_require_auth)):
+        fields = _validated_schedule_fields(payload, creating=True)
+        fields.setdefault("name", (payload.prompt or "Task").strip().splitlines()[0][:40])
+        t = rt.db.add_scheduled_task(**fields)
+        return _sched_public(t)
+
+    @app.patch("/api/schedules/{task_id}")
+    async def update_schedule(task_id: str, payload: SchedulePayload, _sess=Depends(_require_auth)):
+        from core import scheduler as sch
+
+        cur = rt.db.get_scheduled_task(task_id)
+        if not cur:
+            raise HTTPException(status_code=404, detail="Scheduled task not found.")
+        fields = _validated_schedule_fields(payload, creating=False)
+        if fields.get("enabled") and "next_run_ts" not in fields:
+            nxt = sch.next_run(cur["schedule"])
+            if not nxt:
+                raise HTTPException(status_code=400, detail="This one-time task is over; give it a new time.")
+            fields["next_run_ts"] = nxt
+        return _sched_public(rt.db.update_scheduled_task(task_id, **fields))
+
+    @app.delete("/api/schedules/{task_id}")
+    async def delete_schedule(task_id: str, _sess=Depends(_require_auth)):
+        return {"ok": rt.db.delete_scheduled_task(task_id)}
+
+    @app.post("/api/schedules/{task_id}/run")
+    async def run_schedule_now(task_id: str, _sess=Depends(_require_auth)):
+        if not rt.db.get_scheduled_task(task_id):
+            raise HTTPException(status_code=404, detail="Scheduled task not found.")
+        return {"ok": rt.scheduler.run_now(task_id)}
+
+    # ── Agent Skills (SKILL.md) ───
+
+    @app.get("/api/skills")
+    async def list_skills(session_id: str = "", _sess=Depends(_require_auth)):
+        from core import skills
+
+        ws = ""
+        if session_id:
+            srow = rt.db.get_session(session_id) or {}
+            ws = srow.get("workspace_dir") or ""
+        return {
+            "skills": [s.public() for s in skills.discover(ws, max_age_s=0)],
+            "user_dir": str(skills.user_skills_dir()),
+        }
+
+    # ── Safety settings: sandbox, checkpoints, outbound guard ───
+
+    def _safety_state() -> dict[str, Any]:
+        from capabilities import sandbox as sbx
+
+        return {
+            "sandbox": sbx.status(),
+            "checkpoints": {"enabled": bool(settings.get("checkpoints.enabled", True))},
+            "outbound_guard": {"enabled": bool(settings.get("security.outbound_guard", True))},
+        }
+
+    @app.get("/api/safety")
+    async def get_safety(_sess=Depends(_require_auth)):
+        return _safety_state()
+
+    @app.post("/api/safety")
+    async def set_safety(payload: SafetyPayload, _sess=Depends(_require_auth)):
+        if payload.sandbox_mode is not None:
+            m = payload.sandbox_mode.strip().lower()
+            if m not in ("workspace", "off"):
+                raise HTTPException(status_code=400, detail="sandbox_mode must be 'workspace' or 'off'")
+            settings.set_local("sandbox.mode", m)
+        if payload.sandbox_network is not None:
+            settings.set_local("sandbox.network", bool(payload.sandbox_network))
+        if payload.checkpoints is not None:
+            settings.set_local("checkpoints.enabled", bool(payload.checkpoints))
+        if payload.outbound_guard is not None:
+            settings.set_local("security.outbound_guard", bool(payload.outbound_guard))
+        return _safety_state()
+
+    # ── Checkpoints: undo the file changes of an Agent turn ───
+
+    @app.get("/api/personas/{pid}/checkpoints")
+    async def list_persona_checkpoints(pid: str, session_id: str | None = None, sess=Depends(_require_auth)):
+        _check_persona_pin(pid, sess)
+        p = rt.personas.get(pid)
+        return {"checkpoints": await rt.orchestrator.list_checkpoints(p.id, session_id)}
+
+    @app.post("/api/checkpoints/{checkpoint_id}/restore")
+    async def restore_persona_checkpoint(checkpoint_id: str, sess=Depends(_require_auth)):
+        cp = rt.db.get_checkpoint(checkpoint_id)
+        if not cp:
+            raise HTTPException(status_code=404, detail="Checkpoint not found.")
+        _check_persona_pin(cp["persona_id"] or "age", sess)
+        busy = [
+            r for r in rt._live_runs.values()
+            if r.get("persona_id") == cp["persona_id"] and (r.get("session_id") or "") == (cp["session_id"] or "")
+        ]
+        if busy:
+            raise HTTPException(status_code=409, detail="This chat is still working. Stop it first, then restore.")
+        try:
+            info = await rt.orchestrator.restore_checkpoint(checkpoint_id)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**info, "message": rt.orchestrator._restore_reply(info)}
+
     # ── Interactive Workspace Terminal & Live Browser Panel API ───
 
     @app.get("/api/terminal/info")
@@ -2840,7 +3102,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         text = (payload.text or "").strip()
         low_cmd = text.lower()
         is_remote_chat = rt.is_session_remote(p.id, payload.session_id)
-        if not rt.ai_powered_on and not is_remote_chat and low_cmd not in ("/clear", "/reset", "/compact") and not low_cmd.startswith("/compact "):
+        if not rt.ai_powered_on and not is_remote_chat and low_cmd not in ("/clear", "/reset", "/compact", "/undo", "/geri", "/geri-al") and not low_cmd.startswith("/compact "):
             raise HTTPException(
                 status_code=503,
                 detail="Local GPU/VRAM is in Standby (OFF). Turn Local GPU ON or switch this chat to a Remote API model.",

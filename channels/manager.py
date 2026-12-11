@@ -205,6 +205,13 @@ class ChannelManager:
         await self.bus.publish("contact_updated", self.db.get_contact(contact["id"]) or contact)
 
     async def _handle_owner_self(self, msg: InboundMessage, lang: str) -> None:
+        # Remember where the owner talks to Blob on this channel (scheduled tasks send their results there)
+        if msg.external_id:
+            try:
+                if self.db.get_kv(f"owner_target:{msg.channel}", "") != msg.external_id:
+                    self.db.set_kv(f"owner_target:{msg.channel}", msg.external_id)
+            except Exception:
+                pass
         body = (msg.text or "").strip()
         if not body and not msg.image_path:
             return

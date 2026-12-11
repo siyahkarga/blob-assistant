@@ -103,7 +103,10 @@ async def send_agent_message(to_session: str, message: str, ctx: ToolContext | N
             f"Message limit reached for this conversation chain ({max_hops()} hops). Finish your work and report "
             "to the user instead of messaging again."
         )
-    res = await _RUNTIME.deliver_agent_message(from_sid=sid, to_sid=target, text=text[:8000], chain_id=chain_id, hop=hop)
+    res = await _RUNTIME.deliver_agent_message(
+        from_sid=sid, to_sid=target, text=text[:8000], chain_id=chain_id, hop=hop,
+        tainted=bool(getattr(ctx, "taint", None)),
+    )
     if not res.get("ok"):
         return ToolResult.error(f"Message not delivered: {res.get('error') or 'unknown error'}")
     where = f"\"{res.get('to_title') or target}\""

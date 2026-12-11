@@ -806,6 +806,10 @@ def _cleanup_finished_procs() -> None:
         "cwd": {"type": "string", "description": "Working directory (default: active project folder)"},
         "proc_id": {"type": "string", "description": "Process id for logs/stop"},
         "tail_lines": {"type": "integer", "description": "How many last log lines to return (default 80)"},
+        "sandbox": {
+            "type": "boolean",
+            "description": "Run inside the sandbox (default true). false = full access, needs the user's approval.",
+        },
     },
     keywords=["server", "sunucu", "dev server", "başlat", "durdur", "process", "arka plan", "log", "port"],
 )
@@ -815,6 +819,7 @@ async def process_manager(
     cwd: str = "",
     proc_id: str = "",
     tail_lines: int = 80,
+    sandbox: bool = True,
     ctx: ToolContext | None = None,
 ) -> str:
     from capabilities.secret_vault import secret_vault
@@ -854,10 +859,15 @@ async def process_manager(
         if sec_env:
             env.update(sec_env)
 
+        from capabilities import sandbox as sbx
+        from capabilities.system_tools import _as_bool
+
+        ws_sb = str(Path(ctx.workspace_dir).resolve()) if (ctx and ctx.workspace_dir and Path(ctx.workspace_dir).is_dir()) else ""
+        argv = sbx.build_argv(cmd, workspace_dir=ws_sb, work_dir=work_dir) if _as_bool(sandbox, True) else None
         log_fh = open(log_path, "wb")
         proc = subprocess.Popen(
-            cmd,
-            shell=True,
+            argv if argv else cmd,
+            shell=not argv,
             cwd=work_dir,
             env=env,
             stdout=log_fh,

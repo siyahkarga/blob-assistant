@@ -2745,6 +2745,8 @@ async function execChatContextAction(action) {
       await openAgentProjectChat(sid, sess.project_id || null);
     }
     await runCompactContext("", sid);
+  } else if (action === "checkpoints") {
+    openCheckpointsDialog("age", sid);
   } else if (action === "export") {
     const res = await api(`/api/personas/age/sessions/${encodeURIComponent(sid)}/export`);
     const blob = new Blob([res.content || ""], { type: "text/markdown;charset=utf-8" });
@@ -4630,8 +4632,11 @@ function handleLiveEvent(evt) {
     if (data.gpu_after) updateGpuDisplay(data.gpu_after);
   } else if (type === "persona_updated") {
     loadPersonas();
+  } else if (type === "schedule_updated") {
+    if (state.activeSettingsTab === "schedules" && $("stab-schedules")?.classList.contains("active")) loadSchedules();
   } else if (type === "session_updated") {
     if (data.persona_id === "age") loadPersonaSessions("age");
+    else if (data.persona_id && data.session) loadPersonaSessions(data.persona_id).catch(() => {});
   } else if (type === "error" && data.code === "PIN_REQUIRED") {
     openPinModal(data.persona_id);
   }
@@ -6556,6 +6561,7 @@ function renderContextMeter(stats) {
 const SLASH_BASE_COMMANDS = [
   { cmd: "/compact", desc: "Summarize chat & shrink context window tokens", instant: true },
   { cmd: "/clear", desc: "Save progress to PROJECT.md & clear chat history", instant: true },
+  { cmd: "/undo", desc: "Checkpoints: put project files back to before an Agent turn", instant: true },
   { cmd: "/media", desc: "Open Chat Media drawer (Input / Output, filters, drag-to-chat)", instant: true },
   { cmd: "/terminal", desc: "Open interactive project bash Terminal", instant: true },
   { cmd: "/browser", desc: "Open live Chrome Browser (optional: /browser <url>)", instant: false },
@@ -6568,7 +6574,32 @@ function slashCommands() {
     desc: `Switch to ${p.name}${p.pin_protected ? " (PIN protected)" : ""}`,
     instant: true,
   }));
-  return [...SLASH_BASE_COMMANDS, ...personaCmds];
+  refreshSkillsCache();
+  const skillCmds = (state.skills || []).map((s) => ({
+    cmd: `/${s.name}`,
+    desc: `🧩 ${s.description}`.slice(0, 140),
+    instant: false,
+  }));
+  return [...SLASH_BASE_COMMANDS, ...personaCmds, ...skillCmds];
+}
+
+// Skills (SKILL.md) for the slash menu: refreshed in the background, at most every 15 s
+function refreshSkillsCache(force = false) {
+  const sid = getActiveSessionId(state.activePersonaId) || "";
+  const key = `${state.activePersonaId}|${sid}`;
+  const fresh = state.skillsLoadedAt && Date.now() - state.skillsLoadedAt < 15000 && state.skillsKey === key;
+  if ((fresh && !force) || state.skillsLoading) return;
+  state.skillsLoading = true;
+  api(`/api/skills${sid ? `?session_id=${encodeURIComponent(sid)}` : ""}`)
+    .then((res) => {
+      const changed = JSON.stringify(res.skills || []) !== JSON.stringify(state.skills || []);
+      state.skills = res.skills || [];
+      state.skillsLoadedAt = Date.now();
+      state.skillsKey = key;
+      if (changed && !$("slash-menu")?.classList.contains("hidden")) updateSlashMenu();
+    })
+    .catch(() => {})
+    .finally(() => { state.skillsLoading = false; });
 }
 
 function hideSlashMenu() {
@@ -6585,7 +6616,7 @@ function updateSlashMenu() {
   const caret = input.selectionStart ?? val.length;
   const before = val.slice(0, caret);
   // Match BOTH leading `/cmd` AND inline `bir tane /bro` right before cursor!
-  const m = before.match(/(?:^|\s)(\/[a-z]*)$/i);
+  const m = before.match(/(?:^|\s)(\/[a-z0-9-]*)$/i);
   if (!m) {
     hideSlashMenu();
     return;
@@ -6742,6 +6773,11 @@ async function sendChatMessage(sttLang = null) {
     input.value = "";
     autoResizeComposer();
     return runClearWithMemory(true);
+  }
+  if (["/undo", "/geri", "/geri-al"].includes(low) && !hasAtts) {
+    input.value = "";
+    autoResizeComposer();
+    return openCheckpointsDialog(state.activePersonaId, getActiveSessionId(state.activePersonaId));
   }
   if ((low === "/compact" || low.startsWith("/compact ")) && !hasAtts) {
     const focus = text.slice(8).trim();
@@ -7169,7 +7205,9 @@ function switchSettingsTab(tabName) {
     loadSystemStatus();
     loadVoiceProfiles();
   }
-  if (tabName === "addons") loadAddons();
+  if (tabName === "general") loadSafetyCard();
+  if (tabName === "addons") { loadAddons(); loadSkillsCard(); loadMcpServerCard(); }
+  if (tabName === "schedules") loadSchedules();
 }
 
 /* ── Settings → Add-ons & local models ─────────────────────── */
@@ -8289,6 +8327,7 @@ function bindStaticEvents() {
   $("ctx-act-move").onclick = (e) => { e.stopPropagation(); execChatContextAction("move"); };
   $("ctx-act-compact").onclick = () => execChatContextAction("compact");
   $("ctx-act-export").onclick = () => execChatContextAction("export");
+  $("ctx-act-checkpoints").onclick = () => execChatContextAction("checkpoints");
   $("ctx-act-archive").onclick = () => execChatContextAction("archive");
   $("ctx-act-delete").onclick = () => execChatContextAction("delete");
   document.addEventListener("keydown", (e) => {
@@ -9289,3 +9328,372 @@ function bindStaticEvents() {
 }
 
 boot();
+
+/* ── Checkpoints: put project files back to before an Agent turn (/undo) ── */
+
+function _cpTime(ts) {
+  const d = new Date((Number(ts) || 0) * 1000);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+async function openCheckpointsDialog(pid, sid) {
+  pid = pid || "age";
+  document.getElementById("cp-modal")?.remove();
+  const modal = document.createElement("div");
+  modal.id = "cp-modal";
+  modal.className = "overlay";
+  modal.innerHTML = `
+    <div class="pro-dialog-card cp-card" role="dialog" aria-modal="true">
+      <div class="pro-dialog-head">
+        <span class="pro-dialog-icon">↶</span>
+        <div class="pro-dialog-title-wrap">
+          <h3>${escapeHtml(window.t("cp_title"))}</h3>
+          <p class="muted small">${escapeHtml(window.t("cp_desc"))}</p>
+        </div>
+      </div>
+      <div class="cp-list"><div class="muted small">${escapeHtml(window.t("cp_loading"))}</div></div>
+      <div class="pro-dialog-actions">
+        <button type="button" class="btn-ghost small cp-close">${escapeHtml(window.t("cancel"))}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  const close = () => { document.removeEventListener("keydown", onKey); modal.remove(); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  modal.onclick = (e) => { if (e.target === modal) close(); };
+  modal.querySelector(".cp-close").onclick = close;
+  const list = modal.querySelector(".cp-list");
+
+  let rows = [];
+  try {
+    const q = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+    rows = (await api(`/api/personas/${encodeURIComponent(pid)}/checkpoints${q}`)).checkpoints || [];
+  } catch (err) {
+    list.innerHTML = `<div class="sub-error">${escapeHtml(err.message || String(err))}</div>`;
+    return;
+  }
+  if (!rows.length) {
+    list.innerHTML = `<div class="muted small">${escapeHtml(window.t("cp_empty"))}</div>`;
+    return;
+  }
+  list.innerHTML = "";
+  rows.forEach((r, i) => {
+    const item = document.createElement("div");
+    item.className = "cp-item";
+    const changes = Array.isArray(r.changes) ? r.changes : null;
+    const label = r.kind === "backup" ? window.t("cp_backup") : (r.label || "").trim() || "—";
+    const head = document.createElement("div");
+    head.className = "cp-head";
+    head.innerHTML = `<span class="cp-when muted small"></span><span class="cp-label"></span>`;
+    head.querySelector(".cp-when").textContent = _cpTime(r.created_ts);
+    head.querySelector(".cp-label").textContent = r.kind === "backup" ? `↺ ${label}` : `“${label.slice(0, 140)}”`;
+    item.appendChild(head);
+    const info = document.createElement("div");
+    info.className = "cp-changes muted small";
+    if (changes) {
+      if (!changes.length) {
+        info.textContent = i === 0 ? window.t("cp_no_changes_now") : window.t("cp_no_changes");
+      } else {
+        const counts = { added: 0, modified: 0, deleted: 0 };
+        changes.forEach((c) => { counts[c.status] = (counts[c.status] || 0) + 1; });
+        const parts = [];
+        if (counts.modified) parts.push(window.t("cp_modified").replace("{n}", counts.modified));
+        if (counts.added) parts.push(window.t("cp_added").replace("{n}", counts.added));
+        if (counts.deleted) parts.push(window.t("cp_deleted").replace("{n}", counts.deleted));
+        info.textContent = `${i === 0 ? window.t("cp_since_now") : window.t("cp_in_turn")}: ${parts.join(", ")}`;
+        const files = document.createElement("div");
+        files.className = "cp-files";
+        files.textContent = changes.slice(0, 8).map((c) => `${c.status === "added" ? "+" : c.status === "deleted" ? "−" : "~"} ${c.path}`).join("\n")
+          + (changes.length > 8 ? `\n… +${changes.length - 8}` : "");
+        info.appendChild(files);
+      }
+    } else if (r.changes_error) {
+      info.textContent = r.changes_error;
+    }
+    item.appendChild(info);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-secondary small cp-restore";
+    btn.textContent = r.kind === "backup" ? window.t("cp_restore_backup") : window.t("cp_restore");
+    btn.onclick = async () => {
+      const ok = await uiConfirm(window.t("cp_confirm"), { title: window.t("cp_title"), icon: "↶", confirmText: window.t("cp_restore") });
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/checkpoints/${encodeURIComponent(r.id)}/restore`, { method: "POST", body: {} });
+        const n = (res.restored || []).length + (res.removed || []).length;
+        uiToast(n ? window.t("cp_done").replace("{n}", n) : window.t("cp_nothing"), n ? "success" : "info", 5000);
+        close();
+      } catch (err) {
+        btn.disabled = false;
+        uiToast(err.message || String(err), "error", 6000);
+      }
+    };
+    item.appendChild(btn);
+    list.appendChild(item);
+  });
+}
+
+/* ── Settings → General → Safety (sandbox, checkpoints, outbound guard) ── */
+
+async function loadSafetyCard() {
+  const card = $("safety-card");
+  if (!card) return;
+  let st;
+  try { st = await api("/api/safety"); } catch (_) { return; }
+  const sb = st.sandbox || {};
+  const sbBox = $("safety-sandbox");
+  sbBox.checked = sb.mode === "workspace";
+  sbBox.disabled = !sb.available && sb.mode !== "workspace";
+  $("safety-sandbox-net").checked = Boolean(sb.network);
+  $("safety-checkpoints").checked = Boolean(st.checkpoints?.enabled);
+  $("safety-guard").checked = Boolean(st.outbound_guard?.enabled);
+  const stEl = $("safety-sandbox-status");
+  if (sb.available) {
+    stEl.textContent = sb.mode === "workspace"
+      ? window.t("safety_sb_on").replace("{engine}", sb.engine === "bwrap" ? "bubblewrap" : sb.engine === "seatbelt" ? "Seatbelt" : sb.engine)
+      : window.t("safety_sb_off");
+  } else {
+    stEl.textContent = `${window.t("safety_sb_unavailable")} ${sb.reason || ""}`.trim();
+  }
+  const save = async (body) => {
+    try { await api("/api/safety", { method: "POST", body }); uiToast(window.t("safety_saved"), "success", 1800); }
+    catch (err) { uiToast(err.message || String(err), "error"); }
+    loadSafetyCard();
+  };
+  sbBox.onchange = () => save({ sandbox_mode: sbBox.checked ? "workspace" : "off" });
+  $("safety-sandbox-net").onchange = (e) => save({ sandbox_network: e.target.checked });
+  $("safety-checkpoints").onchange = (e) => save({ checkpoints: e.target.checked });
+  $("safety-guard").onchange = (e) => save({ outbound_guard: e.target.checked });
+}
+
+/* ── Settings → Add-ons → Skills (SKILL.md) ── */
+
+async function loadSkillsCard() {
+  const list = $("skills-list");
+  if (!list) return;
+  let res;
+  try { res = await api("/api/skills"); } catch (err) { list.textContent = err.message || String(err); return; }
+  $("skills-user-dir").textContent = res.user_dir || "";
+  const skills = res.skills || [];
+  if (!skills.length) {
+    list.innerHTML = `<div class="muted small">${escapeHtml(window.t("skills_empty"))}</div>`;
+    return;
+  }
+  list.innerHTML = "";
+  for (const s of skills) {
+    const row = document.createElement("div");
+    row.className = "skill-row";
+    row.innerHTML = `<div class="skill-name"></div><div class="skill-desc muted small"></div><div class="skill-path muted small"></div>`;
+    row.querySelector(".skill-name").textContent = `/${s.name}`;
+    row.querySelector(".skill-desc").textContent = s.description;
+    row.querySelector(".skill-path").textContent = `${s.source === "project" ? window.t("skills_src_project") : window.t("skills_src_user")} · ${s.path}`;
+    list.appendChild(row);
+  }
+}
+
+/* ── Settings → Add-ons → MCP server ── */
+
+async function loadMcpServerCard(state0 = null) {
+  if (!$("mcp-server-card")) return;
+  let st = state0;
+  if (!st) {
+    try { st = await api("/api/mcp-server"); } catch (_) { return; }
+  }
+  const save = async (body) => {
+    try { await loadMcpServerCard(await api("/api/mcp-server", { method: "POST", body })); }
+    catch (err) { uiToast(err.message || String(err), "error"); }
+  };
+  $("mcps-enabled").checked = Boolean(st.enabled);
+  $("mcps-enabled").onchange = (e) => save({ enabled: e.target.checked });
+  $("mcps-body").classList.toggle("hidden", !st.enabled);
+  if (!st.enabled) return;
+  const gWrap = $("mcps-groups");
+  gWrap.innerHTML = "";
+  for (const g of st.all_groups || []) {
+    const lbl = document.createElement("label");
+    lbl.className = "mcps-group";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = (st.groups || []).includes(g);
+    cb.onchange = () => {
+      const next = new Set(st.groups || []);
+      if (cb.checked) next.add(g); else next.delete(g);
+      save({ groups: [...next] });
+    };
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(` ${g}`));
+    gWrap.appendChild(lbl);
+  }
+  $("mcps-tools").textContent = window.t("mcps_tool_count").replace("{n}", (st.tools || []).length);
+  $("mcps-token").textContent = st.token_hint || "—";
+  $("mcps-rotate").onclick = async () => {
+    if (!(await uiConfirm(window.t("mcps_rotate_confirm"), { title: window.t("mcps_rotate"), icon: "🔌", confirmText: window.t("mcps_rotate") }))) return;
+    save({ rotate: true });
+  };
+  const sn = st.snippets || {};
+  const box = $("mcps-snippets");
+  box.innerHTML = "";
+  const rows = [
+    ["Claude Code", sn.claude_code],
+    ["Codex (~/.codex/config.toml)", sn.codex],
+    ["OpenCode (opencode.json)", sn.opencode],
+    [window.t("mcps_other"), sn.stdio],
+  ];
+  for (const [title, code] of rows) {
+    if (!code) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "mcps-snippet";
+    const head = document.createElement("div");
+    head.className = "mcps-snippet-head";
+    head.innerHTML = `<span class="small"></span><button type="button" class="btn-ghost small"></button>`;
+    head.querySelector("span").textContent = title;
+    const btn = head.querySelector("button");
+    btn.textContent = window.t("mcps_copy");
+    btn.onclick = async () => {
+      try { await navigator.clipboard.writeText(code); uiToast(window.t("mcps_copied"), "success", 1500); } catch (_) {}
+    };
+    const pre = document.createElement("pre");
+    pre.textContent = code;
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+    box.appendChild(wrap);
+  }
+}
+
+/* ── Settings → Scheduled tasks ── */
+
+function _schFmt(ts) {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+async function openScheduledChat(t) {
+  if (!t.session_id) return;
+  $("settings-back-chat-btn")?.click();
+  const pid = t.persona_id || "age";
+  if (pid === "age") {
+    if (state.activePersonaId !== "age") await selectPersona("age");
+    await loadPersonaSessions("age");
+    await switchAgentSession(t.session_id);
+  } else {
+    localStorage.setItem(`my_assistant_session_${pid}`, t.session_id);
+    state.activeSessionByPersona[pid] = t.session_id;
+    await selectPersona(pid);
+  }
+}
+
+async function loadSchedules() {
+  const list = $("sch-list");
+  if (!list) return;
+  let res;
+  try { res = await api("/api/schedules"); } catch (err) { list.textContent = err.message || String(err); return; }
+  state.scheduleChannels = res.channels || {};
+  const tasks = res.tasks || [];
+  list.innerHTML = tasks.length ? "" : `<div class="muted small">${escapeHtml(window.t("sch_empty"))}</div>`;
+  for (const t of tasks) {
+    const row = document.createElement("div");
+    row.className = `sch-item ${t.enabled ? "" : "sch-off"}`;
+    const status = t.running ? window.t("sch_running") : (t.last_status || "—");
+    row.innerHTML = `
+      <div class="sch-head"><strong class="sch-name"></strong><span class="sch-when muted small"></span></div>
+      <div class="sch-prompt small"></div>
+      <div class="sch-meta muted small"></div>
+      <div class="sch-result small hidden"></div>
+      <div class="sch-actions"></div>`;
+    row.querySelector(".sch-name").textContent = `${t.persona_id === "age" ? "🤖" : "💬"} ${t.name}`;
+    row.querySelector(".sch-when").textContent = t.schedule_text;
+    row.querySelector(".sch-prompt").textContent = t.prompt.length > 220 ? `${t.prompt.slice(0, 219)}…` : t.prompt;
+    row.querySelector(".sch-meta").textContent =
+      `${window.t("sch_next")}: ${t.enabled ? _schFmt(t.next_run_ts) : window.t("sch_paused")} · ` +
+      `${window.t("sch_last")}: ${_schFmt(t.last_run_ts)} (${status})` +
+      (t.deliver ? ` · → ${t.deliver}` : "");
+    if (t.last_result) {
+      const r = row.querySelector(".sch-result");
+      r.textContent = t.last_result.length > 400 ? `${t.last_result.slice(0, 399)}…` : t.last_result;
+      r.classList.remove("hidden");
+    }
+    const acts = row.querySelector(".sch-actions");
+    const btn = (label, fn, cls = "btn-ghost small") => {
+      const b = document.createElement("button");
+      b.className = cls;
+      b.textContent = label;
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await fn(); } catch (err) { uiToast(err.message || String(err), "error"); }
+        b.disabled = false;
+        loadSchedules();
+      };
+      acts.appendChild(b);
+    };
+    btn(window.t("sch_run_now"), () => api(`/api/schedules/${t.id}/run`, { method: "POST" }));
+    btn(t.enabled ? window.t("sch_pause") : window.t("sch_resume"),
+      () => api(`/api/schedules/${t.id}`, { method: "PATCH", body: { enabled: !t.enabled } }));
+    if (t.session_id) btn(window.t("sch_open_chat"), () => openScheduledChat(t));
+    btn(window.t("sch_delete"), async () => {
+      if (!(await uiConfirm(window.t("sch_delete_confirm").replace("{name}", t.name), { title: window.t("sch_delete"), danger: true, icon: "⏰" }))) return;
+      await api(`/api/schedules/${t.id}`, { method: "DELETE" });
+    }, "btn-ghost small danger");
+    list.appendChild(row);
+  }
+  _initScheduleForm();
+}
+
+function _initScheduleForm() {
+  const preset = $("sch-preset");
+  if (!preset || preset.dataset.ready) return;
+  preset.dataset.ready = "1";
+  const pSel = $("sch-persona");
+  pSel.innerHTML = "";
+  const runners = (state.personas || []).filter((x) => ["age", "ass"].includes(x.id));
+  runners.sort((a, b) => (a.id === "age" ? -1 : b.id === "age" ? 1 : 0));
+  for (const p of runners) {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = `${p.emoji || ""} ${p.name}`.trim();
+    pSel.appendChild(o);
+  }
+  if (!pSel.options.length) pSel.innerHTML = `<option value="age">Agent</option>`;
+  const d = new Date(Date.now() + 86400000);
+  $("sch-date").value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const sync = () => {
+    const v = preset.value;
+    $("sch-time-wrap").classList.toggle("hidden", v === "every 1h" || v === "custom");
+    $("sch-date-wrap").classList.toggle("hidden", v !== "once");
+    $("sch-custom-wrap").classList.toggle("hidden", v !== "custom");
+  };
+  preset.onchange = sync;
+  sync();
+  $("sch-deliver").onchange = () => {
+    const ch = $("sch-deliver").value;
+    $("sch-deliver-note").classList.toggle("hidden", !ch || Boolean((state.scheduleChannels || {})[ch]));
+  };
+  $("sch-add").onclick = async () => {
+    const prompt = $("sch-prompt").value.trim();
+    if (!prompt) { uiToast(window.t("sch_need_prompt"), "error"); return; }
+    const v = preset.value;
+    const [hh, mm] = ($("sch-time").value || "09:00").split(":").map((x) => parseInt(x, 10) || 0);
+    let schedule = v;
+    if (v === "custom") schedule = $("sch-custom").value.trim();
+    else if (v === "once") schedule = `once ${$("sch-date").value} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    else if (v !== "every 1h") schedule = `${mm} ${hh} ${v.split(" ").slice(2).join(" ")}`;
+    try {
+      await api("/api/schedules", {
+        method: "POST",
+        body: {
+          name: $("sch-name").value.trim() || prompt.split("\n")[0].slice(0, 40),
+          prompt,
+          schedule,
+          persona_id: $("sch-persona").value || "age",
+          deliver: $("sch-deliver").value,
+        },
+      });
+      $("sch-name").value = "";
+      $("sch-prompt").value = "";
+      uiToast(window.t("sch_added"), "success", 1800);
+      loadSchedules();
+    } catch (err) {
+      uiToast(err.message || String(err), "error");
+    }
+  };
+}

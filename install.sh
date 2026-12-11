@@ -44,6 +44,12 @@ pm_install() {
 
 command -v git >/dev/null 2>&1 || { say "Installing git…"; pm_install git; }
 
+# Sandbox for the Agent's commands (Linux; macOS has one built in). Optional: without it commands run unsandboxed.
+if [ "$OS" = "Linux" ] && ! command -v bwrap >/dev/null 2>&1; then
+  say "Installing bubblewrap (sandbox for the Agent's commands)…"
+  ( pm_install bubblewrap ) || say "bubblewrap could not be installed; the Agent's commands will run without a sandbox."
+fi
+
 PY=""
 for cand in python3.13 python3.12 python3.11 python3.10 python3; do
   if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null; then

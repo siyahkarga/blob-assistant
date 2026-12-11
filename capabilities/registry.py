@@ -51,6 +51,9 @@ class ToolContext:
     # ({"chain_id", "hop", "from_session"}) — used by agent-to-agent messaging
     session_id: str = ""
     agent_chain: dict[str, Any] = field(default_factory=dict)
+    # Outside content read during this turn (web pages, other people's messages, MCP results …): while not empty,
+    # outbound actions need the user's approval (see capabilities/outbound_guard.py). Shared with sub-agents.
+    taint: list[str] = field(default_factory=list)
 
 
 MUTATING_APPROVAL_TOOLS: set[str] = {
@@ -78,16 +81,46 @@ _READONLY_SUBACTIONS: dict[str, set[str]] = {
 }
 
 
-def tool_requires_approval(tool_name: str, args: dict[str, Any] | None, permission_mode: str = "auto") -> tuple[bool, str]:
+def tool_requires_approval(
+    tool_name: str, args: dict[str, Any] | None, permission_mode: str = "auto", ctx: "ToolContext | None" = None
+) -> tuple[bool, str]:
     """
     Single authoritative security approval check shared by BOTH the main Orchestrator
     AND isolated Subagents (so subagents can NEVER bypass dangerous-command or Manual-mode gates!).
     """
+    from capabilities import outbound_guard
     from capabilities.system_tools import is_dangerous_shell_command
 
     mode = (permission_mode or "auto").strip().lower()
     a = args if isinstance(args, dict) else {}
     sub_act = str(a.get("action") or "").strip().lower()
+
+    # Outbound guard: after outside content was read, anything that sends data out needs the user's OK
+    spec = registry.get(tool_name)
+    need, why = outbound_guard.check(tool_name, a, ctx, getattr(spec, "group", "") or "")
+    if need:
+        return True, why
+
+    # Saving a skill changes how every future chat behaves: always ask
+    if tool_name == "save_skill":
+        return True, f"Save skill `{a.get('name', '')}` ({a.get('scope') or 'user'}): {str(a.get('description', ''))[:140]}"
+
+    # A scheduled task acts later without anyone watching: setting one up (or re-enabling it) always asks
+    if tool_name == "schedule_task" and sub_act in ("create", "resume"):
+        if sub_act == "resume":
+            return True, f"Resume scheduled task `{a.get('task_id', '')}`"
+        return True, (
+            f"Schedule `{a.get('name') or ''}` ({a.get('schedule', '')}"
+            f"{', send to ' + str(a.get('deliver')) if a.get('deliver') and a.get('deliver') != 'chat' else ''}): "
+            f"{str(a.get('prompt', ''))[:160]}"
+        )
+
+    # 0. Leaving the sandbox always needs the user's OK (Plan mode never gets here: shell tools are removed)
+    if tool_name in ("run_shell", "process_manager") and str(a.get("sandbox", "")).strip().lower() in ("false", "0", "no", "off"):
+        from capabilities import sandbox as sbx
+
+        if sbx.status().get("active") and (tool_name == "run_shell" or sub_act == "start"):
+            return True, f"Run OUTSIDE the sandbox (full access to your files): `{str(a.get('command', ''))[:160]}`"
 
     # 1. Always guard dangerous shell commands & recursive deletions EVEN in `auto` mode
     if tool_name == "run_shell":
@@ -328,6 +361,12 @@ class ToolRegistry:
             result = raw if isinstance(raw, ToolResult) else ToolResult(text=str(raw))
             if warnings:
                 result.text = "\n".join(warnings) + "\n" + (result.text or "")
+            from capabilities import outbound_guard
+
+            src = outbound_guard.external_source(name, spec.group)
+            if src and result.kind != "error":
+                outbound_guard.mark(ctx, src)
+                result.text = outbound_guard.wrap_external(result.text or "", src)
             return result
         except asyncio.TimeoutError:
             return ToolResult.error(f"⏱️ Tool `{name}` timed out after {spec.timeout}s.")

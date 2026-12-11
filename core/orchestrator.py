@@ -681,6 +681,17 @@ class Orchestrator:
             except Exception as exc_pb:
                 log.debug("Playbook matching skipped: %s", exc_pb)
 
+        # Agent Skills (SKILL.md): names + descriptions only; `load_skill` reads one when a task matches
+        if persona.max_tool_calls > 0 and "files" in (persona.tool_groups or []):
+            try:
+                from core.skills import prompt_section as _skills_section
+
+                sk_sec = _skills_section(workspace_dir, is_local=is_local)
+                if sk_sec:
+                    sections.append(sk_sec)
+            except Exception as exc_sk:
+                log.debug("Skills section skipped: %s", exc_sk)
+
         # Active Task List reminder (so the agent ALWAYS updates `manage_tasks` steps as it completes them!)
         if persona.id == "age" and scope:
             try:
@@ -1162,6 +1173,17 @@ class Orchestrator:
                 await stream_callback(reply_txt)
             return ToolResult(text=reply_txt, meta={"cleared": True, **info})
 
+        # `/undo`: put the project's files back to how they were before the last Agent turn
+        if clean_cmd.lower() in ("/undo", "/geri", "/geri-al"):
+            try:
+                info = await self.undo_last_turn(persona_id=persona.id, session_id=sid)
+                reply_txt = self._restore_reply(info)
+            except Exception as exc_u:
+                reply_txt = f"### ↶ Undo\n\n- {exc_u}"
+            if stream_callback:
+                await stream_callback(reply_txt)
+            return ToolResult(text=reply_txt, meta={"undo": True})
+
         # Handle `/compact [optional focus]` natively: summarize history & shrink token budget!
         if clean_cmd.lower() == "/compact" or clean_cmd.lower().startswith("/compact "):
             focus = clean_cmd[8:].strip()
@@ -1480,6 +1502,22 @@ class Orchestrator:
                 turn_notices: list[str] = [f"Current local time: {datetime.now():%Y-%m-%d %H:%M}."]
                 if target_lang != "tr" or lang_locked:
                     turn_notices.append(build_language_directive(target_lang, locked=lang_locked))
+                _pending = self.db.get_kv(f"pending_notice:{scope}") or []
+                if _pending:
+                    turn_notices.extend(str(n) for n in _pending if n)
+                    self.db.set_kv(f"pending_notice:{scope}", [])
+                try:
+                    from core.skills import match_invocation as _skill_inv
+
+                    _inv = _skill_inv(stored_text, workspace_dir) if role == "user" else None
+                except Exception:
+                    _inv = None
+                if _inv:
+                    _sk, _rest = _inv
+                    turn_notices.append(
+                        f"SKILL INVOKED: the user started the message with /{_sk.name}. Follow this skill "
+                        f"(folder {_sk.folder}){' for: ' + _rest if _rest else ''}:\n{_sk.body()[:12000]}"
+                    )
                 if prev_turn_aborted and persona.id == "age":
                     turn_notices.append(
                         "[FOCUS ON LATEST REQUEST ONLY] The previous turn was stopped or errored. "
@@ -1551,6 +1589,19 @@ class Orchestrator:
                 )
         else:
             tools = []
+        # Skills: make sure the skill tools are callable whenever skills are installed (or can be saved)
+        if tools and persona.max_tool_calls > 0:
+            try:
+                from core.skills import discover as _discover_skills
+
+                _have = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+                _want = ["save_skill"] + (["load_skill"] if _discover_skills(workspace_dir) else [])
+                for _tn in _want:
+                    _spec = registry.get(_tn)
+                    if _spec and _tn not in _have and (_spec.group in persona.tool_groups or not persona.tool_groups):
+                        tools.append(_spec.to_ollama_schema())
+            except Exception as exc_skt:
+                log.debug("Skill tools not added: %s", exc_skt)
         if (perm_clean == "plan" or readonly_turn) and tools:
             _READONLY_TOOLS = {
                 "read_file", "search_files", "list_dir", "glob_files", "grep_code", "get_file_outline",
@@ -1560,7 +1611,7 @@ class Orchestrator:
                 "blender_scene_info", "blender_inspect_addons", "blender_viewport_capture", "blender_verify_animation",
                 "discover_app_api", "query_app_schema", "get_app_playbook",
                 "list_installed_apps", "list_windows", "inspect_ui_tree",
-                "load_tools", "blender_api_docs", "ask_advisor", "list_project_agents",
+                "load_tools", "blender_api_docs", "ask_advisor", "list_project_agents", "load_skill",
             }
             tools = [t for t in tools if isinstance(t, dict) and t.get("function", {}).get("name") in _READONLY_TOOLS]
 
@@ -1585,6 +1636,10 @@ class Orchestrator:
             user_request=stored_text[:4000],
             session_id=sid or "",
             agent_chain=dict((user_meta or {}).get("agent_message") or {}),
+            taint=(
+                ["a message from another agent that had read outside content"]
+                if ((user_meta or {}).get("agent_message") or {}).get("tainted") else []
+            ),
         )
 
         append_trace_log(
@@ -1593,6 +1648,13 @@ class Orchestrator:
             workspace_dir=workspace_dir,
             event={"kind": "user_turn", "tool": "user", "status": "done", "step": 0, "preview": stored_text[:2000]},
         )
+
+        # Checkpoint: snapshot the project folder before a turn that may change files (undo with /undo or the UI)
+        if tools and persona.id == "age" and workspace_dir and not side_parent_id and loop_perm != "plan":
+            await self._checkpoint_before_turn(
+                scope=scope, persona_id=persona.id, session_id=sid or "", workspace_dir=workspace_dir,
+                message_id=str(user_msg.get("id") or ""), label=stored_text,
+            )
 
         # Tool-free personas (no tool groups) use the plain streaming path
         if not tools:
@@ -1733,6 +1795,112 @@ class Orchestrator:
             self.profiler.notify_persona_message(persona.id)
 
         return final_res
+
+    # ── checkpoints (undo for file changes) ─────────────────────────────────
+
+    async def _checkpoint_before_turn(
+        self, *, scope: str, persona_id: str, session_id: str, workspace_dir: str, message_id: str, label: str
+    ) -> dict[str, Any] | None:
+        from core import checkpoints as cps
+
+        if not cps.enabled() or not cps.workspace_allowed(workspace_dir):
+            return None
+        try:
+            snap = await asyncio.to_thread(cps.store().snapshot, workspace_dir, (label or "")[:200])
+        except Exception as exc:
+            log.info("Checkpoint skipped for %s: %s", workspace_dir, exc)
+            return None
+        return self.db.add_checkpoint(
+            scope=scope, session_id=session_id, persona_id=persona_id, message_id=message_id,
+            workspace_dir=workspace_dir, commit_sha=snap["commit"], kind="turn", label=(label or "")[:200],
+        )
+
+    async def list_checkpoints(self, persona_id: str, session_id: str | None, *, with_changes: bool = True) -> list[dict[str, Any]]:
+        """Turn checkpoints of a chat, newest first, each with the files changed since it (until the next one)."""
+        from core import checkpoints as cps
+
+        scope = self.db.persona_scope(persona_id, (session_id or "").strip() or None)
+        rows = self.db.list_checkpoints(scope, limit=60)
+        out: list[dict[str, Any]] = []
+        newer_commit: str | None = None
+        for i, r in enumerate(rows):
+            item = {k: r[k] for k in ("id", "session_id", "message_id", "workspace_dir", "kind", "label", "created_ts")}
+            item["commit"] = r["commit_sha"][:12]
+            if with_changes and i < 15:
+                try:
+                    to = newer_commit if (i > 0 and newer_commit) else None
+                    item["changes"] = await asyncio.to_thread(
+                        cps.store().changed_files, r["workspace_dir"], r["commit_sha"], to
+                    )
+                except Exception as exc:
+                    item["changes_error"] = str(exc)[:200]
+            newer_commit = r["commit_sha"]
+            out.append(item)
+        return out
+
+    async def restore_checkpoint(self, checkpoint_id: str) -> dict[str, Any]:
+        from core import checkpoints as cps
+
+        cp = self.db.get_checkpoint(checkpoint_id)
+        if not cp:
+            raise ValueError("Checkpoint not found.")
+        ws = cp["workspace_dir"]
+        if not Path(ws).is_dir():
+            raise ValueError(f"The project folder no longer exists: {ws}")
+        res = await asyncio.to_thread(cps.store().restore, ws, cp["commit_sha"])
+        backup = self.db.add_checkpoint(
+            scope=cp["scope"], session_id=cp["session_id"], persona_id=cp["persona_id"], workspace_dir=ws,
+            commit_sha=res["backup"], kind="backup", label=f"Before undo: {cp.get('label') or ''}"[:200],
+        )
+        changed = len(res["restored"]) + len(res["removed"])
+        if changed:
+            files_txt = ", ".join((res["restored"] + res["removed"])[:12])
+            note = (
+                f"FILES RESTORED BY THE USER: the project files were put back to how they were before the turn "
+                f"\"{(cp.get('label') or '')[:120]}\". {len(res['restored'])} file(s) restored, "
+                f"{len(res['removed'])} created file(s) removed ({files_txt}). Changes from that turn on are gone "
+                "from disk — re-read files before relying on earlier tool results."
+            )
+            pend = self.db.get_kv(f"pending_notice:{cp['scope']}") or []
+            self.db.set_kv(f"pending_notice:{cp['scope']}", [*pend[-4:], note])
+        info = {
+            "checkpoint_id": checkpoint_id,
+            "label": cp.get("label") or "",
+            "restored": res["restored"],
+            "removed": res["removed"],
+            "backup_id": backup["id"],
+            "workspace_dir": ws,
+        }
+        await self.bus.publish(
+            "checkpoint_restored",
+            {"persona_id": cp["persona_id"], "session_id": cp["session_id"], **{k: info[k] for k in ("checkpoint_id", "backup_id")},
+             "restored": len(res["restored"]), "removed": len(res["removed"])},
+        )
+        return info
+
+    async def undo_last_turn(self, *, persona_id: str, session_id: str | None) -> dict[str, Any]:
+        scope = self.db.persona_scope(persona_id, (session_id or "").strip() or None)
+        turns = [r for r in self.db.list_checkpoints(scope, limit=20) if r["kind"] == "turn"]
+        if not turns:
+            raise ValueError("No checkpoint in this chat yet (checkpoints are taken before Agent turns in a project folder).")
+        return await self.restore_checkpoint(turns[0]["id"])
+
+    @staticmethod
+    def _restore_reply(info: dict[str, Any]) -> str:
+        n_r, n_x = len(info.get("restored") or []), len(info.get("removed") or [])
+        if not (n_r or n_x):
+            return "### ↶ Undo\n\n- Nothing to undo: the files are already as they were before the last turn."
+        lines = [
+            "### ↶ Files restored",
+            "",
+            f"- Back to before: *{(info.get('label') or '').strip()[:120] or 'last turn'}*",
+            f"- **{n_r}** file(s) restored, **{n_x}** new file(s) removed.",
+        ]
+        shown = (info.get("restored") or []) + (info.get("removed") or [])
+        if shown:
+            lines.append("- " + ", ".join(f"`{p}`" for p in shown[:10]) + (" …" if len(shown) > 10 else ""))
+        lines.append("- Changed your mind? Open ↶ Checkpoints and restore **Before undo**.")
+        return "\n".join(lines)
 
     def _side_chat_context(self, persona: PersonaConfig, parent_sid: str, is_remote: bool) -> str:
         """Latest part of the main conversation, given to its side chat as read-only context."""
@@ -2358,7 +2526,7 @@ class Orchestrator:
                     continue
 
                 # Unified security approval gate (identical policy for the main agent and subagents)
-                need_manual_ok, manual_reason = tool_requires_approval(tc.name, tc.arguments, permission_mode)
+                need_manual_ok, manual_reason = tool_requires_approval(tc.name, tc.arguments, permission_mode, ctx)
                 if need_manual_ok:
                     approved = await self.approvals.request_approval(persona.id, tc.name, tc.arguments, reason=manual_reason)
                     if not approved:

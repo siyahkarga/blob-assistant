@@ -33,6 +33,8 @@ def load_all_capabilities() -> None:
         "capabilities.docs_tools",
         "capabilities.advisor_tools",
         "capabilities.agent_messaging",
+        "capabilities.skill_tools",
+        "capabilities.schedule_tools",
     ):
         try:
             __import__(mod)

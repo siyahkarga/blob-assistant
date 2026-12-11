@@ -2818,3 +2818,48 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .key-guide { font-size: 11.5px; color: #94a3b8; }
 .key-guide ol { margin: 6px 0 0; padding-left: 18px; line-height: 1.55; }
 .key-guide a, .remote-prov-bar a { color: #93c5fd; }
+
+/* ── Checkpoints dialog (/undo) ── */
+.cp-card { width: min(640px, 94vw); max-height: 86vh; display: flex; flex-direction: column; }
+.cp-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin: 10px 0; min-height: 60px; }
+.cp-item { border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 10px; padding: 10px 12px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: start; }
+.cp-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cp-label { overflow-wrap: anywhere; }
+.cp-changes { grid-column: 1 / 2; }
+.cp-files { font-family: var(--mono, ui-monospace, monospace); white-space: pre-wrap; font-size: 11.5px; margin-top: 4px; opacity: .85; }
+.cp-restore { grid-column: 2 / 3; grid-row: 1 / span 2; align-self: center; white-space: nowrap; }
+
+/* ── Settings → Safety card ── */
+#safety-card .toggle-row { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.4; cursor: pointer; margin-top: 6px; }
+#safety-card .toggle-row input[type="checkbox"] { margin-top: 2px; flex: 0 0 auto; }
+#safety-sandbox-status { margin: 4px 0 0 24px; }
+
+/* ── Settings → Skills ── */
+.skills-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.skill-row { border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 8px; padding: 8px 10px; }
+.skill-name { font-family: var(--mono, ui-monospace, monospace); font-weight: 600; }
+.skill-path { overflow-wrap: anywhere; margin-top: 2px; opacity: .75; }
+
+/* ── Settings → MCP server ── */
+#mcp-server-card .toggle-row { display: flex; gap: 8px; align-items: center; justify-content: flex-start; font-size: 13px; cursor: pointer; width: auto; }
+#mcp-server-card .toggle-row input, .mcps-group input { width: auto; flex: 0 0 auto; margin: 0; }
+.mcps-groups { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 4px 0 6px; font-size: 13px; }
+.mcps-group { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.mcps-snippets { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.mcps-snippet pre { margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(127,127,127,.12); font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcps-snippet-head { display: flex; justify-content: space-between; align-items: center; }
+
+/* ── Settings → Scheduled tasks ── */
+.sch-list { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.sch-item { border: 1px solid var(--border, rgba(127,127,127,.25)); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.sch-item.sch-off { opacity: .6; }
+.sch-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.sch-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sch-result { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; border-radius: 6px; background: rgba(127,127,127,.1); max-height: 9em; overflow: auto; }
+.sch-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.sch-actions .danger { color: var(--danger, #e5484d); }
+.sch-form { display: flex; flex-direction: column; gap: 8px; }
+.sch-form label { display: flex; flex-direction: column; gap: 3px; }
+.sch-form input, .sch-form textarea, .sch-form select { width: 100%; box-sizing: border-box; }
+.sch-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.sch-row > label { flex: 1 1 160px; }
