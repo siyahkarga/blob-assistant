@@ -2738,7 +2738,7 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .about-card a { color: #93c5fd; }
 
 /* Side chat panel (next to the main chat) */
-.side-chat-panel { width: 360px; max-width: 42vw; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--surface); min-height: 0; }
+.side-chat-panel { width: var(--side-w, 380px); max-width: 70vw; min-width: 280px; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--surface); min-height: 0; }
 .side-chat-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .side-chat-title { font-weight: 600; font-size: 0.86rem; }
 .side-chat-messages { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 0.84rem; }
@@ -2768,3 +2768,18 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .addons-badge.warn { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
 .addons-badge.default { border-color: rgba(167, 139, 250, 0.55); color: #c4b5fd; }
 .addons-subtitle { margin: 14px 0 0; font-size: 0.8rem; color: #cbd5e1; }
+
+/* Files an agent turn produced */
+.msg-outputs { margin-top: 10px; }
+.msg-outputs-head { font-size: 0.74rem; color: #94a3b8; margin-bottom: 4px; }
+.msg-outputs .msg-attachments-grid { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.msg-outputs img.chat-img { max-width: 220px; max-height: 160px; object-fit: cover; }
+
+/* Side chat attachments */
+.side-chat-attach { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 10px 0; }
+.side-attach-chip { position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 4px 22px 4px 4px; border: 1px solid var(--border); border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 0.74rem; }
+.side-attach-chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
+.side-attach-chip .side-attach-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-attach-chip button { position: absolute; top: 2px; right: 2px; border: none; background: none; color: #94a3b8; cursor: pointer; font-size: 0.8rem; line-height: 1; }
+.side-chat-panel.drop-active { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.side-msg .msg-attachments-grid img.chat-img, .side-msg img.chat-img { max-width: 140px; max-height: 110px; }

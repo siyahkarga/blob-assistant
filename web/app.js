@@ -798,6 +798,8 @@ function initResizablePanes() {
   if (savedSb >= 195 && savedSb <= 460) document.documentElement.style.setProperty("--sidebar-w", `${savedSb}px`);
   const savedLogs = parseInt(localStorage.getItem("my_assistant_w_logs") || "", 10);
   if (savedLogs >= 260 && savedLogs <= 1100) document.documentElement.style.setProperty("--logs-w", `${savedLogs}px`);
+  const savedSide = parseInt(localStorage.getItem("my_assistant_w_side") || "", 10);
+  if (savedSide >= 280 && savedSide <= 1600) document.documentElement.style.setProperty("--side-w", `${savedSide}px`);
   const savedInbox = parseInt(localStorage.getItem("my_assistant_w_inbox") || "", 10);
   if (savedInbox >= 210 && savedInbox <= 500) document.documentElement.style.setProperty("--inbox-w", `${savedInbox}px`);
 
@@ -833,6 +835,12 @@ function initResizablePanes() {
   bindSplitter("resizer-sidebar", "--sidebar-w", "my_assistant_w_sidebar", 266, (ev) =>
     Math.round(Math.max(195, Math.min(460, ev.clientX)))
   );
+  bindSplitter("resizer-side", "--side-w", "my_assistant_w_side", 380, (ev) => {
+    const panel = $("side-chat-panel");
+    if (!panel) return null;
+    const right = panel.getBoundingClientRect().right;
+    return Math.round(Math.max(280, Math.min(window.innerWidth * 0.7, right - ev.clientX)));
+  });
   bindSplitter("resizer-logs", "--logs-w", "my_assistant_w_logs", 430, (ev) =>
     Math.round(Math.max(260, Math.min(window.innerWidth * 0.72, window.innerWidth - ev.clientX)))
   );
@@ -1042,7 +1050,11 @@ function renderSideMessages(msgs) {
   const box = $("side-chat-messages");
   if (!box) return;
   box.innerHTML = "";
-  for (const m of msgs || []) appendSideMessage(m.sender_role === "user" ? "user" : "assistant", m.content || "");
+  for (const m of msgs || []) {
+    const el = appendSideMessage(m.sender_role === "user" ? "user" : "assistant", m.content || "");
+    if (m.attachment_path || m.attachment_url || m.meta?.attachments) attachMediaToContainer(el, m);
+  }
+  box.scrollTop = box.scrollHeight;
 }
 
 function appendSideMessage(role, text, pending = false) {
@@ -1056,6 +1068,66 @@ function appendSideMessage(role, text, pending = false) {
   return el;
 }
 
+function renderSideAttach() {
+  const bar = $("side-chat-attach");
+  const sc = state.sideChat;
+  if (!bar) return;
+  const items = sc?.pending || [];
+  bar.innerHTML = "";
+  bar.classList.toggle("hidden", !items.length && !(sc?.uploading > 0));
+  items.forEach((a, idx) => {
+    const chip = document.createElement("div");
+    chip.className = "side-attach-chip";
+    if (a.kind === "image") {
+      const img = document.createElement("img");
+      img.src = a.url;
+      img.alt = a.filename || "";
+      chip.appendChild(img);
+    }
+    const name = document.createElement("span");
+    name.className = "side-attach-name";
+    name.textContent = a.filename || "file";
+    chip.appendChild(name);
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.textContent = "✕";
+    rm.onclick = () => {
+      sc.pending.splice(idx, 1);
+      renderSideAttach();
+    };
+    chip.appendChild(rm);
+    bar.appendChild(chip);
+  });
+  if (sc?.uploading > 0) {
+    const up = document.createElement("div");
+    up.className = "side-attach-chip";
+    up.textContent = `⏳ ${sc.uploading}…`;
+    bar.appendChild(up);
+  }
+}
+
+async function uploadSideAttachments(fileList) {
+  const sc = state.sideChat;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!sc || !files.length) return;
+  sc.pending = sc.pending || [];
+  sc.uploading = (sc.uploading || 0) + files.length;
+  renderSideAttach();
+  for (const file of files) {
+    const fd = new FormData();
+    fd.append("file", file, file.name || `paste_${Date.now()}.png`);
+    try {
+      sc.pending.push(await api("/api/upload", { method: "POST", body: fd }));
+    } catch (e) {
+      uiToast(`Upload error (${file.name || "file"}): ${e.message}`, "error");
+    } finally {
+      sc.uploading = Math.max(0, (sc.uploading || 1) - 1);
+      renderSideAttach();
+    }
+  }
+  $("side-chat-input")?.focus();
+}
+
 async function openSideChat() {
   const sid = state.activePersonaId === "age" ? getActiveSessionId("age") : null;
   if (!sid) {
@@ -1063,9 +1135,11 @@ async function openSideChat() {
     return;
   }
   $("side-chat-panel").classList.remove("hidden");
+  $("resizer-side")?.classList.remove("hidden");
   try {
     const res = await api(`/api/personas/age/sessions/${encodeURIComponent(sid)}/side`, { method: "POST" });
-    state.sideChat = { parentId: sid, sessionId: res.session.id, busy: false };
+    state.sideChat = { parentId: sid, sessionId: res.session.id, busy: false, pending: [], uploading: 0 };
+    renderSideAttach();
     renderSideMessages(res.messages || []);
     $("side-chat-input")?.focus();
   } catch (e) {
@@ -1082,21 +1156,47 @@ function syncSideChat() {
 
 function closeSideChat() {
   $("side-chat-panel").classList.add("hidden");
+  $("resizer-side")?.classList.add("hidden");
   state.sideChat = null;
+  renderSideAttach();
 }
 
 async function sendSideChat() {
   const input = $("side-chat-input");
   const text = (input.value || "").trim();
   const sc = state.sideChat;
-  if (!text || !sc || sc.busy) return;
+  if (!sc || sc.busy || sc.uploading > 0) return;
+  const atts = [...(sc.pending || [])];
+  if (!text && !atts.length) return;
   input.value = "";
-  appendSideMessage("user", text);
+  sc.pending = [];
+  renderSideAttach();
+  const imgs = atts.filter((a) => a.kind === "image");
+  const files = atts.filter((a) => a.kind !== "image");
+  const userEl = appendSideMessage("user", text || atts.map((a) => a.filename).join(", "));
+  if (atts.length) {
+    attachMediaToContainer(userEl, {
+      attachment_url: atts.length === 1 ? atts[0].url : null,
+      attachment_kind: atts.length === 1 ? atts[0].kind : null,
+      attachment_name: atts.length === 1 ? atts[0].filename : null,
+      meta: atts.length > 1 ? { attachments: atts.map((a) => ({ url: a.url, kind: a.kind, name: a.filename })) } : {},
+    });
+  }
   const pending = appendSideMessage("assistant", "…", true);
   sc.busy = true;
   sc.pendingEl = pending;
   try {
-    const res = await api("/api/personas/age/chat", { method: "POST", body: { text, session_id: sc.sessionId, effort: "medium" } });
+    const body = { text, session_id: sc.sessionId, effort: "medium" };
+    if (imgs.length) {
+      body.image_path = imgs[0].path;
+      body.image_paths = imgs.map((a) => a.path);
+    }
+    if (files.length) {
+      body.file_path = files[0].path;
+      body.file_paths = files.map((a) => ({ path: a.path, name: a.filename }));
+      body.file_name = files[0].filename;
+    }
+    const res = await api("/api/personas/age/chat", { method: "POST", body });
     pending.classList.remove("pending");
     pending.innerHTML = renderMarkdown(res.text || "");
   } catch (e) {
@@ -4377,6 +4477,7 @@ function handleLiveEvent(evt) {
       if (Array.isArray(data.widgets) && data.widgets.length) {
         attachWidgetsToContainer(plain, data.widgets);
       }
+      attachOutputsToContainer(plain, data.outputs);
       if (data.attachment_url && data.kind === "image") {
         const img = document.createElement("img");
         img.className = "chat-img";
@@ -4913,7 +5014,7 @@ function rebuildChatMediaRail() {
 
     turn.querySelectorAll("a.file-badge").forEach((a) => {
       const url = a.getAttribute("href") || "";
-      const name = (a.textContent || "").replace(/^📎\s*/, "").trim() || url.split("/").pop() || "file";
+      const name = a.dataset.fileName || (a.textContent || "").replace(/^📎\s*/, "").trim() || url.split("/").pop() || "file";
       let fullPath = "";
       try {
         const u = new URL(url, location.origin);
@@ -5280,6 +5381,50 @@ async function saveProactiveConfig() {
   }
 }
 
+// Files the agent produced in this turn (renders, images, videos, exports): thumbnails / file chips.
+// They also appear in the Media panel under Output (it collects chat images and file chips).
+function attachOutputsToContainer(container, outputs) {
+  if (!container || !Array.isArray(outputs) || !outputs.length) return;
+  container.querySelector(".msg-outputs")?.remove();
+  const wrap = document.createElement("div");
+  wrap.className = "msg-outputs";
+  const head = document.createElement("div");
+  head.className = "msg-outputs-head";
+  head.textContent = `📦 ${window.t("outputs_title")} (${outputs.length})`;
+  wrap.appendChild(head);
+  const grid = document.createElement("div");
+  grid.className = "msg-attachments-grid";
+  const previewable = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"]);
+  const icons = { image: "🖼️", video: "🎬", audio: "🎵", model: "🧊", document: "📄", archive: "🗜️" };
+  for (const o of outputs) {
+    if (!o || !o.path) continue;
+    const ext = String(o.name || o.path).split(".").pop().toLowerCase();
+    if (o.kind === "image" && previewable.has(ext)) {
+      const url = `/api/media/preview?path=${encodeURIComponent(o.path)}`;
+      const img = document.createElement("img");
+      img.className = "chat-img";
+      img.src = url;
+      img.loading = "lazy";
+      img.title = o.path;
+      img.alt = o.name || "";
+      img.onclick = () => openLightbox(url);
+      grid.appendChild(img);
+    } else {
+      const a = document.createElement("a");
+      a.className = "file-badge";
+      a.href = `/api/media/file?path=${encodeURIComponent(o.path)}`;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.title = o.path;
+      a.dataset.fileName = o.name || "";
+      a.textContent = `${icons[o.kind] || "📎"} ${o.name || o.path}`;
+      grid.appendChild(a);
+    }
+  }
+  wrap.appendChild(grid);
+  container.appendChild(wrap);
+}
+
 function attachMediaToContainer(container, m) {
   const multi = Array.isArray(m.meta?.attachments) && m.meta.attachments.length ? m.meta.attachments : null;
   if (multi) {
@@ -5475,6 +5620,7 @@ function appendChatMessage(m) {
       attachWidgetsToContainer(plain, meta.widgets);
     }
     attachMediaToContainer(plain, m);
+    attachOutputsToContainer(plain, meta.outputs);
     if (m.content) {
       attachAssistantFooter(plain, m.content, m.created_at, false);
     }
@@ -7759,6 +7905,39 @@ function bindStaticEvents() {
   $("btn-side-chat").onclick = () => ($("side-chat-panel").classList.contains("hidden") ? openSideChat() : closeSideChat());
   $("side-chat-close").onclick = closeSideChat;
   $("side-chat-send").onclick = sendSideChat;
+  $("side-chat-attach-btn").onclick = () => $("side-chat-file-input").click();
+  $("side-chat-file-input").onchange = (e) => {
+    uploadSideAttachments(e.target.files);
+    e.target.value = "";
+  };
+  $("side-chat-input").addEventListener("paste", (e) => {
+    const pasted = [];
+    for (const item of e.clipboardData?.items || []) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) pasted.push(f);
+      }
+    }
+    if (pasted.length) {
+      e.preventDefault();
+      uploadSideAttachments(pasted);
+    }
+  });
+  {
+    // Drops on the side chat go to the side chat, not to the main chat behind it
+    const panel = $("side-chat-panel");
+    let depth = 0;
+    panel.addEventListener("dragenter", (e) => { e.preventDefault(); e.stopPropagation(); depth += 1; panel.classList.add("drop-active"); });
+    panel.addEventListener("dragover", (e) => { e.preventDefault(); e.stopPropagation(); });
+    panel.addEventListener("dragleave", (e) => { e.stopPropagation(); depth = Math.max(0, depth - 1); if (!depth) panel.classList.remove("drop-active"); });
+    panel.addEventListener("drop", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      depth = 0;
+      panel.classList.remove("drop-active");
+      if (e.dataTransfer?.files?.length) uploadSideAttachments(e.dataTransfer.files);
+    });
+  }
   $("side-chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();

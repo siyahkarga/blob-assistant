@@ -1385,6 +1385,7 @@ class Orchestrator:
             log.debug("Auto-compact check skipped: %s", exc_ac)
 
         t_turn_start = time.monotonic()
+        t_turn_wall = time.time()
         ctx_window = context_window_for(eff_backend, eff_model)
         # Fetch recent messages first so Layer-3 playbook detection can use minimal recent hints cleanly
         max_fetch = 80 if is_remote_model else max(24, int(settings.get("memory.max_context_messages", 40)))
@@ -1651,7 +1652,27 @@ class Orchestrator:
             reply_meta["widgets"] = list(final_res.meta["widgets"])[:12]
         if (final_res.meta or {}).get("tool_digest"):
             reply_meta["tool_digest"] = str(final_res.meta["tool_digest"])[:6000]
+        # Files this turn produced (renders, images, videos, exports) → shown with the reply and in Media → Output
+        if persona.id == "age" and not side_parent_id and (final_res.meta or {}).get("tool_count"):
+            try:
+                from core.turn_outputs import collect as _collect_outputs
+
+                _texts = [final_res.text or ""]
+                for _tm in (final_res.meta or {}).get("transcript") or []:
+                    if isinstance(_tm, dict):
+                        _texts.append(str(_tm.get("content") or "")[:20000])
+                        for _tc in _tm.get("tool_calls") or []:
+                            _fn = (_tc.get("function") or {}) if isinstance(_tc, dict) else {}
+                            _texts.append(json.dumps(_fn.get("arguments") or {}, ensure_ascii=False)[:4000])
+                _excl = {str(Path(final_res.attachment).resolve())} if final_res.attachment else set()
+                _outs = await asyncio.to_thread(_collect_outputs, workspace_dir, t_turn_wall, _texts, exclude=_excl)
+                if _outs:
+                    reply_meta["outputs"] = [{k: o[k] for k in ("path", "name", "kind", "size")} for o in _outs]
+            except Exception as exc_out:
+                log.debug("Turn outputs not collected: %s", exc_out)
         final_res.meta = {**(final_res.meta or {}), "elapsed_s": turn_elapsed_s}
+        if reply_meta.get("outputs"):
+            final_res.meta["outputs"] = reply_meta["outputs"]
         reply_msg = self.db.add_message(
             scope=scope,
             channel=channel,

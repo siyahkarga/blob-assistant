@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Files the agent produces in a turn (renders, generated images, videos, 3D exports, PDFs …) are shown under the
+  reply as "Outputs" and appear in the Media panel under Output — also when they were saved outside the project.
+- Side chat: attach images and files (📎 button, paste, or drag and drop).
+- Side chat: drag its left edge to make it wider or narrower (double-click resets); the width is remembered.
+
 ## 1.1.2
 
 - Update and Restart no longer leave the window on "Blob Assistant is closed": the window shows "Restarting…",

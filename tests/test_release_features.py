@@ -383,6 +383,73 @@ class ReleaseFeatureTests(unittest.TestCase):
             with_browser = select_tools_for_turn(["files", "browser"], "open the website", is_remote=True)
         self.assertTrue(any(n.startswith("browser_") for n in names(with_browser)))
 
+    # ── files a turn produced → reply outputs / Media panel ───────────────
+    def test_50_turn_outputs_collect(self):
+        from core.turn_outputs import collect
+
+        with tempfile.TemporaryDirectory(dir=_TMP_ROOT) as td:
+            ws = Path(td) / "ws"
+            (ws / "renders").mkdir(parents=True)
+            (ws / "node_modules" / "x").mkdir(parents=True)
+            old = ws / "old.png"
+            old.write_bytes(b"x" * 10)
+            os.utime(old, (time.time() - 3600, time.time() - 3600))
+            since = time.time()
+            (ws / "renders" / "frame_001.png").write_bytes(b"png" * 10)
+            (ws / "anim.mp4").write_bytes(b"mp4" * 10)
+            (ws / "node_modules" / "x" / "icon.png").write_bytes(b"png" * 10)
+            (ws / "notes.py").write_text("print(1)")
+            outside = Path(td) / "elsewhere" / "shot.webp"
+            outside.parent.mkdir()
+            outside.write_bytes(b"webp" * 10)
+            outs = collect(str(ws), since, [f"Saved the screenshot to {outside} and renders/frame_001.png"])
+            names = {o["name"] for o in outs}
+            self.assertEqual(names, {"frame_001.png", "anim.mp4", "shot.webp"})
+            kinds = {o["name"]: o["kind"] for o in outs}
+            self.assertEqual(kinds["anim.mp4"], "video")
+            self.assertEqual(kinds["frame_001.png"], "image")
+
+    def test_51_reply_carries_outputs(self):
+        from core.models import ChatResponse, ToolCall
+
+        rt = AssistantRuntime(db_path=Path(self.tmp.name) / "outs.sqlite3", start_channels=False)
+        ws = Path(self.tmp.name) / "outs_ws"
+        ws.mkdir()
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'
+        script = [
+            ChatResponse(tool_calls=[ToolCall(name="write_file", arguments={"path": "chart.svg", "content": svg}, call_id="w1")]),
+            ChatResponse(content="I drew `chart.svg`."),
+        ]
+
+        class _B:
+            name, model = "ollama", "fake"
+
+            async def chat(self, messages, *, tools=None, **kw):
+                return script.pop(0) if script else ChatResponse(content="done")
+
+            async def chat_stream(self, m, **kw):
+                yield ""
+
+            async def embed(self, t, model=None):
+                return None
+
+        class _F:
+            def get(self, b="ollama", model=None):
+                return _B()
+
+            async def close(self):
+                return None
+
+        rt.orchestrator.llm_factory = _F()
+        rt.llm_factory = rt.orchestrator.llm_factory
+        rt.orchestrator.tts = None
+        sid = rt.db.create_session("age", title="Draw", workspace_dir=str(ws), backend="ollama", model="fake")["id"]
+        res = asyncio.run(rt.orchestrator.chat_persona(persona_id="age", user_text="draw a chart", session_id=sid))
+        outs = (res.meta or {}).get("outputs") or []
+        self.assertEqual([o["name"] for o in outs], ["chart.svg"])
+        last = rt.db.get_recent_messages(rt.db.persona_scope("age", sid), limit=1)[0]
+        self.assertEqual(last["meta"]["outputs"][0]["kind"], "image")
+
     # ── cross-platform lifecycle (own registry folder — never the real one) ──
     def setUp(self):
         run_tmp = Path(self.tmp.name) / "run"

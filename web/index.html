@@ -966,6 +966,7 @@
           </div>
 
           <!-- Side chat: read-only conversation next to the main chat (sees it, never changes anything) -->
+          <div id="resizer-side" class="pane-resizer hidden" title="Drag to resize the side chat (double-click to reset)"></div>
           <aside id="side-chat-panel" class="side-chat-panel hidden">
             <div class="side-chat-head">
               <div>
@@ -975,7 +976,12 @@
               <button id="side-chat-close" class="btn-ghost small" type="button">✕</button>
             </div>
             <div id="side-chat-messages" class="side-chat-messages"></div>
+            <div id="side-chat-attach" class="side-chat-attach hidden"></div>
             <div class="side-chat-composer">
+              <button id="side-chat-attach-btn" class="composer-icon-btn" type="button" data-i18n-title="side_chat_attach" title="Attach images or files (you can also paste or drop them)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              </button>
+              <input id="side-chat-file-input" type="file" multiple hidden />
               <textarea id="side-chat-input" rows="2" data-i18n-placeholder="side_chat_placeholder" placeholder="Ask about this chat…"></textarea>
               <button id="side-chat-send" class="btn-primary small" type="button" data-i18n="send">Send</button>
             </div>

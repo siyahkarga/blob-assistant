@@ -513,6 +513,7 @@ class AssistantRuntime:
                         "thinking": meta.get("thinking") or "",
                         "steps": meta.get("steps") or [],
                         "widgets": meta.get("widgets") or [],
+                        "outputs": meta.get("outputs") or [],
                         "elapsed_s": meta.get("elapsed_s") or 0,
                         "context": self.orchestrator.get_context_stats(_p.id, _sid),
                     },
@@ -2829,6 +2830,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             "tools_summary": meta.get("tools_summary") or "",
             "thinking": meta.get("thinking") or "",
             "steps": meta.get("steps") or [],
+            "outputs": meta.get("outputs") or [],
             "compacted": bool(meta.get("compacted")),
             "context": rt.orchestrator.get_context_stats(p.id, payload.session_id),
         }
