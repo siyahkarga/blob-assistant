@@ -117,6 +117,14 @@ def tool_requires_approval(
             f"{str(a.get('prompt', ''))[:160]}"
         )
 
+    if tool_name == "schedule_contact_message" and sub_act in ("create", "resume"):
+        if sub_act == "resume":
+            return True, f"Resume timed message `{a.get('task_id', '')}`"
+        return True, (
+            f"Send timed message to `{a.get('name') or ''}` ({a.get('schedule', '')}): "
+            f"{str(a.get('text', ''))[:160]}"
+        )
+
     # 0. Leaving the sandbox always needs the user's OK (Plan mode never gets here: shell tools are removed)
     if tool_name in ("run_shell", "process_manager") and str(a.get("sandbox", "")).strip().lower() in ("false", "0", "no", "off"):
         from capabilities import sandbox as sbx

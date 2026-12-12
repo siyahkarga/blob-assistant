@@ -2481,7 +2481,8 @@ function _sfSortItems(list, getTs, getName, getCount = null) {
 
 function _sfAgentChatMatches(it, agent, tokens) {
   const f = _sf();
-  if (f.pinned || f.active || f.archived) return false;
+  if (f.active || f.archived) return false;
+  if (f.pinned && !it.pinned) return false;
   if (!_sfAllowsSource(agent.id)) return false;
   if (f.existingFolder && !it.folder_exists) return false;
   if (!_sfMatchesDate((it.mtime || 0) * 1000)) return false;
@@ -2762,6 +2763,7 @@ function renderSidebarFlatResults() {
         folder: proj?.name || "",
         tooltip: proj?.workspace_dir || s.title || "",
         ts,
+        pinned: !!s.pinned,
         session: s,
         projId: s.project_id || null,
         act,
@@ -2769,7 +2771,7 @@ function renderSidebarFlatResults() {
     }
   }
 
-  if (!f.pinned && !f.active && !f.archived) {
+  if (!f.active && !f.archived) {
     for (const a of (ag.agents || []).filter((x) => x.imported)) {
       for (const it of (a.items || [])) {
         if (!_sfAgentChatMatches(it, a, tokens)) continue;
@@ -2785,6 +2787,7 @@ function renderSidebarFlatResults() {
           folder,
           tooltip: `${a.label} · ${it.cwd || ""}`,
           ts: (it.mtime || 0) * 1000,
+          pinned: !!it.pinned,
           item: it,
         });
       }
@@ -2824,6 +2827,7 @@ function renderSidebarFlatResults() {
     row.innerHTML = `
       <span class="proj-chat-left">
         ${iconHtml}
+        ${entry.pinned ? PROJ_PIN_SVG : ""}
         <span class="proj-chat-title"></span>
         ${entry.folder ? `<span class="pinned-proj-tag"></span>` : ""}
       </span>
@@ -2888,7 +2892,7 @@ function renderAgentChats() {
     return;
   }
   const imported = shown.filter((a) => a.imported);
-  if (f.pinned || f.active || f.archived) {
+  if (f.active || f.archived) {
     state.sidebarSearchMatches.agents = 0;
     updateSidebarSearchEmpty();
     return;
@@ -2956,7 +2960,67 @@ function renderAgentChats() {
     const list = document.createElement("div");
     list.className = "ag-folders";
     if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 22px;">${escapeHtml(window.t("ag_none"))}</div>`;
-    const folders = _agFolders(a.items);
+
+    const pinnedItems = _sfSortItems(
+      (a.items || []).filter((it) => it.pinned),
+      (x) => (x.mtime || 0) * 1000,
+      (x) => x.title || x.id,
+    );
+    if (pinnedItems.length) {
+      const pkey = `${a.id}|__pinned`;
+      const popen = (narrowing || f.pinned) ? true : (ag.open[pkey] !== false);
+      const pr = document.createElement("button");
+      pr.type = "button";
+      pr.className = `ag-folder ag-pinned-folder ${popen ? "open" : ""}`;
+      pr.innerHTML = `<span class="ag-chev">${popen ? "▾" : "▸"}</span>${PROJ_PIN_SVG}<span class="ag-folder-name"></span><span class="ag-count">${pinnedItems.length}</span>`;
+      pr.querySelector(".ag-folder-name").textContent = window.t("ag_pinned");
+      pr.onclick = () => {
+        if (narrowing || f.pinned) return;
+        ag.open[pkey] = !popen;
+        _agSaveOpen();
+        renderAgentChats();
+      };
+      list.appendChild(pr);
+      if (popen) {
+        const pall = narrowing || f.pinned || !!ag.showAll[pkey];
+        const pLimit = Math.max(AG_SHOW, 10);
+        for (const it of pall ? pinnedItems : pinnedItems.slice(0, pLimit)) {
+          const r = document.createElement("div");
+          const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
+          const fldName = it.folder_exists
+            ? ((it.base || "").split("/").filter(Boolean).pop() || it.base || "")
+            : window.t("ag_no_folder");
+          r.className = `proj-chat-row ag-row ag-pinned-row ${isActive ? "active" : ""}`;
+          r.title = it.cwd;
+          r.innerHTML = `
+            <span class="proj-chat-left">
+              ${PROJ_PIN_SVG}
+              <span class="proj-chat-title"></span>
+              ${fldName ? `<span class="pinned-proj-tag"></span>` : ""}
+            </span>
+            <span class="proj-chat-time"></span>`;
+          _renderHighlightedText(r.querySelector(".proj-chat-title"), it.title || it.id.slice(0, 8), tokens);
+          const ptag = r.querySelector(".pinned-proj-tag");
+          if (ptag) {
+            ptag.title = fldName;
+            _renderHighlightedText(ptag, fldName, tokens);
+          }
+          r.querySelector(".proj-chat-time").textContent = _agTime(it);
+          r.onclick = () => openAgentChat(a.id, it.id);
+          list.appendChild(r);
+        }
+        if (!pall && pinnedItems.length > pLimit) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.className = "ag-more";
+          more.textContent = window.t("ag_show_more").replace("{n}", pinnedItems.length);
+          more.onclick = () => { ag.showAll[pkey] = true; renderAgentChats(); };
+          list.appendChild(more);
+        }
+      }
+    }
+
+    const folders = f.pinned ? [] : _agFolders(a.items);
     const autoExpandFolders = tokens.length > 0 || (narrowing && folders.length <= 10);
     for (const fld of folders) {
       const fkey = `${a.id}|${fld.key}`;
@@ -2981,7 +3045,7 @@ function renderAgentChats() {
         const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
         r.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
         r.title = it.cwd;
-        r.innerHTML = `<span class="proj-chat-title"></span><span class="proj-chat-time"></span>`;
+        r.innerHTML = `<span class="proj-chat-left">${it.pinned ? PROJ_PIN_SVG : ""}<span class="proj-chat-title"></span></span><span class="proj-chat-time"></span>`;
         _renderHighlightedText(r.querySelector(".proj-chat-title"), it.title || it.id.slice(0, 8), tokens);
         r.querySelector(".proj-chat-time").textContent = _agTime(it);
         r.onclick = () => openAgentChat(a.id, it.id);
@@ -8810,9 +8874,14 @@ async function _peopleTask(ids, task) {
 }
 
 function _scheduleFrom(form) {
+  const rep = form.querySelector(".qa-repeat").value;
+  if (rep === "every") {
+    const n = Math.max(1, parseInt(form.querySelector(".qa-every-n")?.value || "30", 10) || 1);
+    const unit = form.querySelector(".qa-every-u")?.value || "s";
+    return `every ${n}${unit}`;
+  }
   const time = form.querySelector(".qa-time").value || "10:00";
   const [hh, mm] = time.split(":").map((x) => parseInt(x, 10));
-  const rep = form.querySelector(".qa-repeat").value;
   if (rep === "once") {
     const day = form.querySelector(".qa-date").value;
     if (!day) throw new Error(window.t("qa_pick_date"));
@@ -8921,6 +8990,10 @@ function openPeopleActions(ids, group = null) {
   tTime.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
     <div class="qa-row qa-when">
       <select class="qa-repeat"></select>
+      <span class="qa-every-wrap hidden">
+        <input class="qa-every-n" type="number" min="15" max="999" value="30" />
+        <select class="qa-every-u"></select>
+      </span>
       <input class="qa-date" type="date" />
       <select class="qa-weekday hidden"></select>
       <input class="qa-time" type="time" value="10:00" />
@@ -8930,15 +9003,32 @@ function openPeopleActions(ids, group = null) {
   const timedText = tTime.p.querySelector(".qa-text");
   timedText.placeholder = window.t("qa_msg_ph");
   const rep = tTime.p.querySelector(".qa-repeat");
-  for (const [v, k] of [["once", "qa_once"], ["daily", "qa_daily"], ["weekdays", "qa_weekdays"], ["weekly", "qa_weekly"]]) rep.add(new Option(window.t(k), v));
+  for (const [v, k] of [["once", "qa_once"], ["every", "qa_every"], ["daily", "qa_daily"], ["weekdays", "qa_weekdays"], ["weekly", "qa_weekly"]]) rep.add(new Option(window.t(k), v));
   rep.value = "daily";
+  const everyWrap = tTime.p.querySelector(".qa-every-wrap");
+  const everyN = tTime.p.querySelector(".qa-every-n");
+  const everyU = tTime.p.querySelector(".qa-every-u");
+  for (const [v, k] of [["s", "qa_unit_s"], ["m", "qa_unit_m"], ["h", "qa_unit_h"]]) everyU.add(new Option(window.t(k), v));
+  everyU.value = "s";
+  everyU.onchange = () => {
+    const minVal = everyU.value === "s" ? 15 : 1;
+    everyN.min = String(minVal);
+    if ((parseInt(everyN.value, 10) || 0) < minVal) everyN.value = String(minVal);
+  };
   const wd = tTime.p.querySelector(".qa-weekday");
   const lang = (window.getUiLang && window.getUiLang()) || undefined;
   for (let i = 1; i <= 7; i++) wd.add(new Option(new Date(2024, 0, i).toLocaleDateString(lang, { weekday: "long" }), String(i % 7)));
   const dateIn = tTime.p.querySelector(".qa-date");
+  const timeIn = tTime.p.querySelector(".qa-time");
   dateIn.value = iso(new Date(today.getTime() + 86400000));
   dateIn.min = iso(today);
-  const syncWhen = () => { dateIn.classList.toggle("hidden", rep.value !== "once"); wd.classList.toggle("hidden", rep.value !== "weekly"); };
+  const syncWhen = () => {
+    const isEvery = rep.value === "every";
+    dateIn.classList.toggle("hidden", rep.value !== "once");
+    wd.classList.toggle("hidden", rep.value !== "weekly");
+    timeIn.classList.toggle("hidden", isEvery);
+    everyWrap.classList.toggle("hidden", !isEvery);
+  };
   rep.onchange = syncWhen;
   syncWhen();
   const goTime = tTime.p.querySelector(".qa-go");
@@ -8951,7 +9041,9 @@ function openPeopleActions(ids, group = null) {
     goTime.disabled = true;
     try {
       const t = await api("/api/contacts/timed-message", { method: "POST", body: { ids, text, schedule } });
-      const when = [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", tTime.p.querySelector(".qa-time").value].filter(Boolean).join(" · ");
+      const when = rep.value === "every"
+        ? (t.schedule_text || schedule)
+        : [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", timeIn.value].filter(Boolean).join(" · ");
       uiToast(window.t("qa_timed_done").replace("{when}", when || t.schedule_text || schedule), "info", 6000);
       ov.remove();
     } catch (err) { uiToast(err.message || String(err), "error", 6000); }

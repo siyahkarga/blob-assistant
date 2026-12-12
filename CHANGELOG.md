@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.12
+
+- **Claude Code Desktop pinned chats in the sidebar.** Imported Claude Code sessions now read starred/pinned flags
+  (read-only) from Claude Desktop's local session metadata and display a collapsible **Pinned** group at the top of
+  Claude Code, pin badges inside folders and Timeline view, and full support for the sidebar **Pinned** filter.
+- **Timed & repeating contact messages via Assistant or Contact Actions.** Added `schedule_contact_message` (guarded by
+  the Contacts Wall — local models only — and requiring explicit user approval before activating) and fixed local tool
+  routing so asking the Assistant for repeating contact messages (e.g. *every 30s*, *every 5m*, daily, or one-time) works
+  directly instead of refusing. The scheduler now supports second-level intervals (`every 15s+`) for model-free timed
+  contact messages with instant wake-up, and the Contact Actions **Timed message** tab includes an **Every…** interval
+  option (`seconds` / `minutes` / `hours`).
+
 ## 1.3.11
 
 - **Fix Other Agents section missing after startup.** The new sidebar filter bar initialized the agent-chats cache

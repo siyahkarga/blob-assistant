@@ -166,6 +166,20 @@ def select_tools_for_turn(
     wants_subagent = _wb(
         ("alt ajan", "subagent", "sub-agent", "paralel", "parallel", "ajan aç", "ajan ac", "ajanlar", "ekip", "delegate", "delegasyon")
     )
+    wants_schedule = _wb(
+        (
+            "schedule", "zamanla", "zamanlay", "timer", "cron", "hatırlat", "hatirlat", "remind",
+            "periyodik", "düzenli", "duzenli", "tekrar", "döngü", "dongu",
+            "her gün", "her gun", "her sabah", "her akşam", "her aksam", "her saat", "her dakika", "her saniye", "every",
+        )
+    ) or bool(
+        re.search(
+            r"\b(?:her\s+\d+\s*(?:sn|saniye|dk|dakika|saat|gün|gun|s|m|h|d)|"
+            r"every\s+\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days))\b",
+            combined,
+            re.I,
+        )
+    )
 
     # Lean core tools for local Ollama models (fits cleanly inside 8k-32k context alongside domain tools!)
     essential_local = {
@@ -214,8 +228,12 @@ def select_tools_for_turn(
             score += 28 if wants_image else 0
         elif s.group == "web":
             score += 30 if wants_web_search else 0
+        elif s.name in ("schedule_task", "schedule_contact_message"):
+            score += 50 if wants_schedule else 12
         elif s.group == "contacts":
             score += 12
+        elif s.group == "memory":
+            score += 10
 
         for kw in s.keywords:
             if kw in low:
@@ -271,6 +289,7 @@ def select_freehand_tools(
         "prune_context",
         "request_secret_input",
         "manage_tasks",
+        "schedule_task",
         "render_ui_widget",
         "spawn_subagent",
         "spawn_subagents_parallel",

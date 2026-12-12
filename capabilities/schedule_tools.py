@@ -35,7 +35,10 @@ def _fmt_ts(ts: float) -> str:
         "deliver": {"type": "string", "description": "chat | telegram | signal | whatsapp"},
         "task_id": {"type": "string", "description": "For delete / pause / resume"},
     },
-    keywords=["schedule", "zamanla", "her gün", "her sabah", "cron", "hatırlat", "remind", "every day", "periyodik"],
+    keywords=[
+        "schedule", "zamanla", "zamanlayıcı", "zamanlayici", "timer", "her gün", "her sabah",
+        "cron", "hatırlat", "remind", "every day", "periyodik", "tekrar", "dakika", "saat",
+    ],
 )
 def schedule_task(
     action: str,

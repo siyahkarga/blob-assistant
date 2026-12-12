@@ -3279,8 +3279,11 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .qa-chip { padding: 5px 10px; border-radius: 999px; font-size: .76rem; background: rgba(255,255,255,.05); color: #c9cfdc; border: 1px solid #2e3448; text-align: left; }
 .qa-chip:hover { border-color: #6b5bb8; color: #fff; }
 .qa-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
-.qa-when { justify-content: flex-start; }
+.qa-when { justify-content: flex-start; flex-wrap: wrap; }
 .qa-when select, .qa-when input { width: auto; padding: 6px 8px; border-radius: 8px; background: #10131b; border: 1px solid #2e3448; color: #edf0f7; color-scheme: dark; }
+.qa-every-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.qa-every-wrap.hidden { display: none; }
+.qa-every-n { width: 68px !important; text-align: center; }
 .qa-groups { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
 .qa-group-row { display: flex; align-items: center; gap: 8px; font-size: .86rem; color: #dfe3ec; cursor: pointer; }
 .qa-group-row input { width: auto; }
@@ -3338,8 +3341,11 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .ag-folder { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px 4px 18px; border-radius: 7px; background: transparent; color: #b6bdcc; font-size: .77rem; font-weight: 500; text-align: left; }
 .ag-folder:hover { background: rgba(255,255,255,.05); color: #fff; }
 .ag-folder svg { width: 13px; height: 13px; flex-shrink: 0; color: #8f98ab; }
+.ag-pinned-folder { color: #d6c8ff; }
+.ag-pinned-folder svg { color: #a78bfa; }
 .ag-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-row { margin-left: 26px; }
+.ag-row .proj-pin-ico { color: #a78bfa; }
 .ag-more { margin-left: 34px; padding: 3px 6px; background: transparent; color: #8f98ab; font-size: .7rem; text-align: left; width: auto; }
 .ag-more:hover { color: #fff; }
 #view-agentchat.active { display: flex; flex-direction: column; min-height: 0; height: 100%; }

@@ -24,7 +24,10 @@ from core import claude_code
 
 
 def _claude_list() -> list[dict[str, Any]]:
-    return [{"id": x["id"], "title": x["title"], "cwd": x["cwd"], "mtime": x["mtime"]} for x in claude_code.list_sessions()]
+    return [
+        {"id": x["id"], "title": x["title"], "cwd": x["cwd"], "mtime": x["mtime"], "pinned": bool(x.get("pinned"))}
+        for x in claude_code.list_sessions()
+    ]
 
 
 # label, the command that continues a chat (and its arguments), and the readers

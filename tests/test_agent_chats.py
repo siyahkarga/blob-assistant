@@ -414,6 +414,37 @@ class ClaudeCodeTests(unittest.TestCase):
             f_old_touched.unlink(missing_ok=True)
             f_recent.unlink(missing_ok=True)
 
+    def test_claude_desktop_pinned_sessions(self):
+        desk = Path(_ROOT) / "claude-desktop"
+        sdir = desk / "claude-code-sessions" / "org1" / "user1"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "local_starred.json").write_text(
+            json.dumps({"cliSessionId": SID_A, "title": "Starred title", "isStarred": True, "isArchived": False})
+        )
+        (sdir / "local_archived.json").write_text(
+            json.dumps({"cliSessionId": SID_B, "title": "Archived", "isStarred": True, "isArchived": True})
+        )
+        old = _os.environ.get("CLAUDE_DESKTOP_DIR")
+        _os.environ["CLAUDE_DESKTOP_DIR"] = str(desk)
+        try:
+            by_id = {x["id"]: x for x in cc.list_sessions()}
+            self.assertTrue(by_id[SID_A].get("pinned"))
+            self.assertFalse(by_id[SID_B].get("pinned"))
+            self.assertFalse(by_id[SID_C].get("pinned"))
+            c = self.client
+            c.post("/api/agent-chats/import", json={"agents": ["claude_code"]}, headers=ORIGIN)
+            cc_agent = next(a for a in c.get("/api/agent-chats").json()["agents"] if a["id"] == "claude_code")
+            imp = {x["id"]: x for x in cc_agent["items"]}
+            self.assertTrue(imp[SID_A].get("pinned"))
+            self.assertFalse(imp[SID_B].get("pinned"))
+        finally:
+            self.client.delete("/api/agent-chats", headers=ORIGIN)
+            if old is None:
+                _os.environ.pop("CLAUDE_DESKTOP_DIR", None)
+            else:
+                _os.environ["CLAUDE_DESKTOP_DIR"] = old
+            shutil.rmtree(desk, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

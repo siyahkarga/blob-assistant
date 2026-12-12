@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import mmap
 import os
+import platform
 import re
 import base64
 import threading
@@ -52,6 +53,63 @@ _lock = threading.Lock()
 def projects_root() -> Path:
     base = os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
     return Path(base).expanduser() / "projects"
+
+
+def desktop_sessions_root() -> Path:
+    """Where Claude Desktop keeps local Claude Code session metadata (`isStarred` / pinned, title), read-only."""
+    if os.environ.get("CLAUDE_DESKTOP_DIR"):
+        return Path(os.environ["CLAUDE_DESKTOP_DIR"]).expanduser() / "claude-code-sessions"
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        # Isolated config dir (e.g. tests or custom profile): never mix in the default Desktop profile
+        return Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "claude-code-sessions"
+    system = platform.system()
+    if system == "Darwin":
+        return Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"
+    if system == "Windows":
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "Claude" / "claude-code-sessions"
+    xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(xdg).expanduser() / "Claude" / "claude-code-sessions"
+
+
+def _desktop_session_flags() -> dict[str, dict[str, Any]]:
+    """Map CLI session UUID -> {pinned, title} from Claude Desktop's `local_*.json` files (read-only)."""
+    root = desktop_sessions_root()
+    if not root.is_dir():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    seen_real: set[str] = set()
+    try:
+        candidates = list(root.rglob("local_*.json"))
+    except OSError:
+        return {}
+    for f in candidates:
+        try:
+            real = str(f.resolve())
+        except OSError:
+            continue
+        if real in seen_real:
+            continue
+        seen_real.add(real)
+        try:
+            data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        cid = str(data.get("cliSessionId") or data.get("lastAssistantCliSessionId") or "").strip()
+        if not is_session_id(cid):
+            continue
+        pinned = bool(data.get("isStarred")) and not bool(data.get("isArchived"))
+        title = str(data.get("title") or "").strip()
+        prev = out.get(cid)
+        if prev is None:
+            out[cid] = {"pinned": pinned, "title": title}
+        else:
+            prev["pinned"] = prev["pinned"] or pinned
+            if not prev["title"] and title:
+                prev["title"] = title
+    return out
 
 
 def is_session_id(sid: str) -> bool:
@@ -327,8 +385,19 @@ def list_sessions() -> list[dict[str, Any]]:
     with _lock:
         for k in [k for k in _cache if k not in seen]:
             _cache.pop(k, None)
+    desktop = _desktop_session_flags()
     out.sort(key=lambda m: m["mtime"], reverse=True)
-    return [{k: v for k, v in m.items() if k not in ("file", "file_mtime")} for m in out]
+    res: list[dict[str, Any]] = []
+    for m in out:
+        item = {k: v for k, v in m.items() if k not in ("file", "file_mtime")}
+        df = desktop.get(item["id"])
+        if df:
+            if df.get("pinned"):
+                item["pinned"] = True
+            if not item.get("title") and df.get("title"):
+                item["title"] = df["title"][:90]
+        res.append(item)
+    return res
 
 
 def find_session(sid: str) -> dict[str, Any] | None:

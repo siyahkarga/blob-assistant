@@ -457,6 +457,85 @@ class AppTests(unittest.TestCase):
         self.assertFalse(self.rt.db.get_scheduled_task(tid)["enabled"])
         self.assertIn("Deleted", schedule_task("delete", task_id=tid, ctx=ctx).text)
 
+    def test_21b_contact_timed_message_tool_seconds_and_routing(self):
+        from capabilities.contact_tools import schedule_contact_message
+        from capabilities.registry import tool_requires_approval
+        from core import contact_wall, router, scheduler as sch
+
+        # Seconds intervals: allowed for timed contact messages (>=15s), still rejected for AI tasks (<5m)
+        self.assertEqual(sch.validate("every 30s", min_seconds=sch.MIN_MSG_INTERVAL_SEC), "every 30s")
+        self.assertEqual(sch.describe("every 30s"), "every 30 seconds")
+        with self.assertRaises(sch.ScheduleError):
+            sch.validate("every 10s", min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+        with self.assertRaises(sch.ScheduleError):
+            sch.validate("every 30s")
+
+        # Approval & Contacts Wall
+        need, why = tool_requires_approval(
+            "schedule_contact_message",
+            {"action": "create", "name": "Test Kişi", "text": "Selam", "schedule": "every 30s"},
+            "auto",
+        )
+        self.assertTrue(need)
+        self.assertIn("every 30s", why)
+        self.assertTrue(tool_requires_approval("schedule_contact_message", {"action": "resume", "task_id": "t1"}, "auto")[0])
+        self.assertFalse(tool_requires_approval("schedule_contact_message", {"action": "list"}, "auto")[0])
+        self.assertFalse(tool_requires_approval("schedule_contact_message", {"action": "pause", "task_id": "t1"}, "auto")[0])
+        self.assertFalse(tool_requires_approval("schedule_contact_message", {"action": "delete", "task_id": "t1"}, "auto")[0])
+
+        online_ctx = SimpleNamespace(active_backend="anthropic", allowed_groups=["contacts", "memory"], db=self.rt.db)
+        self.assertTrue(contact_wall.check_tool_call("schedule_contact_message", "contacts", {"action": "create"}, online_ctx))
+
+        # End-to-end tool lifecycle & HTTP 30s timed-message API
+        c = self.client
+        person = c.post(
+            "/api/contacts",
+            json={"name": "Zaman Kişisi", "channel": "signal", "external_id": "+491700000077"},
+            headers=ORIGIN,
+        ).json()
+        ctx = SimpleNamespace(db=self.rt.db, bus=self.rt.bus, persona_id="ass")
+        out = asyncio.run(
+            schedule_contact_message(
+                action="create", name="Zaman Kişisi", text="Selam ne haber", schedule="every 30s", ctx=ctx
+            )
+        )
+        self.assertIn("✅", out)
+        self.assertIn("every 30 seconds", out)
+        listed = asyncio.run(schedule_contact_message(action="list", ctx=ctx))
+        self.assertIn("Zaman Kişisi", listed)
+        tid = next(t["id"] for t in self.rt.db.list_scheduled_tasks() if t.get("deliver") == f"contacts:{person['id']}")
+        self.assertIn("⏸️", asyncio.run(schedule_contact_message(action="pause", task_id=tid, ctx=ctx)))
+        self.assertFalse(self.rt.db.get_scheduled_task(tid)["enabled"])
+        self.assertIn("▶️", asyncio.run(schedule_contact_message(action="resume", task_id=tid, ctx=ctx)))
+        self.assertTrue(self.rt.db.get_scheduled_task(tid)["enabled"])
+        self.assertIn("🗑️", asyncio.run(schedule_contact_message(action="delete", task_id=tid, ctx=ctx)))
+
+        # HTTP endpoint accepts every 30s and PATCH re-enabling keeps 15s floor
+        r = c.post(
+            "/api/contacts/timed-message",
+            json={"ids": [person["id"]], "text": "Ping", "schedule": "every 30s"},
+            headers=ORIGIN,
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        t_http = r.json()
+        self.assertEqual(t_http["schedule_text"], "every 30 seconds")
+        self.assertEqual(c.patch(f"/api/schedules/{t_http['id']}", json={"enabled": False}, headers=ORIGIN).status_code, 200)
+        re_on = c.patch(f"/api/schedules/{t_http['id']}", json={"enabled": True}, headers=ORIGIN)
+        self.assertEqual(re_on.status_code, 200, re_on.text)
+        self.assertTrue(re_on.json()["enabled"])
+        c.delete(f"/api/schedules/{t_http['id']}", headers=ORIGIN)
+        c.delete(f"/api/contacts/{person['id']}", headers=ORIGIN)
+
+        # Tool router selects schedule_contact_message even under a tight local tool cap
+        picked = router.select_tools_for_turn(
+            ["contacts", "image", "web", "browser", "memory"],
+            'her 30sn de bir "Selam ne haber" mesaj yolla\n\n[People: Zaman Kişisi (Signal)]',
+            max_tools=6,
+        )
+        names = {x["function"]["name"] for x in picked}
+        self.assertIn("schedule_contact_message", names)
+        self.assertIn("schedule_task", names)
+
     def test_22_scheduled_run_and_delivery(self):
         rt = self.rt
         sent: list = []

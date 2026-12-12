@@ -26,9 +26,12 @@ log = logging.getLogger("my_assistant.scheduler")
 
 _DOW_NAMES = {"sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6}
 _MON_NAMES = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-_EVERY_RE = re.compile(r"^every\s+(\d+)\s*(m|min|mins|minutes?|h|hours?|d|days?)$", re.I)
+_EVERY_RE = re.compile(r"^every\s+(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hours?|d|days?)$", re.I)
 _ONCE_RE = re.compile(r"^once\s+(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})$", re.I)
 MIN_INTERVAL_MIN = 5
+MIN_MSG_INTERVAL_SEC = 15
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_UNIT_NAMES = {"s": "second", "m": "minute", "h": "hour", "d": "day"}
 
 
 class ScheduleError(ValueError):
@@ -110,16 +113,18 @@ class Cron:
         raise ScheduleError("this schedule never runs")
 
 
-def validate(schedule: str) -> str:
+def validate(schedule: str, *, min_seconds: int = MIN_INTERVAL_MIN * 60) -> str:
     s = " ".join((schedule or "").split())
     if not s:
         raise ScheduleError("schedule is empty")
     m = _EVERY_RE.match(s)
     if m:
         n, unit = int(m.group(1)), m.group(2)[0].lower()
-        minutes = n * {"m": 1, "h": 60, "d": 1440}[unit]
-        if minutes < MIN_INTERVAL_MIN:
-            raise ScheduleError(f"the shortest interval is {MIN_INTERVAL_MIN} minutes")
+        seconds = n * _UNIT_SECONDS[unit]
+        if seconds < min_seconds:
+            if min_seconds < 60:
+                raise ScheduleError(f"the shortest interval is {min_seconds} seconds")
+            raise ScheduleError(f"the shortest interval is {min_seconds // 60} minutes")
         return f"every {n}{unit}"
     if _ONCE_RE.match(s):
         return s.lower()
@@ -127,14 +132,14 @@ def validate(schedule: str) -> str:
     return s
 
 
-def next_run(schedule: str, after_ts: float | None = None) -> float:
+def next_run(schedule: str, after_ts: float | None = None, *, min_seconds: int = MIN_INTERVAL_MIN * 60) -> float:
     """Next run time (epoch seconds) strictly after `after_ts`; 0 when a one-shot schedule is over."""
     after = datetime.fromtimestamp(after_ts if after_ts is not None else time.time())
-    s = validate(schedule)
+    s = validate(schedule, min_seconds=min_seconds)
     m = _EVERY_RE.match(s)
     if m:
         n, unit = int(m.group(1)), m.group(2)[0].lower()
-        return (after + timedelta(minutes=n * {"m": 1, "h": 60, "d": 1440}[unit])).timestamp()
+        return (after + timedelta(seconds=n * _UNIT_SECONDS[unit])).timestamp()
     m = _ONCE_RE.match(s)
     if m:
         when = datetime.strptime(f"{m.group(1)} {int(m.group(2)):02d}:{m.group(3)}", "%Y-%m-%d %H:%M")
@@ -142,12 +147,12 @@ def next_run(schedule: str, after_ts: float | None = None) -> float:
     return Cron(s).next_after(after).timestamp()
 
 
-def describe(schedule: str) -> str:
-    s = validate(schedule)
+def describe(schedule: str, *, min_seconds: int = MIN_MSG_INTERVAL_SEC) -> str:
+    s = validate(schedule, min_seconds=min_seconds)
     m = _EVERY_RE.match(s)
     if m:
         n, unit = int(m.group(1)), m.group(2)[0].lower()
-        return f"every {n} {'minute' if unit == 'm' else 'hour' if unit == 'h' else 'day'}{'s' if n != 1 else ''}"
+        return f"every {n} {_UNIT_NAMES[unit]}{'s' if n != 1 else ''}"
     if _ONCE_RE.match(s):
         return s.replace("once ", "once on ")
     parts = s.split()
@@ -179,8 +184,25 @@ class Scheduler:
         self.rt = runtime
         self._running: dict[str, asyncio.Task] = {}
         self._loop_task: asyncio.Task | None = None
+        self._wake: asyncio.Event | None = None
+        self._bus_hooked: bool = False
+
+    def wake(self) -> None:
+        if self._wake is not None:
+            self._wake.set()
+
+    async def _on_schedule_updated(self, event: dict[str, Any]) -> None:
+        data = event.get("data") or {}
+        if data.get("status") != "running":
+            self.wake()
 
     def start(self) -> None:
+        if self._wake is None:
+            self._wake = asyncio.Event()
+        bus = getattr(self.rt, "bus", None)
+        if not self._bus_hooked and bus is not None and hasattr(bus, "on"):
+            self._bus_hooked = True
+            bus.on("schedule_updated", self._on_schedule_updated)
         if self._loop_task is None or self._loop_task.done():
             self._loop_task = asyncio.create_task(self._loop())
 
@@ -191,21 +213,36 @@ class Scheduler:
             t.cancel()
 
     async def _loop(self) -> None:
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
         while True:
+            wait_s = 15.0
             try:
                 now = time.time()
+                soonest = 0.0
                 for task in self.rt.db.list_scheduled_tasks():
-                    if not task["enabled"] or not task["next_run_ts"] or task["next_run_ts"] > now:
+                    if not task["enabled"] or not task["next_run_ts"]:
+                        continue
+                    if task["next_run_ts"] > now:
+                        if not soonest or task["next_run_ts"] < soonest:
+                            soonest = task["next_run_ts"]
                         continue
                     if task["id"] in self._running:
                         continue
                     self.run_now(task["id"])
+                if soonest:
+                    wait_s = max(0.5, min(15.0, soonest - now))
             except asyncio.CancelledError:
                 break
             except Exception as exc:
                 log.warning("Scheduler tick failed: %s", exc)
-            await asyncio.sleep(20)
+            if self._wake is not None:
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(wait_s)
 
     def run_now(self, task_id: str) -> bool:
         if task_id in self._running:
@@ -240,8 +277,9 @@ class Scheduler:
             return
         started = time.time()
         # Next slot is computed from now, so a missed run (computer asleep) runs once, not many times
+        min_sec = MIN_MSG_INTERVAL_SEC if task.get("persona_id") == MESSAGE_RUNNER else MIN_INTERVAL_MIN * 60
         try:
-            nxt = next_run(task["schedule"], started)
+            nxt = next_run(task["schedule"], started, min_seconds=min_sec)
         except ScheduleError:
             nxt = 0.0
         db.update_scheduled_task(task_id, last_run_ts=started, next_run_ts=nxt, last_status="running",

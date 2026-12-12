@@ -140,6 +140,127 @@ async def send_message_to_contact(
 
 
 @tool(
+    name="schedule_contact_message",
+    description=(
+        "Bir kişiye belirli aralıklarla veya belirli bir saatte otomatik mesaj gönderme zamanlayıcısı kurar, listeler, "
+        "duraklatır, devam ettirir veya siler (örn. 'every 30s', 'every 5m', 'every 2h', '0 10 * * *', "
+        "'once 2026-12-24 09:00'). Mesaj metni birebir gönderilir; en az 15 saniye aralık verilebilir. "
+        "Yeni zamanlayıcı kurmak veya devam ettirmek için her zaman kullanıcıdan onay istenir."
+    ),
+    group="contacts",
+    risk="moderate",
+    parameters={
+        "action": {
+            "type": "string",
+            "enum": ["create", "list", "pause", "resume", "delete"],
+            "description": "create | list | pause | resume | delete",
+            "required": True,
+        },
+        "name": {"type": "string", "description": "Kişi adı veya ID (action=create için gerekli)"},
+        "text": {"type": "string", "description": "Gönderilecek mesaj metni (action=create için gerekli)"},
+        "schedule": {
+            "type": "string",
+            "description": "Zamanlama: 'every 30s', 'every 5m', 'every 2h', '0 10 * * *' veya 'once 2026-12-24 09:00'",
+        },
+        "task_id": {"type": "string", "description": "pause / resume / delete için görev kimliği (action=list gösterir)"},
+    },
+    keywords=[
+        "zamanla", "zamanlayıcı", "zamanlayici", "timer", "her", "saniye", "sn", "dakika", "dk", "saat",
+        "tekrar", "döngü", "dongu", "periyodik", "düzenli", "schedule", "every", "repeat", "timed", "mesaj",
+    ],
+)
+async def schedule_contact_message(
+    action: str,
+    name: str = "",
+    text: str = "",
+    schedule: str = "",
+    task_id: str = "",
+    ctx: ToolContext | None = None,
+) -> str:
+    from datetime import datetime
+    from core import scheduler as sch
+
+    if not ctx or not ctx.db:
+        return "❌ Zamanlayıcı burada kullanılamıyor."
+    act = (action or "").strip().lower()
+    if act == "list":
+        tasks = [t for t in ctx.db.list_scheduled_tasks() if t.get("persona_id") == sch.MESSAGE_RUNNER]
+        if not tasks:
+            return "Kayıtlı zamanlı kişi mesajı yok."
+        lines = []
+        for t in tasks:
+            try:
+                when = sch.describe(t["schedule"])
+            except sch.ScheduleError:
+                when = t["schedule"]
+            nxt_s = datetime.fromtimestamp(t["next_run_ts"]).strftime("%Y-%m-%d %H:%M:%S") if t.get("next_run_ts") else "—"
+            state = "aktif" if t.get("enabled") else "duraklatıldı"
+            lines.append(f"• {t['id']} · {t['name']} · {when} · {state} · sonraki: {nxt_s} · \"{t['prompt'][:80]}\"")
+        return "\n".join(lines)
+
+    if act == "create":
+        msg = (text or "").strip()
+        if not (name or "").strip() or not msg or not (schedule or "").strip():
+            return "⚠️ action=create için `name`, `text` ve `schedule` alanları gerekli."
+        contact = ctx.db.find_contact(name)
+        if not contact:
+            return f"⚠️ '{name}' kayıtlı kişilerde bulunamadı. Önce `list_contacts` ile isimleri kontrol edebilirsin."
+        if not contact.get("identities"):
+            return f"⚠️ {contact['name']} için bağlı bir mesajlaşma kanalı yok."
+        try:
+            s = sch.validate(schedule, min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+            nxt = sch.next_run(s, min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+        except sch.ScheduleError as exc:
+            return f"⚠️ Geçersiz zamanlama: {exc}"
+        if not nxt:
+            return "⚠️ Belirtilen zaman geçmişte kalıyor."
+        t = ctx.db.add_scheduled_task(
+            name=f"✉️ {contact['name']}"[:120],
+            prompt=msg[:4000],
+            persona_id=sch.MESSAGE_RUNNER,
+            schedule=s,
+            deliver=f"contacts:{contact['id']}",
+            next_run_ts=nxt,
+        )
+        if ctx.bus:
+            await ctx.bus.publish("schedule_updated", {"id": t["id"]})
+        nxt_s = datetime.fromtimestamp(nxt).strftime("%Y-%m-%d %H:%M:%S")
+        return (
+            f"✅ Zamanlı mesaj kuruldu ({t['id']}): {contact['name']} → {sch.describe(s)} "
+            f"(ilk gönderim: {nxt_s}). Metin: \"{msg[:160]}\". "
+            "İstediğinde buradan veya Ayarlar → Zamanlanmış (Settings → Scheduled) bölümünden durdurabilir veya silebilirsin."
+        )
+
+    if act in ("pause", "resume", "delete"):
+        t = ctx.db.get_scheduled_task(task_id) if task_id else None
+        if not t or t.get("persona_id") != sch.MESSAGE_RUNNER:
+            return "⚠️ Geçerli bir zamanlı mesaj `task_id` ver (önce action=list ile görebilirsin)."
+        if act == "delete":
+            ctx.db.delete_scheduled_task(task_id)
+            if ctx.bus:
+                await ctx.bus.publish("schedule_updated", {"id": task_id})
+            return f"🗑️ Zamanlı mesaj silindi: {t['name']} ({task_id})."
+        if act == "pause":
+            ctx.db.update_scheduled_task(task_id, enabled=False)
+            if ctx.bus:
+                await ctx.bus.publish("schedule_updated", {"id": task_id})
+            return f"⏸️ Zamanlı mesaj duraklatıldı: {t['name']} ({task_id})."
+        try:
+            nxt = sch.next_run(t["schedule"], min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+        except sch.ScheduleError as exc:
+            return f"⚠️ Geçersiz zamanlama: {exc}"
+        if not nxt:
+            return "⚠️ Bu tek seferlik zamanlı mesajın süresi geçmiş; yeni bir tane oluştur."
+        ctx.db.update_scheduled_task(task_id, enabled=True, next_run_ts=nxt)
+        if ctx.bus:
+            await ctx.bus.publish("schedule_updated", {"id": task_id})
+        nxt_s = datetime.fromtimestamp(nxt).strftime("%Y-%m-%d %H:%M:%S")
+        return f"▶️ Zamanlı mesaj devam ettirildi: {t['name']} (sonraki: {nxt_s})."
+
+    return "⚠️ action şu değerlerden biri olmalı: create, list, pause, resume, delete."
+
+
+@tool(
     name="search_memory",
     description="Mevcut izole oturumun (veya izinliyse bir kişinin) geçmiş mesajlarında ve öğrenilmiş olgularında arama yapar.",
     group="memory",

@@ -101,6 +101,8 @@ def outbound_action(tool_name: str, args: dict[str, Any] | None, group: str = ""
     if tool_name in _ALWAYS_OUTBOUND:
         return _ALWAYS_OUTBOUND[tool_name]
     act = str(a.get("action") or "").strip().lower()
+    if tool_name == "schedule_contact_message" and act in ("create", "resume"):
+        return "schedule a message to a contact"
     if tool_name == "git_write" and act == "push":
         return "git push"
     if tool_name == "run_shell" or (tool_name == "process_manager" and act == "start"):

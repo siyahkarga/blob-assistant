@@ -2497,16 +2497,19 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         targets = {ch: bool(rt.db.get_kv(f"owner_target:{ch}", "")) for ch in ("telegram", "signal", "whatsapp")}
         return {"tasks": [_sched_public(t) for t in rt.db.list_scheduled_tasks()], "channels": targets}
 
-    def _validated_schedule_fields(payload: SchedulePayload, *, creating: bool) -> dict[str, Any]:
+    def _validated_schedule_fields(
+        payload: SchedulePayload, *, creating: bool, min_seconds: int | None = None
+    ) -> dict[str, Any]:
         from core import scheduler as sch
 
+        min_sec = sch.MIN_INTERVAL_MIN * 60 if min_seconds is None else min_seconds
         out: dict[str, Any] = {}
         if creating and not ((payload.prompt or "").strip() and (payload.schedule or "").strip()):
             raise HTTPException(status_code=400, detail="A prompt and a schedule are required.")
         if payload.schedule is not None:
             try:
-                out["schedule"] = sch.validate(payload.schedule)
-                nxt = sch.next_run(out["schedule"])
+                out["schedule"] = sch.validate(payload.schedule, min_seconds=min_sec)
+                nxt = sch.next_run(out["schedule"], min_seconds=min_sec)
             except sch.ScheduleError as exc:
                 raise HTTPException(status_code=400, detail=f"Schedule: {exc}") from exc
             if not nxt:
@@ -2536,6 +2539,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         fields = _validated_schedule_fields(payload, creating=True)
         fields.setdefault("name", (payload.prompt or "Task").strip().splitlines()[0][:40])
         t = rt.db.add_scheduled_task(**fields)
+        rt.scheduler.wake()
         return _sched_public(t)
 
     @app.patch("/api/schedules/{task_id}")
@@ -2545,16 +2549,20 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         cur = rt.db.get_scheduled_task(task_id)
         if not cur:
             raise HTTPException(status_code=404, detail="Scheduled task not found.")
-        fields = _validated_schedule_fields(payload, creating=False)
-        if cur.get("persona_id") == sch.MESSAGE_RUNNER:  # a timed message keeps its people and stays model-free
+        is_msg = cur.get("persona_id") == sch.MESSAGE_RUNNER
+        min_sec = sch.MIN_MSG_INTERVAL_SEC if is_msg else sch.MIN_INTERVAL_MIN * 60
+        fields = _validated_schedule_fields(payload, creating=False, min_seconds=min_sec)
+        if is_msg:  # a timed message keeps its people and stays model-free
             fields.pop("persona_id", None)
             fields.pop("deliver", None)
         if fields.get("enabled") and "next_run_ts" not in fields:
-            nxt = sch.next_run(cur["schedule"])
+            nxt = sch.next_run(cur["schedule"], min_seconds=min_sec)
             if not nxt:
                 raise HTTPException(status_code=400, detail="This one-time task is over; give it a new time.")
             fields["next_run_ts"] = nxt
-        return _sched_public(rt.db.update_scheduled_task(task_id, **fields))
+        updated = rt.db.update_scheduled_task(task_id, **fields)
+        rt.scheduler.wake()
+        return _sched_public(updated)
 
     @app.delete("/api/schedules/{task_id}")
     async def delete_schedule(task_id: str, _sess=Depends(_require_auth)):
@@ -3506,8 +3514,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         if not text or not ids:
             raise HTTPException(status_code=400, detail="Write the message and choose at least one person.")
         try:
-            schedule = sch.validate(payload.schedule or "")
-            nxt = sch.next_run(schedule)
+            schedule = sch.validate(payload.schedule or "", min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+            nxt = sch.next_run(schedule, min_seconds=sch.MIN_MSG_INTERVAL_SEC)
         except sch.ScheduleError as exc:
             raise HTTPException(status_code=400, detail=f"Schedule: {exc}") from exc
         if not nxt:
@@ -3518,6 +3526,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             name=label[:120], prompt=text[:4000], persona_id=sch.MESSAGE_RUNNER, schedule=schedule,
             deliver="contacts:" + ",".join(ids), next_run_ts=nxt,
         )
+        rt.scheduler.wake()
         await rt.bus.publish("schedule_updated", {"id": task["id"]})
         return _sched_public(task)
 
