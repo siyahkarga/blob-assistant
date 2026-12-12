@@ -384,6 +384,20 @@ class BrowserController:
             viewport=self._viewport,
             user_agent=_desktop_user_agent(getattr(self._browser, "version", "") or ""),
         )
+        # Contacts wall: no page (or redirect, or script on a page) reaches Blob Assistant's own address or the local
+        # messaging bridges from the agent's browser
+        try:
+            from core import contact_wall
+
+            async def _wall_block(route: Any) -> None:
+                await route.abort("blockedbyclient")
+
+            for port in sorted(contact_wall.protected_ports()):
+                for scheme in ("http", "https", "ws", "wss"):
+                    await self._context.route(f"{scheme}://*:{port}/**", _wall_block)
+                    await self._context.route(f"{scheme}://*:{port}", _wall_block)
+        except Exception as exc_wall:
+            log.warning("Could not set the browser's contacts-wall routes: %s", exc_wall)
         # Keep mute state synchronized across dynamically created <video>/<audio> elements (YouTube, Twitch, etc.)
         await self._context.add_init_script(
             """

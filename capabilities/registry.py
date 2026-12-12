@@ -20,6 +20,8 @@ log = logging.getLogger("my_assistant.tools")
 # Active project folder of the tool call being executed. Relative paths given by the model are
 # resolved against it (not against the daemon's own working directory).
 CURRENT_WORKSPACE: contextvars.ContextVar[str] = contextvars.ContextVar("my_assistant_workspace", default="")
+# Backend of the model whose tool call is running ("ollama" = local); commands use it to pick the sandbox rules
+CURRENT_BACKEND: contextvars.ContextVar[str] = contextvars.ContextVar("my_assistant_backend", default="")
 
 
 @dataclass
@@ -344,8 +346,15 @@ class ToolRegistry:
         call_kwargs, warnings, error = normalize_tool_args(spec, sig, args)
         if error:
             return ToolResult.error(error)
+        from core import contact_wall
+
+        why = contact_wall.check_tool_call(name, spec.group, dict(call_kwargs), ctx)
+        if why:
+            log.warning("Contacts wall refused %s (backend=%r): %s", name, getattr(ctx, "active_backend", ""), why)
+            return ToolResult.error(f"{contact_wall.BLOCKED_TEXT}{why}.")
         if "ctx" in sig.parameters:
             call_kwargs["ctx"] = ctx
+        be_token = CURRENT_BACKEND.set(str(getattr(ctx, "active_backend", "") or ""))
 
         ws_token = CURRENT_WORKSPACE.set(str(getattr(ctx, "workspace_dir", "") or ""))
         try:
@@ -375,6 +384,7 @@ class ToolRegistry:
             return ToolResult.error(f"❌ Tool `{name}` failed: {type(exc).__name__}: {exc}")
         finally:
             CURRENT_WORKSPACE.reset(ws_token)
+            CURRENT_BACKEND.reset(be_token)
 
 
 registry = ToolRegistry()

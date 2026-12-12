@@ -94,6 +94,11 @@ outside the program folder.
   screen works like a messenger (photos, pictures and files, most recent first) and has people groups, quick
   actions (a task about a person for your local Assistant, bulk messages) and timed messages that go out word for
   word with no AI in between.
+- **Contacts wall:** your contacts, their messages and photos are only given to models on this computer. The
+  Assistant always runs on a local model, contact tools refuse online models, agent tools cannot read Blob
+  Assistant's data or keys, and agent commands cannot reach Blob Assistant's address or Signal. While you have
+  contacts, online models get no desktop, GUI or Blender code tools unless you allow it (*Settings → General →
+  Safety*).
 - **Voice (add-on):** spoken replies with Piper (small, CPU only; the voice for a language downloads the first time it
   speaks) and voice input with faster-whisper. GPU voices such as Chatterbox are used automatically if you install
   them yourself.

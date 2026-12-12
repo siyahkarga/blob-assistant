@@ -25,6 +25,7 @@ import time
 from typing import Any
 import uuid
 
+from capabilities import sandbox as _sbx
 from capabilities.registry import ToolContext, tool
 from capabilities.system_tools import (
     _SKIP_BINARY_EXTS,
@@ -668,7 +669,7 @@ def git_tool(
         return f"❌ Desteklenmeyen git aksiyonu: {action}"
 
     try:
-        res = subprocess.run(cmd, cwd=str(work), capture_output=True, text=True, timeout=20)
+        res = _sbx.run_command(cmd, cwd=str(work), timeout=20)
         out = (res.stdout or "").strip()
         err = (res.stderr or "").strip()
         body = out or err or "(çıktı yok)"
@@ -765,7 +766,7 @@ def git_write(
         env.update(sec_env)
 
     try:
-        res = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True, text=True, timeout=45)
+        res = _sbx.run_command(cmd, cwd=str(work), env=env, timeout=45, db=ctx.db if ctx else None)
         out = secret_vault.redact_secrets((res.stdout or "").strip(), ctx.db if ctx else None)
         err = secret_vault.redact_secrets((res.stderr or "").strip(), ctx.db if ctx else None)
         combined = "\n".join(x for x in (out, err) if x) or "(çıktı yok)"
@@ -852,15 +853,16 @@ async def process_manager(
         pid_key = f"bg_{uuid.uuid4().hex[:6]}"
         log_path = settings.data_path("proc_logs", f"{pid_key}.log")
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        env = os.environ.copy()
+        from capabilities import sandbox as sbx
+        from capabilities.system_tools import _as_bool
+        from core import contact_wall
+
+        env = contact_wall.clean_env(os.environ.copy(), remote=sbx.current_is_remote())
         env["TMPDIR"] = settings.get("app.tmp_dir", str(Path.home() / ".my_assistant" / "tmp"))
         Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
         sec_env = secret_vault.get_secret_env_map(ctx.db if ctx else None)
         if sec_env:
             env.update(sec_env)
-
-        from capabilities import sandbox as sbx
-        from capabilities.system_tools import _as_bool
 
         ws_sb = str(Path(ctx.workspace_dir).resolve()) if (ctx and ctx.workspace_dir and Path(ctx.workspace_dir).is_dir()) else ""
         argv = sbx.build_argv(cmd, workspace_dir=ws_sb, work_dir=work_dir) if _as_bool(sandbox, True) else None
@@ -874,6 +876,8 @@ async def process_manager(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        if argv:
+            sbx.track(proc.pid)
         try:
             from core.lifecycle import track
 
@@ -1038,7 +1042,7 @@ def verify_code(path: str, runner: str = "auto") -> str:
         work = p if p.is_dir() else p.parent
         env.setdefault("CARGO_TARGET_DIR", str(settings.data_path("targets", "agent_check")))
         Path(env["CARGO_TARGET_DIR"]).mkdir(parents=True, exist_ok=True)
-        r = subprocess.run(["cargo", "check"], cwd=str(work), env=env, capture_output=True, text=True, timeout=80)
+        r = _sbx.run_command(["cargo", "check"], cwd=str(work), env=env, timeout=80)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         return f"{'✅' if r.returncode == 0 else '❌'} cargo check (rc={r.returncode}):\n{out[:5000]}"
 
@@ -1054,14 +1058,14 @@ def verify_code(path: str, runner: str = "auto") -> str:
     if mode == "pytest":
         work = p if p.is_dir() else p.parent
         cmd = [py_exe, "-m", "pytest", str(p), "-q"]
-        r = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True, text=True, timeout=80)
+        r = _sbx.run_command(cmd, cwd=str(work), env=env, timeout=80)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         return f"{'✅' if r.returncode == 0 else '❌'} pytest (rc={r.returncode}):\n{out[:6000]}"
 
     if mode == "unittest" or (p.is_file() and p.name.startswith("test_") and p.suffix == ".py"):
         work = p if p.is_dir() else p.parent.parent if p.parent.name == "tests" else p.parent
         cmd = [py_exe, "-m", "unittest", "discover", "-s", str(p)] if p.is_dir() else [py_exe, "-m", "unittest", "-v", str(p)]
-        r = subprocess.run(cmd, cwd=str(work), env=env, capture_output=True, text=True, timeout=80)
+        r = _sbx.run_command(cmd, cwd=str(work), env=env, timeout=80)
         out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
         return f"{'✅' if r.returncode == 0 else '❌'} unittest (rc={r.returncode}):\n{out[:6000]}"
 

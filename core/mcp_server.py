@@ -156,6 +156,8 @@ class MCPServer:
             workspace_dir=str(Path(ws).expanduser()) if ws else "",
             sender_id="mcp",
             is_admin=True,
+            # The calling agent is an outside (online) model: the contacts wall treats it as one
+            active_backend="mcp",
             approvals=getattr(orch, "approvals", None),
             permission_mode="auto",
             allowed_groups=groups(),

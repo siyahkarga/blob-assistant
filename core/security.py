@@ -85,6 +85,20 @@ def is_proxied(headers: dict[str, str]) -> bool:
     )
 
 
+def _agent_caller(scope: dict[str, Any]) -> str:
+    client = scope.get("client") or ("", 0)
+    server = scope.get("server") or ("", 0)
+    if str(client[0]) not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        return ""
+    try:
+        from capabilities import sandbox
+
+        return sandbox.agent_peer(int(client[1] or 0), int(server[1] or 0))
+    except Exception as exc:  # never lock the owner out because the check itself failed
+        log.debug("caller check failed: %s", exc)
+        return ""
+
+
 class OriginGuardMiddleware:
     def __init__(self, app: Callable) -> None:
         self.app = app
@@ -99,6 +113,9 @@ class OriginGuardMiddleware:
         reason = ""
         if not host_allowed(host):
             reason = f"host not allowed: {host!r}"
+        elif (agent := _agent_caller(scope)):
+            # Contacts wall: commands an agent started, and Blob Assistant's own tools, never use this server
+            reason = f"request from {agent}"
         elif scope["type"] == "websocket":
             if not same_origin(origin, host):
                 reason = f"websocket from foreign origin {origin!r}"

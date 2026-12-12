@@ -3450,11 +3450,23 @@ async function createNewProject() {
   }
 }
 
+let _creatingChat = false;
 async function createStandaloneChat() {
-  const created = await api("/api/personas/age/sessions", {
-    method: "POST",
-    body: { title: window.t("btn_new_chat"), standalone: true },
-  });
+  if (_creatingChat) return;
+  _creatingChat = true;
+  switchView("chat"); // show the chat screen at once (from Contacts or Settings too), even before the server answers
+  let created;
+  try {
+    created = await api("/api/personas/age/sessions", {
+      method: "POST",
+      body: { title: window.t("btn_new_chat"), standalone: true },
+    });
+  } catch (err) {
+    uiToast(err.message || String(err), "error");
+    return;
+  } finally {
+    _creatingChat = false;
+  }
   state.activeProjectId = null;
   state.activeSessionByPersona.age = created.id;
   localStorage.setItem("my_assistant_session_age", created.id);
@@ -3465,10 +3477,21 @@ async function createStandaloneChat() {
 
 async function createChatInProject(projectId) {
   if (!projectId) return createStandaloneChat();
-  const created = await api("/api/personas/age/sessions", {
-    method: "POST",
-    body: { title: window.t("btn_new_chat"), project_id: projectId },
-  });
+  if (_creatingChat) return;
+  _creatingChat = true;
+  switchView("chat");
+  let created;
+  try {
+    created = await api("/api/personas/age/sessions", {
+      method: "POST",
+      body: { title: window.t("btn_new_chat"), project_id: projectId },
+    });
+  } catch (err) {
+    uiToast(err.message || String(err), "error");
+    return;
+  } finally {
+    _creatingChat = false;
+  }
   state.activeProjectId = created.project_id || projectId;
   if (state.activeProjectId) state.expandedProjects[state.activeProjectId] = true;
   state.activeSessionByPersona.age = created.id;
@@ -7083,12 +7106,17 @@ function ctAvatar(c, size = 36) {
   el.style.background = `hsl(${_ctHue(c.name)} 42% 32%)`;
   el.textContent = _ctInitials(c.name);
   if (_ctChannels(c).includes("signal") && !_ctNoPhoto.has(c.id)) {
+    // In the page from the start (over the initials, invisible until it arrives) so the browser only asks for the
+    // photos that are on screen, not for all contacts at once
     const img = document.createElement("img");
     img.alt = "";
     img.loading = "lazy";
+    img.decoding = "async";
+    img.className = "ct-avatar-img";
+    img.onload = () => img.classList.add("ready");
+    img.onerror = () => { _ctNoPhoto.add(c.id); img.remove(); };
     img.src = `/api/contacts/${encodeURIComponent(c.id)}/avatar`;
-    img.onload = () => { el.textContent = ""; el.appendChild(img); };
-    img.onerror = () => _ctNoPhoto.add(c.id);
+    el.appendChild(img);
   }
   return el;
 }
@@ -7251,6 +7279,7 @@ function renderContactFilter() {
       await loadContactGroups();
       state.contactsFilter = `group:${g.id}`;
       renderContactsList();
+      if (!g.members.length) openGroupMembers(g);
     } catch (err) { uiToast(err.message || String(err), "error", 5000); }
   };
   bar.appendChild(add);
@@ -7299,7 +7328,14 @@ function renderContactsList() {
     main.className = "ct-main";
     main.innerHTML = `<div class="ct-top"><span class="ct-name"></span><span class="ct-time"></span></div><div class="ct-bottom"><span class="ct-preview"></span>${ctModeBadge(c)}<button class="ct-more" title=""></button></div>`;
     main.querySelector(".ct-name").textContent = c.name;
-    main.querySelector(".ct-top").insertBefore(chIcons(c, 13), main.querySelector(".ct-time"));
+    // Which app(s) the person is on, as a quiet text tag (a coloured dot looked like "online"); not repeated when
+    // the list is already filtered to one app
+    if (!CT_CHANNELS.includes(f)) {
+      const tag = document.createElement("span");
+      tag.className = "ct-plat";
+      tag.textContent = _ctChannels(c).map((ch) => CT_CHANNEL_LABEL[ch] || ch).join(" · ");
+      if (tag.textContent) main.querySelector(".ct-top").insertBefore(tag, main.querySelector(".ct-time"));
+    }
     main.querySelector(".ct-time").textContent = ctTime((c.last && c.last.ts) || c.last_message_at);
     main.querySelector(".ct-preview").textContent = ctPreview(c);
     const more = main.querySelector(".ct-more");
@@ -7330,19 +7366,88 @@ function renderGroupStrip(group, list) {
   strip.querySelector(".grp-title").textContent = `👥 ${group.name} · ${window.t("grp_people").replace("{n}", group.members.length)}`;
   const acts = strip.querySelector(".grp-acts");
   const mk = (label, title, fn) => { const b = document.createElement("button"); b.className = "btn-ghost small"; b.textContent = label; b.title = title; b.onclick = fn; acts.appendChild(b); };
-  mk(`⚡ ${window.t("qa_title_short")}`, window.t("qa_title_short"), () => openPeopleActions(group.members, group));
+  mk(`+ ${window.t("grp_add_people")}`, window.t("grp_add_people"), () => openGroupMembers(group));
+  if (group.members.length) mk(`⚡ ${window.t("qa_title_short")}`, window.t("qa_title_short"), () => openPeopleActions(group.members, group));
   mk("✎", window.t("grp_rename"), async () => {
     const name = await uiPrompt(window.t("grp_rename"), group.name);
     if (!name || !name.trim()) return;
     await api(`/api/contact-groups/${group.id}`, { method: "PATCH", body: { name: name.trim() } });
     loadContactGroups();
   });
-  mk("🗑", window.t("grp_delete"), async () => {
+  mk("✕", window.t("grp_delete"), async () => {
     if (!(await uiConfirm(window.t("grp_delete_confirm").replace("{name}", group.name), { title: window.t("grp_delete"), danger: true, icon: "👥" }))) return;
     await api(`/api/contact-groups/${group.id}`, { method: "DELETE" });
     state.contactsFilter = "all";
     loadContactGroups();
   });
+}
+
+function openGroupMembers(group) {
+  document.getElementById("grp-members-modal")?.remove();
+  const chosen = new Set(group.members || []);
+  const ov = document.createElement("div");
+  ov.id = "grp-members-modal";
+  ov.className = "overlay";
+  ov.innerHTML = `<div class="qa-card grp-card">
+      <div class="qa-head"><div><div class="qa-name"></div><div class="qa-sub muted small"></div></div><button class="btn-ghost small qa-x">✕</button></div>
+      <input class="grp-search" type="search" autocomplete="off" />
+      <div class="grp-list"></div>
+      <div class="qa-row"><button class="btn-ghost small grp-cancel"></button><button class="btn-primary small grp-save"></button></div>
+    </div>`;
+  const card = ov.querySelector(".grp-card");
+  card.querySelector(".qa-name").textContent = `👥 ${group.name}`;
+  const sub = card.querySelector(".qa-sub");
+  const search = card.querySelector(".grp-search");
+  search.placeholder = window.t("contacts_search");
+  const listEl = card.querySelector(".grp-list");
+  const draw = () => {
+    sub.textContent = window.t("grp_people").replace("{n}", chosen.size);
+    const q = search.value.trim().toLocaleLowerCase();
+    listEl.innerHTML = "";
+    const people = _ctSorted(state.contacts).filter((c) => !q || c.name.toLocaleLowerCase().includes(q));
+    for (const c of people) {
+      const row = document.createElement("label");
+      row.className = `grp-row ${chosen.has(c.id) ? "on" : ""}`;
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = chosen.has(c.id);
+      cb.onchange = () => { if (cb.checked) chosen.add(c.id); else chosen.delete(c.id); row.classList.toggle("on", cb.checked); sub.textContent = window.t("grp_people").replace("{n}", chosen.size); };
+      row.appendChild(cb);
+      row.appendChild(ctAvatar(c, 28));
+      const nm = document.createElement("span");
+      nm.className = "grp-row-name";
+      nm.textContent = c.name;
+      row.appendChild(nm);
+      const tag = document.createElement("span");
+      tag.className = "ct-plat";
+      tag.textContent = _ctChannels(c).map((ch) => CT_CHANNEL_LABEL[ch] || ch).join(" · ");
+      row.appendChild(tag);
+      listEl.appendChild(row);
+    }
+  };
+  search.oninput = draw;
+  draw();
+  const close = () => ov.remove();
+  card.querySelector(".qa-x").onclick = close;
+  const cancel = card.querySelector(".grp-cancel");
+  cancel.textContent = window.t("cancel");
+  cancel.onclick = close;
+  const save = card.querySelector(".grp-save");
+  save.textContent = window.t("save");
+  save.onclick = async () => {
+    const before = new Set(group.members || []);
+    const add = [...chosen].filter((id) => !before.has(id));
+    const remove = [...before].filter((id) => !chosen.has(id));
+    save.disabled = true;
+    try {
+      if (add.length || remove.length) await api(`/api/contact-groups/${group.id}`, { method: "PATCH", body: { add, remove } });
+      close();
+      await loadContactGroups();
+    } catch (err) { uiToast(err.message || String(err), "error"); save.disabled = false; }
+  };
+  ov.onclick = (e) => { if (e.target === ov) close(); };
+  document.body.appendChild(ov);
+  setTimeout(() => search.focus(), 30);
 }
 
 function renderSelectBar(list) {
@@ -7366,8 +7471,8 @@ function renderSelectBar(list) {
 /* ── Quick actions for one person, a selection or a group ── */
 
 function _assistantIsLocal() {
-  const p = (state.personas || []).find((x) => x.id === "ass");
-  return !!p && (!p.backend || p.backend === "ollama");
+  // The server always runs the Assistant on a local model (contacts wall), whatever its settings say
+  return (state.personas || []).some((x) => x.id === "ass");
 }
 
 async function _peopleTask(ids, task) {
@@ -7759,6 +7864,27 @@ async function renderContactDetail(contact, fetchMsgs = true) {
       const val = input.value.trim();
       const f = fileIn.files && fileIn.files[0];
       if ((!val && !f) || btn.disabled) return;
+      if (!f) {
+        // A text shows in the chat at once as "sending…" and you can type the next one; texts go out one after
+        // another in the order you wrote them (Signal can take a few seconds to confirm each)
+        input.value = "";
+        input.oninput();
+        const pend = appendPendingInbox(val);
+        const cid = contact.id;
+        _ibSendQueue = _ibSendQueue.then(async () => {
+          try {
+            await api(`/api/contacts/${cid}/send`, { method: "POST", body: { text: val } });
+          } catch (err) {
+            if (!input.value.trim() && state.selectedContactId === cid) { input.value = val; input.oninput(); }
+            uiToast(err.message || String(err), "error", 6000);
+            if (err.status === 409 && /signal/i.test(err.message || "")) refreshInboxChannels();
+          } finally {
+            pend.remove();
+          }
+        });
+        input.focus();
+        return;
+      }
       btn.disabled = true;
       input.value = "";
       input.oninput();
@@ -7855,6 +7981,22 @@ function appendInboxMessage(m, cid = state.selectedContactId) {
   div.appendChild(meta);
   list.appendChild(div);
   list.scrollTop = list.scrollHeight;
+}
+
+let _ibSendQueue = Promise.resolve();
+function appendPendingInbox(text) {
+  const list = $("inbox-msgs");
+  const div = document.createElement("div");
+  div.className = "ib-msg mine pending";
+  const t = document.createElement("div");
+  t.className = "ib-text";
+  t.textContent = text;
+  const meta = document.createElement("div");
+  meta.className = "ib-time";
+  meta.textContent = `🕓 ${window.t("ct_sending")}`;
+  div.append(t, meta);
+  if (list) { list.appendChild(div); list.scrollTop = list.scrollHeight; }
+  return div;
 }
 
 async function loadDrafts() {
@@ -10190,6 +10332,17 @@ async function loadSafetyCard() {
   $("safety-sandbox-net").onchange = (e) => save({ sandbox_network: e.target.checked });
   $("safety-checkpoints").onchange = (e) => save({ checkpoints: e.target.checked });
   $("safety-guard").onchange = (e) => save({ outbound_guard: e.target.checked });
+  const rs = $("safety-remote-screen");
+  if (rs) {
+    rs.checked = Boolean(st.contacts_wall?.remote_screen);
+    rs.onchange = async () => {
+      if (rs.checked && !(await uiConfirm(window.t("wall_remote_confirm"), { title: window.t("wall_title"), danger: true, icon: "🔒" }))) {
+        rs.checked = false;
+        return;
+      }
+      save({ remote_screen_with_contacts: rs.checked });
+    };
+  }
 }
 
 /* ── Settings → Add-ons → Skills (SKILL.md) ── */

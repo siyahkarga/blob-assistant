@@ -109,25 +109,137 @@ def _writable_paths(workspace_dir: str, work_dir: str) -> list[str]:
     return out
 
 
-def _bwrap_argv(command: str, *, workspace_dir: str, work_dir: str, network: bool) -> list[str]:
+def _hidden_paths(remote: bool) -> tuple[list[str], list[str]]:
+    """(folders, files) the command must not see. Contacts wall: Blob Assistant's private data always; for online
+    models also the desktop session (D-Bus, Wayland/X11, agents), so a command cannot drive other windows."""
+    from core import contact_wall
+
+    dirs = [d for d in contact_wall.private_dirs() if os.path.isdir(d)]
+    files = [f for f in contact_wall.private_files() if os.path.isfile(f)]
+    if remote:
+        run_user = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else ""
+        for d in (run_user, "/tmp/.X11-unix", "/tmp/.ICE-unix"):
+            if d and os.path.isdir(d):
+                dirs.append(d)
+        for f in ("~/.Xauthority", "~/.ICEauthority"):
+            rf = _real(f)
+            if os.path.isfile(rf):
+                files.append(rf)
+    return dirs, files
+
+
+def _bwrap_argv(command: str, *, workspace_dir: str, work_dir: str, network: bool, remote: bool = True) -> list[str]:
     argv = [
         "bwrap",
         "--ro-bind", "/", "/",
         "--dev-bind", "/dev", "/dev",
         "--proc", "/proc",
         "--die-with-parent",
+        "--new-session",
+        # Its own process namespace: commands cannot see Blob Assistant's process (or its environment), and nothing
+        # they start can leave the sandbox's process tree (the server uses that to refuse their requests)
+        "--unshare-pid",
+        "--unshare-ipc",
     ]
     for p in _writable_paths(workspace_dir, work_dir):
         argv += ["--bind", p, p]
-    if not network:
+    dirs, files = _hidden_paths(remote)
+    for d in dirs:
+        argv += ["--tmpfs", d]
+    for f in files:
+        argv += ["--ro-bind", "/dev/null", f]
+    if not network or (remote and _isolate_remote_network()):
         argv.append("--unshare-net")
     argv += ["--chdir", _real(work_dir) if work_dir else "/", "/bin/bash", "-c", command]
     return argv
 
 
+def _isolate_remote_network() -> bool:
+    """Online models' commands lose the network only when a local bridge would otherwise be reachable that the server
+    cannot guard itself (the WhatsApp bridge). Blob Assistant's own address checks who is calling, and Signal is
+    reached through a private socket."""
+    return bool(settings.get("channels.whatsapp.enabled", False))
+
+
+# ── Who is calling? (the server refuses requests that come from a command an agent started) ────
+
+_ACTIVE: set[int] = set()
+
+
+def track(pid: int) -> None:
+    """Remember a sandboxed command (its bwrap process); everything it starts stays below it."""
+    if pid:
+        _ACTIVE.add(int(pid))
+
+
+def _socket_inode(client_port: int, server_port: int) -> str:
+    for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            lines = Path(fn).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10:
+                continue
+            try:
+                lp = int(parts[1].rsplit(":", 1)[1], 16)
+                rp = int(parts[2].rsplit(":", 1)[1], 16)
+            except (ValueError, IndexError):
+                continue
+            if lp == client_port and rp == server_port and parts[9] != "0":
+                return parts[9]
+    return ""
+
+
+def _holds_socket(pid: int, target: str) -> bool:
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fd"):
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") == target:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def agent_peer(client_port: int, server_port: int) -> str:
+    """'' for an ordinary local program (your browser), else who made this loopback connection: a sandboxed agent
+    command, or Blob Assistant's own process (a tool fetching its own address)."""
+    if platform.system() != "Linux" or not client_port:
+        return ""
+    inode = _socket_inode(int(client_port), int(server_port))
+    if not inode:
+        return ""
+    target = f"socket:[{inode}]"
+    if _holds_socket(os.getpid(), target):
+        return "Blob Assistant's own tools"
+    if not _ACTIVE:
+        return ""
+    try:
+        import psutil
+    except Exception:
+        return ""
+    for root in list(_ACTIVE):
+        try:
+            top = psutil.Process(root)
+            procs = [top, *top.children(recursive=True)]
+        except Exception:
+            _ACTIVE.discard(root)
+            continue
+        for pr in procs:
+            if _holds_socket(pr.pid, target):
+                return "a command run by an agent"
+    return ""
+
+
 def _seatbelt_profile(*, workspace_dir: str, work_dir: str, network: bool) -> str:
     def q(s: str) -> str:
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    from core import contact_wall
 
     writable = _writable_paths(workspace_dir, work_dir) + ["/private/tmp", "/private/var/folders"]
     rules = " ".join(f"(subpath {q(_real(p))})" for p in writable)
@@ -138,12 +250,28 @@ def _seatbelt_profile(*, workspace_dir: str, work_dir: str, network: bool) -> st
         f"(allow file-write* {rules} (literal \"/dev/null\") (literal \"/dev/zero\") (subpath \"/dev/fd\") "
         "(regex #\"^/dev/tty\") (regex #\"^/dev/ptmx\"))",
     ]
+    # Contacts wall: Blob Assistant's private data cannot be read, its own address and the bridges cannot be reached
+    hidden = [f"(subpath {q(d)})" for d in contact_wall.private_dirs()] + [f"(literal {q(f)})" for f in contact_wall.private_files()]
+    if hidden:
+        prof.append(f"(deny file-read* {' '.join(hidden)})")
+    prof += [f'(deny network-outbound (remote ip "localhost:{port}"))' for port in sorted(contact_wall.protected_ports())]
     if not network:
         prof += ["(deny network*)", '(allow network* (remote ip "localhost:*"))', '(allow network* (local unix))']
+        prof += [f'(deny network-outbound (remote ip "localhost:{port}"))' for port in sorted(contact_wall.protected_ports())]
     return "\n".join(prof)
 
 
-def build_argv(command: str, *, workspace_dir: str, work_dir: str, network: bool | None = None) -> list[str] | None:
+def current_is_remote() -> bool:
+    """Is the tool call being run for an online model? (unknown counts as online)"""
+    from capabilities.registry import CURRENT_BACKEND
+    from core import contact_wall
+
+    return not contact_wall.is_local_backend(CURRENT_BACKEND.get())
+
+
+def build_argv(
+    command: str, *, workspace_dir: str, work_dir: str, network: bool | None = None, remote: bool | None = None
+) -> list[str] | None:
     """argv that runs `command` inside the sandbox, or None when it must run unsandboxed."""
     if mode() == "off":
         return None
@@ -151,9 +279,10 @@ def build_argv(command: str, *, workspace_dir: str, work_dir: str, network: bool
     if not ok:
         return None
     net = network_allowed() if network is None else network
+    rem = current_is_remote() if remote is None else remote
     eng = _engine()
     if eng == "bwrap":
-        return _bwrap_argv(command, workspace_dir=workspace_dir, work_dir=work_dir, network=net)
+        return _bwrap_argv(command, workspace_dir=workspace_dir, work_dir=work_dir, network=net, remote=rem)
     if eng == "seatbelt":
         prof = _seatbelt_profile(workspace_dir=workspace_dir, work_dir=work_dir, network=net)
         return ["/usr/bin/sandbox-exec", "-p", prof, "/bin/bash", "-c", command]
@@ -234,3 +363,42 @@ def looks_blocked(stderr_text: str) -> bool:
     if "read-only file system" in t:
         return True
     return platform.system() == "Darwin" and "operation not permitted" in t
+
+
+def run_command(
+    cmd: list[str], *, cwd: str, env: dict[str, str] | None = None, timeout: int = 60, db: Any = None
+) -> subprocess.CompletedProcess:
+    """Run a tool's helper command (git, pytest, cargo …) inside the sandbox like `run_shell`: these can run code from
+    the project (git hooks and config, tests, build scripts), so they get the same walls."""
+    import shlex
+
+    from capabilities.registry import CURRENT_WORKSPACE
+    from core import contact_wall
+
+    remote = current_is_remote()
+    run_env = contact_wall.clean_env(dict(env if env is not None else os.environ), remote=remote)
+    ws = CURRENT_WORKSPACE.get() or ""
+    ws = _real(ws) if ws and os.path.isdir(ws) else ""
+    argv = build_argv(shlex.join(cmd), workspace_dir=ws, work_dir=cwd, remote=remote)
+    if not argv:
+        if remote and contact_wall.contacts_present(db):
+            return subprocess.CompletedProcess(
+                cmd, 126, "", "Contacts wall: the sandbox is off or unavailable, so this cannot run for an online model."
+            )
+        return subprocess.run(cmd, cwd=cwd, env=run_env, capture_output=True, text=True, timeout=timeout)
+    proc = subprocess.Popen(
+        argv, cwd=cwd, env=run_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+    track(proc.pid)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            proc.kill()
+        proc.communicate()
+        raise
+    finally:
+        _ACTIVE.discard(proc.pid)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)

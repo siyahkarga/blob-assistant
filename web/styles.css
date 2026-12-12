@@ -2845,7 +2845,7 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 
 /* ── Settings → Safety card ── */
 #safety-card .toggle-row { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.4; cursor: pointer; margin-top: 6px; }
-#safety-card .toggle-row input[type="checkbox"] { margin-top: 2px; flex: 0 0 auto; }
+#safety-card .toggle-row input[type="checkbox"] { width: auto; margin-top: 2px; flex: 0 0 auto; }
 #safety-sandbox-status { margin: 4px 0 0 24px; }
 
 /* ── Settings → Skills ── */
@@ -3097,3 +3097,19 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .qa-group-row input { width: auto; }
 .qa-newgroup { flex: 1; min-width: 0; }
 .qa-mode-seg { align-self: flex-start; }
+.wall-box { border: 1px solid rgba(52,211,153,.3); background: rgba(52,211,153,.06); border-radius: 12px; padding: 10px 12px; }
+.wall-title { font-weight: 700; font-size: .88rem; color: #d1fae5; margin-bottom: 4px; }
+
+.ct-avatar { position: relative; overflow: hidden; }
+.ct-avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; opacity: 0; transition: opacity .15s; }
+.ct-avatar-img.ready { opacity: 1; }
+.ct-plat { flex-shrink: 0; font-size: .64rem; font-weight: 600; letter-spacing: .02em; color: #8d95a8; border: 1px solid #2e3448; border-radius: 5px; padding: 0 5px; line-height: 15px; }
+.grp-card { max-width: 480px; }
+.grp-search { width: 100%; box-sizing: border-box; }
+.grp-list { display: flex; flex-direction: column; gap: 2px; max-height: min(420px, 55vh); overflow: auto; margin: 0 -6px; }
+.grp-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 9px; cursor: pointer; font-size: .86rem; color: #dfe3ec; }
+.grp-row:hover { background: rgba(255,255,255,.04); }
+.grp-row.on { background: rgba(167,139,250,.1); }
+.grp-row input { width: auto; flex-shrink: 0; }
+.grp-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ib-msg.pending { opacity: .62; }

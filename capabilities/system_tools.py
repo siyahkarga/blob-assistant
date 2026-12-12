@@ -513,7 +513,10 @@ async def run_shell(command: str, cwd: str = "", sandbox: bool = True, ctx: Tool
         work_dir = str(Path(ctx.workspace_dir).resolve())
     else:
         work_dir = str(Path.home())
-    env = os.environ.copy()
+    from core import contact_wall
+
+    # Contacts wall: no app secrets or API keys in the command's environment (online models: no desktop session either)
+    env = contact_wall.clean_env(os.environ.copy(), remote=sbx.current_is_remote())
     env["TMPDIR"] = settings.get("app.tmp_dir", "/tmp")
     # Inject blind-vault secrets directly into subprocess env (LLM never sees their values!)
     secret_env = secret_vault.get_secret_env_map(ctx.db if ctx else None)
@@ -531,6 +534,7 @@ async def run_shell(command: str, cwd: str = "", sandbox: bool = True, ctx: Tool
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
+        sbx.track(proc.pid)
     else:
         proc = await asyncio.create_subprocess_shell(
             command,

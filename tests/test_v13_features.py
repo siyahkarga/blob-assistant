@@ -659,7 +659,7 @@ class SignalWireTests(unittest.TestCase):
             server = await asyncio.start_server(handle, "127.0.0.1", 0, limit=2**26)
             port = server.sockets[0].getsockname()[1]
             ad = SignalAdapter()
-            ad.host, ad.port = "127.0.0.1", port
+            ad.host, ad.port, ad.socket_path = "127.0.0.1", port, ""
             self.assertTrue(await ad._try_connect())
             task = asyncio.create_task(ad._read_loop())
             try:

@@ -1297,6 +1297,11 @@
                 <div id="safety-sandbox-status" class="small muted"></div>
                 <label class="toggle-row mt-8"><input type="checkbox" id="safety-checkpoints" /> <span data-i18n="safety_checkpoints">Save a checkpoint of the project folder before each Agent turn (undo with /undo)</span></label>
                 <label class="toggle-row mt-8"><input type="checkbox" id="safety-guard" /> <span data-i18n="safety_guard">After the agent reads web pages, messages or other outside content, ask me before it sends anything out (messages, git push, uploads)</span></label>
+                <div class="wall-box mt-12">
+                  <div class="wall-title">🔒 <span data-i18n="wall_title">Contacts wall: online models never reach your contacts</span></div>
+                  <div class="small muted" data-i18n="wall_desc">Always on. Your contacts, their messages and photos are only given to models on this computer. Online models (Claude, GPT, Gemini …) and outside agents cannot use contact tools, cannot read Blob Assistant's data or keys, and their commands cannot reach Blob Assistant's address or Signal.</div>
+                  <label class="toggle-row mt-8"><input type="checkbox" id="safety-remote-screen" /> <span data-i18n="wall_remote_screen">Let online models control the desktop, GUI and Blender code anyway (they could see contacts on the screen)</span></label>
+                </div>
               </div>
 
               <div class="card">

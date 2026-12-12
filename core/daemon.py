@@ -1155,6 +1155,7 @@ class SafetyPayload(BaseModel):
     sandbox_network: bool | None = None
     checkpoints: bool | None = None
     outbound_guard: bool | None = None
+    remote_screen_with_contacts: bool | None = None
 
 
 class TerminalExecPayload(BaseModel):
@@ -1787,13 +1788,35 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     async def list_personas(_sess=Depends(_require_auth)):
         return [p.to_dict() for p in rt.personas.list_personas(is_admin=True)]
 
+    _WALL_LOCAL_ONLY = (
+        "This assistant can see your contacts, so it only runs on a model on this computer. "
+        "Contacts are never sent to online models."
+    )
+
+    def _wall_check_persona(prev: Any, changes: dict[str, Any]) -> None:
+        from core import contact_wall
+
+        backend = str(changes.get("backend") or prev.backend or "")
+        groups = changes.get("tool_groups", prev.tool_groups) or []
+        reaches = bool(changes.get("can_access_contacts", prev.can_access_contacts)) or "contacts" in groups
+        if reaches and not contact_wall.is_local_backend(backend):
+            raise HTTPException(status_code=400, detail=_WALL_LOCAL_ONLY)
+
+    def _wall_check_session(p: Any, backend: str | None) -> None:
+        from core import contact_wall
+
+        if backend and contact_wall.persona_reaches_contacts(p) and not contact_wall.is_local_backend(backend):
+            raise HTTPException(status_code=400, detail=_WALL_LOCAL_ONLY)
+
     @app.put("/api/personas/{pid}")
     async def update_persona(pid: str, patch: PersonaPatch, _sess=Depends(_require_auth)):
         try:
             prev = rt.personas.get(pid)
             prev_model = prev.model
             prev_backend = prev.backend
-            updated = rt.personas.update(pid, patch.model_dump(exclude_none=True))
+            changes = patch.model_dump(exclude_none=True)
+            _wall_check_persona(prev, changes)
+            updated = rt.personas.update(pid, changes)
             unloaded_models: list[str] = []
             # Immediately free previous Ollama model from GPU VRAM on model switch so switching
             # e.g. gemma4:26b (18 GB) <-> qwen3.8:27b (17 GB) NEVER causes VRAM thrash / desktop freeze!
@@ -2137,6 +2160,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     async def create_persona_session(pid: str, payload: SessionCreatePayload, sess=Depends(_require_auth)):
         _check_persona_pin(pid, sess)
         p = rt.personas.get(pid)
+        _wall_check_session(p, payload.backend)
         proj_id = (payload.project_id or "").strip()
         ws = (payload.workspace_dir or "").strip()
         auto_ws = False if payload.standalone else True
@@ -2171,6 +2195,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.patch("/api/personas/{pid}/sessions/{sid}")
     async def update_persona_session(pid: str, sid: str, payload: SessionPatchPayload, sess=Depends(_require_auth)):
         _check_persona_pin(pid, sess)
+        _wall_check_session(rt.personas.get(pid), payload.backend)
         prev = rt.db.get_session(sid)
         prev_model = (prev or {}).get("model", "")
         prev_backend = (prev or {}).get("backend", "")
@@ -2461,6 +2486,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             "sandbox": sbx.status(),
             "checkpoints": {"enabled": bool(settings.get("checkpoints.enabled", True))},
             "outbound_guard": {"enabled": bool(settings.get("security.outbound_guard", True))},
+            "contacts_wall": {"remote_screen": bool(settings.get("security.remote_screen_with_contacts", False))},
         }
 
     @app.get("/api/safety")
@@ -2480,6 +2506,9 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             settings.set_local("checkpoints.enabled", bool(payload.checkpoints))
         if payload.outbound_guard is not None:
             settings.set_local("security.outbound_guard", bool(payload.outbound_guard))
+        if payload.remote_screen_with_contacts is not None:
+            settings.set_local("security.remote_screen_with_contacts", bool(payload.remote_screen_with_contacts))
+            rt.db.log_audit("owner", "contacts_wall", "remote_screen", {"allowed": bool(payload.remote_screen_with_contacts)})
         return _safety_state()
 
     # ── Checkpoints: undo the file changes of an Agent turn ───
@@ -3409,29 +3438,49 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             return "image/gif"
         return ""
 
-    @app.get("/api/contacts/{cid}/avatar")
-    async def api_contact_avatar(cid: str, _sess=Depends(_require_auth)):
-        """The contact's profile photo from Signal (stays on this computer); 404 when there is none."""
-        now = time.time()
-        hit = _avatar_cache.get(cid)
-        if hit and now - hit[0] < (6 * 3600 if hit[1] else 900):
-            data, ctype = hit[1], hit[2]
-        else:
-            data, ctype = b"", ""
+    _avatar_inflight: dict[str, asyncio.Task] = {}
+    # At most two photo look-ups at a time: Signal answers requests one after another, and a message you send should
+    # not wait behind a hundred profile photos
+    _avatar_gate = asyncio.Semaphore(2)
+
+    async def _fetch_avatar(cid: str) -> None:
+        data, ctype = b"", ""
+        try:
             contact = rt.db.get_contact(cid)
             ad = rt.channels.get_adapter("signal")
             ident = next((i for i in (contact or {}).get("identities", []) if i["channel"] == "signal"), None)
             if ident and ad and ad.status().get("connected") and hasattr(ad, "avatar"):
-                try:
-                    data = await ad.avatar(ident["external_id"])  # type: ignore[attr-defined]
-                except Exception:
-                    data = b""
+                async with _avatar_gate:
+                    try:
+                        data = await ad.avatar(ident["external_id"])  # type: ignore[attr-defined]
+                    except Exception:
+                        data = b""
                 ctype = _image_type(data) if data else ""
                 if not ctype:
                     data = b""
-            _avatar_cache[cid] = (now, data, ctype)
+            _avatar_cache[cid] = (time.time(), data, ctype)
+        finally:
+            _avatar_inflight.pop(cid, None)
+
+    @app.get("/api/contacts/{cid}/avatar")
+    async def api_contact_avatar(cid: str, _sess=Depends(_require_auth)):
+        """The contact's profile photo from Signal (stays on this computer); 404 when there is none (yet)."""
+        hit = _avatar_cache.get(cid)
+        if not (hit and time.time() - hit[0] < (6 * 3600 if hit[1] else 3 * 3600)):
+            task = _avatar_inflight.get(cid)
+            if not task:
+                task = asyncio.create_task(_fetch_avatar(cid))
+                _avatar_inflight[cid] = task
+            try:
+                # Never hold the browser's connection for long: the photo keeps loading in the background and is
+                # there the next time the list is drawn
+                await asyncio.wait_for(asyncio.shield(task), timeout=2.5)
+            except asyncio.TimeoutError:
+                return Response(status_code=404, headers={"Cache-Control": "no-store"})
+            hit = _avatar_cache.get(cid)
+        data, ctype = (hit[1], hit[2]) if hit else (b"", "")
         if not data:
-            return Response(status_code=404, headers={"Cache-Control": "private, max-age=600"})
+            return Response(status_code=404, headers={"Cache-Control": "private, max-age=1800"})
         return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=3600"})
 
     def _attachment_roots() -> list[Path]:

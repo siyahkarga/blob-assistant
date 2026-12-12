@@ -69,6 +69,11 @@ class MemoryDB:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
+        # WAL + NORMAL: a commit no longer waits for the disk to confirm (fsync) — on a slow or busy disk that wait
+        # froze the whole app for seconds. The database stays consistent; only a power cut can lose the last moments.
+        self._conn.execute("PRAGMA synchronous=NORMAL;")
+        self._conn.execute("PRAGMA busy_timeout=5000;")
+        self._conn.execute("PRAGMA temp_store=MEMORY;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
         self._init_schema()
 

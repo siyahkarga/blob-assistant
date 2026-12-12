@@ -896,6 +896,17 @@ class Orchestrator:
 
     def _resolve_session_model(self, persona: PersonaConfig, session_id: str | None) -> tuple[str, str]:
         """Resolve per-chat (backend, model) override, falling back to persona defaults."""
+        backend, model = self._resolve_session_model_raw(persona, session_id)
+        from core import contact_wall
+
+        # Contacts wall: a persona that can reach contacts runs on a local model, whatever the config or chat says
+        if contact_wall.persona_reaches_contacts(persona) and not contact_wall.is_local_backend(backend):
+            local = contact_wall.local_model_for(persona, self.personas)
+            log.warning("Contacts wall: %s is set to %s/%s; using the local model %r instead", persona.id, backend, model, local)
+            return "ollama", local
+        return backend, model
+
+    def _resolve_session_model_raw(self, persona: PersonaConfig, session_id: str | None) -> tuple[str, str]:
         sid = (session_id or "").strip()
         if sid and sid != "default":
             srow = self.db.get_session(sid)
@@ -2012,7 +2023,8 @@ class Orchestrator:
         is_local = not is_remote
         ctx_window = context_window_for(ctx.active_backend or backend_name, ctx.active_model or model_label)
         tool_char_cap = int(ctx.output_budget_chars or 0) or tool_output_budget_chars(backend_name, model_label)
-        use_advisor = is_local and advisor_available(ctx.active_backend or backend_name)
+        # Contacts wall: a turn that can reach contacts never sends anything to the (online) advisor
+        use_advisor = is_local and advisor_available(ctx.active_backend or backend_name) and "contacts" not in (ctx.allowed_groups or [])
 
         # Step budget. Frontier models get room for long tasks; local models get enough steps to recover
         # from errors instead of being cut off mid-task.
@@ -2815,7 +2827,16 @@ class Orchestrator:
                 messages.append({"role": "assistant", "content": m["content"]})
 
         ass_persona = self.personas.get("ass")
-        backend = self.llm_factory.get(ass_persona.backend, model=ass_persona.model)
+        from core import contact_wall
+
+        # Contacts wall: replies to people are written by a local model only
+        if contact_wall.is_local_backend(ass_persona.backend):
+            reply_model = ass_persona.model
+        else:
+            reply_model = contact_wall.local_model_for(ass_persona, self.personas)
+        if not reply_model:
+            return ToolResult.error("No local model is available to write a reply (contacts are never sent to online models).")
+        backend = self.llm_factory.get("ollama", model=reply_model)
         # External contacts only get safe web_search tool (never files/shell/contacts/desktop!)
         safe_tools = [t.to_ollama_schema() for t in registry.list_tools(["web"]) if t.name == "web_search"]
         ctx = ToolContext(

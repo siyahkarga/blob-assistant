@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import time
 from pathlib import Path
@@ -52,6 +53,10 @@ class SignalAdapter(ChannelAdapter):
         self.cli_bin = Path(settings.get("channels.signal.signal_cli_bin", "~/.signal-cli/bin/signal-cli")).expanduser()
         self.host = settings.get("channels.signal.daemon_host", "127.0.0.1")
         self.port = int(settings.get("channels.signal.daemon_port", 7583))
+        # Contacts wall: signal-cli listens on a private socket in a folder agent commands cannot see (a TCP port on
+        # 127.0.0.1 has no password: any program could list your contacts through it). Windows keeps TCP.
+        transport = str(settings.get("channels.signal.transport", "socket") or "socket").lower()
+        self.socket_path = str(settings.data_path("run", "signal.sock")) if (transport == "socket" and os.name == "posix") else ""
         self.dry_run = bool(settings.get("channels.signal.dry_run", False))
 
         self._proc: asyncio.subprocess.Process | None = None
@@ -121,7 +126,7 @@ class SignalAdapter(ChannelAdapter):
                     return False
 
         if not self._connected:
-            log.error("Signal daemon did not become reachable on %s:%s", self.host, self.port)
+            log.error("Signal daemon did not become reachable on %s", self.socket_path or f"{self.host}:{self.port}")
             self.last_error = "signal-cli did not start (is the account still linked or registered?)"
             return False
 
@@ -133,14 +138,27 @@ class SignalAdapter(ChannelAdapter):
 
         env = java_env()
 
+        if self.socket_path:
+            sock = Path(self.socket_path)
+            sock.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(sock.parent, 0o700)
+                sock.unlink(missing_ok=True)  # a stale socket from a signal-cli that is gone
+            except OSError:
+                pass
+            self._stop_legacy_tcp_daemon()
+            where = ["--socket", str(sock)]
+            log.info("Starting signal-cli daemon on a private socket (%s)", sock)
+        else:
+            where = ["--tcp", f"{self.host}:{self.port}"]
+            log.info("Starting signal-cli daemon on %s:%s", self.host, self.port)
         cmd = [
             str(self.cli_bin),
             "-a", self.phone,
             "daemon",
-            "--tcp", f"{self.host}:{self.port}",
+            *where,
             "--no-receive-stdout",
         ]
-        log.info("Starting signal-cli daemon on %s:%s", self.host, self.port)
         self._log_path = settings.data_path("logs", "signal-cli.log")
         logf = open(self._log_path, "ab")  # noqa: SIM115 — handed to the child process
         try:
@@ -163,12 +181,29 @@ class SignalAdapter(ChannelAdapter):
         lines = [ln.strip() for ln in text.split("--- start")[-1].splitlines()[1:] if ln.strip()]
         return " · ".join(lines[-2:])[:300]
 
+    def _stop_legacy_tcp_daemon(self) -> None:
+        """An older Blob Assistant ran signal-cli on TCP port 7583; if one is still running it holds the account."""
+        try:
+            import psutil
+
+            for conn in psutil.net_connections(kind="tcp"):
+                if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == self.port and conn.pid:
+                    proc = psutil.Process(conn.pid)
+                    if "signal-cli" in " ".join(proc.cmdline()) and proc.username() == psutil.Process().username():
+                        log.info("Stopping the old signal-cli daemon on TCP port %s (pid %s)", self.port, conn.pid)
+                        proc.terminate()
+                        proc.wait(timeout=10)
+        except Exception as exc:
+            log.debug("Old signal-cli check: %s", exc)
+
     async def _try_connect(self) -> bool:
         try:
             # One JSON-RPC message is one line; a contact list of hundreds of people is far bigger than asyncio's 64 KiB default
-            self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port, limit=_LINE_LIMIT), timeout=2.5
-            )
+            if self.socket_path:
+                conn = asyncio.open_unix_connection(self.socket_path, limit=_LINE_LIMIT)
+            else:
+                conn = asyncio.open_connection(self.host, self.port, limit=_LINE_LIMIT)
+            self._reader, self._writer = await asyncio.wait_for(conn, timeout=2.5)
             self._connected = True
             return True
         except Exception:

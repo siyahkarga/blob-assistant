@@ -24,15 +24,23 @@ from config.settings import settings  # noqa: E402
 
 
 def configure_logging() -> None:
+    """Log lines are written by a background thread: a slow or busy disk never stalls the server itself."""
+    import atexit
+    import logging.handlers
+    import queue
+
     log_file = settings.data_path("logs", "my_assistant.log")
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(log_file, encoding="utf-8"),
-        ],
-    )
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    sinks: list[logging.Handler] = [logging.StreamHandler(), logging.FileHandler(log_file, encoding="utf-8")]
+    for h in sinks:
+        h.setFormatter(fmt)
+    q: queue.SimpleQueue = queue.SimpleQueue()
+    listener = logging.handlers.QueueListener(q, *sinks, respect_handler_level=True)
+    listener.start()
+    atexit.register(listener.stop)
+    logging.basicConfig(level=logging.INFO, handlers=[logging.handlers.QueueHandler(q)])
+    # One line per Ollama status poll (every few seconds) is noise, and every line is a disk write
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def main() -> None:

@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.3.3
+
+- **Contacts wall: online models never reach your contacts.** Your contacts, their messages and photos are only
+  given to models that run on this computer. This is enforced in code, not by a setting a model could change:
+  - The Assistant (the persona that can see contacts) always runs on a local model. Choosing an online model for it,
+    or giving an online persona the contacts tools, is refused; contact replies and contact tasks use a local model.
+  - Contact tools refuse to run in a turn whose model is not local, and a turn that can see contacts cannot hand work
+    to another model or agent (advisor, sub-agents, agent messages).
+  - Agent tools cannot read Blob Assistant's database, keys, logs, contact pictures or the Signal, WhatsApp and
+    Telegram data folders, and cannot change Blob Assistant's own program files.
+  - Commands an agent runs get their own process space inside the sandbox, without secret environment variables;
+    Blob Assistant's folders are hidden from them. Signal now talks to Blob Assistant over a private socket instead
+    of a network port, and Blob Assistant's own address refuses requests that come from an agent's command or from
+    its own tools (the agent's browser cannot open it either).
+  - While you have contacts, online models do not get desktop control, GUI automation, local-app or Blender code
+    tools, since they could see contacts on the screen. You can allow this in *Settings → General → Safety*.
+  - Limits: on Linux without `passt`, sandboxed commands of online models still share this computer's network (Signal
+    and Blob Assistant's address are protected as above); there is no command sandbox on Windows, so online models
+    run no commands there while you have contacts; agents outside Blob Assistant (Claude Code, Codex …) have their
+    own shell and are not covered.
+- **The app no longer freezes for seconds.** On a slow or busy disk every save waited for the disk to confirm, and a
+  log line could hold the whole app; sending a message, opening a new chat or switching people could take 10+
+  seconds. Saves and log lines no longer wait for the disk, and the contacts screen asks Signal only for the profile
+  photos that are on screen, two at a time, so photos never hold up your messages. A text you send to a person
+  shows in the chat at once as "sending…" and you can write the next one while Signal confirms it.
+- **New chat opens at once,** from any screen: the top *+ New chat* opens a chat without a project, a project's +
+  opens one in that project.
+- **Add people to a group.** A group now has *+ Add members*: tick people in a searchable list. A new empty group
+  opens this list by itself. The group's delete button is a plain ✕.
+- **Clearer contact rows.** The app a person is on is shown as a small text tag ("Signal", "WhatsApp") instead of a
+  coloured dot that looked like "online"; it is left out when the list is already filtered to one app.
+- **Safety settings fixed.** The checkboxes in *Settings → General → Safety* took the full width and pushed their
+  labels out of the card.
+
 ## 1.3.2
 
 - **Signal contacts import reliably.** Large contact lists no longer fail silently (a 64 KiB line limit cut
