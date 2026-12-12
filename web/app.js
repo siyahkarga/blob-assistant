@@ -4561,9 +4561,18 @@ function handleLiveEvent(evt) {
     if (state.selectedContactId === data.contact_id) appendInboxMessage(data.message);
     loadContacts();
   } else if (type === "contact_updated") {
+    if (data && data.deleted && state.selectedContactId === data.id) {
+      state.selectedContactId = null;
+      $("contact-detail").innerHTML = `<div class="empty-state">${escapeHtml(window.t("inbox_select_contact"))}</div>`;
+    }
     loadContacts();
   } else if (type === "channels_updated") {
     refreshInboxChannels();
+  } else if (type === "contact_groups_updated") {
+    loadContactGroups();
+  } else if (type === "signal_contacts_imported") {
+    loadContacts();
+    if (data.added) uiToast(window.t("sig_imported_later").replace("{added}", data.added), "info", 5000);
   } else if (type === "draft_created" || type === "draft_resolved") {
     loadDrafts();
   } else if (type === "approval_required") {
@@ -7016,6 +7025,7 @@ async function loadFactsForActivePersona() {
 
 async function loadContacts() {
   state.contacts = await api("/api/contacts");
+  if (!state.contactGroups) loadContactGroups();
   renderSidebarContacts();
   renderContactsList();
   if (state.selectedContactId) {
@@ -7023,6 +7033,136 @@ async function loadContacts() {
     if (still) renderContactDetail(still, false);
   }
 }
+
+/* ── Contacts: shared helpers ── */
+
+const CT_CHANNELS = ["signal", "whatsapp", "telegram"];
+const CT_CHANNEL_LABEL = { signal: "Signal", whatsapp: "WhatsApp", telegram: "Telegram" };
+const CT_CHANNEL_SVG = {
+  signal: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#3a76f0"/><path d="M12 5.7c-3.6 0-6.4 2.6-6.4 5.8 0 1.3.45 2.5 1.2 3.4l-.65 2.7 2.75-.95c.9.5 2 .78 3.1.78 3.6 0 6.4-2.6 6.4-5.9S15.6 5.7 12 5.7z" fill="#fff"/></svg>',
+  whatsapp: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#25d366"/><path d="M9.4 7.3c-.2-.4-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.3.3-.9.9-.9 2.2s.9 2.5 1.1 2.7c.1.2 1.8 2.9 4.5 4 2.2.9 2.7.7 3.2.7.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.7-.8c-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1-.3-.1-1.1-.4-2-1.3-.8-.7-1.3-1.5-1.4-1.8-.2-.3 0-.4.1-.5l.4-.4c.1-.2.2-.3.3-.5v-.5l-.7-1.7z" fill="#fff"/></svg>',
+  telegram: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2aabee"/><path d="M5.5 11.7l10.8-4.2c.5-.2 1 .1.8.9l-1.85 8.75c-.13.6-.5.75-1 .47l-2.8-2.07-1.35 1.3c-.15.15-.28.28-.57.28l.2-2.88 5.2-4.7c.23-.2-.05-.31-.35-.11l-6.43 4.05-2.77-.87c-.6-.19-.61-.6.13-.9z" fill="#fff"/></svg>',
+};
+function chIcon(ch, size = 14) {
+  const el = document.createElement("span");
+  el.className = "ch-ico";
+  el.style.width = el.style.height = `${size}px`;
+  el.title = CT_CHANNEL_LABEL[ch] || ch;
+  el.innerHTML = CT_CHANNEL_SVG[ch] || "";
+  return el;
+}
+function chIcons(c, size = 14) {
+  const wrap = document.createElement("span");
+  wrap.className = "ch-icons";
+  for (const ch of _ctChannels(c)) wrap.appendChild(chIcon(ch, size));
+  return wrap;
+}
+
+function _ctChannels(c) { return [...new Set((c.identities || []).map((i) => i.channel))]; }
+function _ctLastTs(c) { return Math.max(c.last_message_at || 0, (c.last && c.last.ts) || 0); }
+// Like Signal: the people you talked to most recently first; people you never wrote with after them, newest added first
+function _ctSorted(list) {
+  return [...list].sort((a, b) => {
+    const ta = _ctLastTs(a), tb = _ctLastTs(b);
+    if (ta || tb) return tb - ta;
+    return (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0);
+  });
+}
+function _ctHue(name) { let h = 0; for (const ch of name || "?") h = (h * 31 + ch.codePointAt(0)) % 360; return h; }
+function _ctInitials(name) {
+  const parts = (name || "?").trim().split(/\s+/).filter(Boolean);
+  return ((parts[0] || "?").charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : "")).toUpperCase();
+}
+// Avatar: the Signal photo when there is one, otherwise coloured initials (a photo that fails is not asked again)
+const _ctNoPhoto = new Set();
+function ctAvatar(c, size = 36) {
+  const el = document.createElement("span");
+  el.className = "ct-avatar";
+  el.style.width = el.style.height = `${size}px`;
+  el.style.fontSize = `${Math.round(size * 0.38)}px`;
+  el.style.background = `hsl(${_ctHue(c.name)} 42% 32%)`;
+  el.textContent = _ctInitials(c.name);
+  if (_ctChannels(c).includes("signal") && !_ctNoPhoto.has(c.id)) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = `/api/contacts/${encodeURIComponent(c.id)}/avatar`;
+    img.onload = () => { el.textContent = ""; el.appendChild(img); };
+    img.onerror = () => _ctNoPhoto.add(c.id);
+  }
+  return el;
+}
+function ctTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const lang = (window.getUiLang && window.getUiLang()) || undefined;
+  const startOfDay = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((startOfDay(now) - startOfDay(d)) / 86400000);
+  if (days <= 0) return d.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  if (days === 1) return window.t("ct_yesterday");
+  if (days < 7) return d.toLocaleDateString(lang, { weekday: "short" });
+  return d.toLocaleDateString(lang, { day: "2-digit", month: "2-digit", year: "2-digit" });
+}
+function ctPreview(c) {
+  const l = c.last;
+  if (!l) return window.t("ct_no_messages");
+  const media = { image: "📷 ", audio: "🎤 ", video: "🎬 ", file: "📎 " }[l.kind] || "";
+  let text = (l.text || "").replace(/\s+/g, " ").trim();
+  if (text === "(medya)") text = "";
+  const who = l.role === "owner" ? `${window.t("ct_you")}: ` : l.role === "agent" ? "🤖 " : "";
+  return `${who}${media}${text || (media ? window.t("ct_media") : "")}`;
+}
+function ctModeBadge(c) {
+  if (c.reply_mode === "draft") return `<span class="ct-mode draft" title="${escapeHtml(window.t("mode_help_draft"))}">📝</span>`;
+  if (c.reply_mode === "auto") return `<span class="ct-mode auto" title="${escapeHtml(window.t("mode_help_auto"))}">✅</span>`;
+  return "";
+}
+
+async function deleteContact(c) {
+  const ok = await uiConfirm(window.t("ct_delete_confirm").replace("{name}", c.name), {
+    title: window.t("ct_delete"), danger: true, confirmText: window.t("ct_delete"), icon: "🗑",
+  });
+  if (!ok) return;
+  try {
+    await api(`/api/contacts/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+  } catch (err) {
+    uiToast(err.message || String(err), "error", 5000);
+    return;
+  }
+  if (state.selectedContactId === c.id) {
+    state.selectedContactId = null;
+    $("contact-detail").innerHTML = `<div class="empty-state">${escapeHtml(window.t("inbox_select_contact"))}</div>`;
+  }
+  await loadContacts();
+  uiToast(window.t("ct_deleted").replace("{name}", c.name), "info", 3000);
+}
+
+function ctMenu(anchor, c) {
+  document.querySelectorAll(".ct-menu").forEach((m) => m.remove());
+  const menu = document.createElement("div");
+  menu.className = "ct-menu";
+  const items = [
+    ["⚡", window.t("qa_title_short"), () => openPeopleActions([c.id])],
+    ["☑", window.t("sel_mode"), () => { state.ctSelecting = true; (state.ctSelected || (state.ctSelected = new Set())).add(c.id); renderContactsList(); }],
+    ["🧹", window.t("ct_clear_notes"), async () => { await api(`/api/contacts/${encodeURIComponent(c.id)}/profile`, { method: "DELETE" }); loadContacts(); }],
+    ["🗑", window.t("ct_delete"), () => deleteContact(c), "danger"],
+  ];
+  for (const [icon, label, fn, cls] of items) {
+    const b = document.createElement("button");
+    b.className = `ct-menu-item ${cls || ""}`;
+    b.textContent = `${icon}  ${label}`;
+    b.onclick = (e) => { e.stopPropagation(); menu.remove(); fn(); };
+    menu.appendChild(b);
+  }
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
+  menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
+}
+
+/* ── Sidebar: one small section per channel, the 3 latest people in each ── */
 
 function renderSidebarContacts() {
   const el = $("sidebar-contacts-list");
@@ -7036,79 +7176,438 @@ function renderSidebarContacts() {
     el.appendChild(emptyBtn);
     return;
   }
-  const SB_MAX = 8;
-  const busy = state.contacts.filter((c) => (c.message_count || 0) > 0 || (c.reply_mode && c.reply_mode !== "off") || c.id === state.selectedContactId);
-  const shown = busy.slice(0, SB_MAX);
-  let allBtn = null;
-  if (!shown.length || state.contacts.length > shown.length) {
-    allBtn = document.createElement("button");
-    allBtn.className = "sb-contact-row sb-contact-all";
-    allBtn.innerHTML = `<span class="muted small">${escapeHtml(window.t("all_contacts").replace("{n}", state.contacts.length))} →</span>`;
-    allBtn.onclick = () => switchView("inbox");
-    if (!shown.length) { el.appendChild(allBtn); return; }
+  const PER_CHANNEL = 3;
+  for (const ch of CT_CHANNELS) {
+    const people = _ctSorted(state.contacts.filter((c) => _ctChannels(c).includes(ch)));
+    if (!people.length) continue;
+    const head = document.createElement("button");
+    head.className = "sb-chan-head";
+    head.innerHTML = `<span>${CT_CHANNEL_LABEL[ch]}</span><span class="sb-chan-count">${people.length}</span>`;
+    head.prepend(chIcon(ch, 12));
+    head.title = window.t("ct_show_all_channel").replace("{ch}", CT_CHANNEL_LABEL[ch]);
+    head.onclick = () => { state.contactsFilter = ch; switchView("inbox"); renderContactsList(); };
+    el.appendChild(head);
+    for (const c of people.slice(0, PER_CHANNEL)) {
+      const btn = document.createElement("button");
+      const isSel = state.activeView === "inbox" && state.selectedContactId === c.id;
+      btn.className = `sb-contact-row ${isSel ? "active" : ""}`;
+      const left = document.createElement("span");
+      left.className = "sb-contact-left";
+      left.appendChild(ctAvatar(c, 22));
+      const nm = document.createElement("span");
+      nm.className = "sb-contact-name";
+      nm.textContent = c.name;
+      left.appendChild(nm);
+      btn.appendChild(left);
+      if (c.reply_mode && c.reply_mode !== "off") {
+        const dot = document.createElement("span");
+        dot.className = `sb-mode-dot ${c.reply_mode}`;
+        dot.title = window.t(`mode_help_${c.reply_mode}`);
+        btn.appendChild(dot);
+      }
+      btn.onclick = async () => { switchView("inbox"); await selectContact(c.id); };
+      el.appendChild(btn);
+    }
   }
-  for (const c of shown) {
-    const btn = document.createElement("button");
-    const isSel = state.activeView === "inbox" && state.selectedContactId === c.id;
-    btn.className = `sb-contact-row ${isSel ? "active" : ""}`;
-    const init = (c.name || "?").trim().charAt(0).toUpperCase();
-    const mode = c.reply_mode || "off";
-    btn.innerHTML = `
-      <span class="sb-contact-left">
-        <span class="sb-avatar">${escapeHtml(init)}</span>
-        <span class="sb-contact-name">${escapeHtml(c.name)}</span>
-      </span>
-      <span class="sb-mode-dot ${mode}" title="Reply mode: ${mode}"></span>
-    `;
-    btn.onclick = async () => {
-      switchView("inbox");
-      await selectContact(c.id);
-      renderSidebarContacts();
-    };
-    el.appendChild(btn);
+  const allBtn = document.createElement("button");
+  allBtn.className = "sb-contact-row sb-contact-all";
+  allBtn.innerHTML = `<span class="muted small">${escapeHtml(window.t("all_contacts").replace("{n}", state.contacts.length))} →</span>`;
+  allBtn.onclick = () => { state.contactsFilter = "all"; switchView("inbox"); renderContactsList(); };
+  el.appendChild(allBtn);
+}
+
+/* ── Inbox list: compact rows like a messenger, newest first ── */
+
+function renderContactFilter() {
+  const bar = $("contacts-filter");
+  if (!bar) return;
+  const present = CT_CHANNELS.filter((ch) => state.contacts.some((c) => _ctChannels(c).includes(ch)));
+  bar.classList.remove("hidden");
+  bar.innerHTML = "";
+  for (const ch of ["all", ...present]) {
+    const n = ch === "all" ? state.contacts.length : state.contacts.filter((c) => _ctChannels(c).includes(ch)).length;
+    const b = document.createElement("button");
+    b.className = `ct-filter ${(state.contactsFilter || "all") === ch ? "active" : ""}`;
+    b.textContent = `${ch === "all" ? window.t("ct_all") : CT_CHANNEL_LABEL[ch]} ${n}`;
+    if (ch !== "all") b.prepend(chIcon(ch, 12));
+    b.onclick = () => { state.contactsFilter = ch; renderContactsList(); };
+    bar.appendChild(b);
   }
-  if (allBtn) el.appendChild(allBtn);
+  for (const g of state.contactGroups || []) {
+    const b = document.createElement("button");
+    b.className = `ct-filter group ${state.contactsFilter === `group:${g.id}` ? "active" : ""}`;
+    b.textContent = `👥 ${g.name} ${g.members.length}`;
+    b.onclick = () => { state.contactsFilter = `group:${g.id}`; renderContactsList(); };
+    bar.appendChild(b);
+  }
+  const add = document.createElement("button");
+  add.className = "ct-filter ct-filter-add";
+  add.textContent = `+ ${window.t("grp_new")}`;
+  add.onclick = async () => {
+    const name = await uiPrompt(window.t("grp_new_title"), "", window.t("grp_name_ph"));
+    if (!name || !name.trim()) return;
+    try {
+      const g = await api("/api/contact-groups", { method: "POST", body: { name: name.trim(), add: [...(state.ctSelected || [])] } });
+      await loadContactGroups();
+      state.contactsFilter = `group:${g.id}`;
+      renderContactsList();
+    } catch (err) { uiToast(err.message || String(err), "error", 5000); }
+  };
+  bar.appendChild(add);
+}
+
+async function loadContactGroups() {
+  try { state.contactGroups = await api("/api/contact-groups"); } catch (_) { state.contactGroups = []; }
+  renderContactsList();
 }
 
 function renderContactsList() {
   const el = $("contacts-list");
   if (!el) return;
+  renderContactFilter();
   el.innerHTML = "";
   if (!state.contacts.length) {
     el.innerHTML = `<div class="muted small" style="padding:12px;">${escapeHtml(window.t("inbox_empty_contacts"))}</div>`;
     return;
   }
   const q = ($("contacts-search")?.value || "").trim().toLocaleLowerCase();
-  const list = q
-    ? state.contacts.filter((c) => (c.name || "").toLocaleLowerCase().includes(q) || (c.identities || []).some((i) => (i.external_id || "").includes(q)))
-    : state.contacts;
+  let f = state.contactsFilter || "all";
+  const group = f.startsWith("group:") ? (state.contactGroups || []).find((g) => `group:${g.id}` === f) : null;
+  if (f.startsWith("group:") && !group) { f = state.contactsFilter = "all"; }
+  let list = f === "all" ? state.contacts
+    : group ? state.contacts.filter((c) => group.members.includes(c.id))
+    : state.contacts.filter((c) => _ctChannels(c).includes(f));
+  renderGroupStrip(group, list);
+  if (q) list = list.filter((c) => (c.name || "").toLocaleLowerCase().includes(q) || (c.identities || []).some((i) => (i.external_id || "").includes(q)));
+  list = _ctSorted(list);
   if (!list.length) {
     el.innerHTML = `<div class="muted small" style="padding:12px;">${escapeHtml(window.t("contacts_no_match"))}</div>`;
     return;
   }
+  const sel = state.ctSelected || (state.ctSelected = new Set());
   for (const c of list) {
     const row = document.createElement("div");
-    row.className = `contact-row ${state.selectedContactId === c.id ? "active" : ""}`;
-    const chans = [...new Set((c.identities || []).map((i) => i.channel))];
-    row.innerHTML = `
-      <div class="contact-top">
-        <span>${escapeHtml(c.name)}</span>
-        <span class="muted small">${c.message_count} msg</span>
-      </div>
-      <div class="row-gap">${chans.map((ch) => `<span class="chan-tag">${ch}</span>`).join("")}</div>
-      <div class="mode-pills">
-        <button class="mode-pill ${c.reply_mode === "off" ? "on-off" : ""}" data-m="off">🚫 ${escapeHtml(window.t("mode_off"))}</button>
-        <button class="mode-pill ${c.reply_mode === "draft" ? "on-draft" : ""}" data-m="draft">📝 ${escapeHtml(window.t("mode_draft"))}</button>
-        <button class="mode-pill ${c.reply_mode === "auto" ? "on-auto" : ""}" data-m="auto">✅ ${escapeHtml(window.t("mode_auto"))}</button>
-      </div>
-    `;
-    row.onclick = (e) => {
-      const mBtn = e.target.closest(".mode-pill");
-      if (mBtn) { e.stopPropagation(); setContactMode(c.id, mBtn.dataset.m); return; }
+    row.className = `ct-row ${state.selectedContactId === c.id ? "active" : ""} ${state.ctSelecting && sel.has(c.id) ? "checked" : ""}`;
+    if (state.ctSelecting) {
+      const cb = document.createElement("span");
+      cb.className = `ct-check ${sel.has(c.id) ? "on" : ""}`;
+      cb.textContent = sel.has(c.id) ? "✓" : "";
+      row.appendChild(cb);
+    }
+    row.appendChild(ctAvatar(c, 40));
+    const main = document.createElement("div");
+    main.className = "ct-main";
+    main.innerHTML = `<div class="ct-top"><span class="ct-name"></span><span class="ct-time"></span></div><div class="ct-bottom"><span class="ct-preview"></span>${ctModeBadge(c)}<button class="ct-more" title=""></button></div>`;
+    main.querySelector(".ct-name").textContent = c.name;
+    main.querySelector(".ct-top").insertBefore(chIcons(c, 13), main.querySelector(".ct-time"));
+    main.querySelector(".ct-time").textContent = ctTime((c.last && c.last.ts) || c.last_message_at);
+    main.querySelector(".ct-preview").textContent = ctPreview(c);
+    const more = main.querySelector(".ct-more");
+    more.textContent = "⋯";
+    more.title = window.t("ct_more");
+    more.onclick = (e) => { e.stopPropagation(); ctMenu(more, c); };
+    row.appendChild(main);
+    row.onclick = () => {
+      if (state.ctSelecting) {
+        if (sel.has(c.id)) sel.delete(c.id); else sel.add(c.id);
+        renderContactsList();
+        return;
+      }
       selectContact(c.id);
     };
+    row.oncontextmenu = (e) => { e.preventDefault(); ctMenu(more, c); };
     el.appendChild(row);
   }
+  renderSelectBar(list);
+}
+
+function renderGroupStrip(group, list) {
+  const strip = $("contacts-group-strip");
+  if (!strip) return;
+  if (!group) { strip.classList.add("hidden"); strip.innerHTML = ""; return; }
+  strip.classList.remove("hidden");
+  strip.innerHTML = `<span class="grp-title"></span><span class="grp-acts"></span>`;
+  strip.querySelector(".grp-title").textContent = `👥 ${group.name} · ${window.t("grp_people").replace("{n}", group.members.length)}`;
+  const acts = strip.querySelector(".grp-acts");
+  const mk = (label, title, fn) => { const b = document.createElement("button"); b.className = "btn-ghost small"; b.textContent = label; b.title = title; b.onclick = fn; acts.appendChild(b); };
+  mk(`⚡ ${window.t("qa_title_short")}`, window.t("qa_title_short"), () => openPeopleActions(group.members, group));
+  mk("✎", window.t("grp_rename"), async () => {
+    const name = await uiPrompt(window.t("grp_rename"), group.name);
+    if (!name || !name.trim()) return;
+    await api(`/api/contact-groups/${group.id}`, { method: "PATCH", body: { name: name.trim() } });
+    loadContactGroups();
+  });
+  mk("🗑", window.t("grp_delete"), async () => {
+    if (!(await uiConfirm(window.t("grp_delete_confirm").replace("{name}", group.name), { title: window.t("grp_delete"), danger: true, icon: "👥" }))) return;
+    await api(`/api/contact-groups/${group.id}`, { method: "DELETE" });
+    state.contactsFilter = "all";
+    loadContactGroups();
+  });
+}
+
+function renderSelectBar(list) {
+  const bar = $("contacts-select-bar");
+  const toggle = $("contacts-select-toggle");
+  if (toggle) toggle.classList.toggle("active", !!state.ctSelecting);
+  if (!bar) return;
+  if (!state.ctSelecting) { bar.classList.add("hidden"); return; }
+  const sel = state.ctSelected;
+  bar.classList.remove("hidden");
+  bar.innerHTML = `<span class="sel-count"></span><span class="sel-acts"></span>`;
+  bar.querySelector(".sel-count").textContent = window.t("sel_count").replace("{n}", sel.size);
+  const acts = bar.querySelector(".sel-acts");
+  const mk = (label, fn, cls = "btn-ghost small") => { const b = document.createElement("button"); b.className = cls; b.textContent = label; b.onclick = fn; acts.appendChild(b); return b; };
+  mk(window.t("sel_all"), () => { for (const c of list) sel.add(c.id); renderContactsList(); });
+  const go = mk(`⚡ ${window.t("qa_title_short")}`, () => openPeopleActions([...sel]), "btn-primary small");
+  go.disabled = !sel.size;
+  mk("✕", () => { state.ctSelecting = false; sel.clear(); renderContactsList(); });
+}
+
+/* ── Quick actions for one person, a selection or a group ── */
+
+function _assistantIsLocal() {
+  const p = (state.personas || []).find((x) => x.id === "ass");
+  return !!p && (!p.backend || p.backend === "ollama");
+}
+
+async function _peopleTask(ids, task) {
+  if (!_assistantIsLocal()) { uiToast(window.t("qa_remote_blocked"), "error", 7000); return false; }
+  const people = ids.map((id) => state.contacts.find((c) => c.id === id)).filter(Boolean);
+  const who = people.map((c) => `${c.name} (${_ctChannels(c).map((ch) => CT_CHANNEL_LABEL[ch]).join(", ")})`).join("; ");
+  await selectPersona("ass");
+  const input = $("chat-input");
+  if (!input) return false;
+  input.value = `${task.trim()}\n\n[${window.t("qa_people_label")}: ${who}]`;
+  sendChatMessage();
+  return true;
+}
+
+function _scheduleFrom(form) {
+  const time = form.querySelector(".qa-time").value || "10:00";
+  const [hh, mm] = time.split(":").map((x) => parseInt(x, 10));
+  const rep = form.querySelector(".qa-repeat").value;
+  if (rep === "once") {
+    const day = form.querySelector(".qa-date").value;
+    if (!day) throw new Error(window.t("qa_pick_date"));
+    return `once ${day} ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  }
+  if (rep === "daily") return `${mm} ${hh} * * *`;
+  if (rep === "weekdays") return `${mm} ${hh} * * 1-5`;
+  return `${mm} ${hh} * * ${form.querySelector(".qa-weekday").value}`;
+}
+
+function openPeopleActions(ids, group = null) {
+  ids = [...new Set(ids)].filter((id) => state.contacts.some((c) => c.id === id));
+  if (!ids.length) { uiToast(window.t("qa_none"), "info", 3000); return; }
+  document.getElementById("qa-modal")?.remove();
+  const one = ids.length === 1 ? state.contacts.find((c) => c.id === ids[0]) : null;
+  const ov = document.createElement("div");
+  ov.id = "qa-modal";
+  ov.className = "overlay";
+  const card = document.createElement("div");
+  card.className = "qa-card";
+  ov.appendChild(card);
+  const head = document.createElement("div");
+  head.className = "qa-head";
+  if (one) { head.appendChild(ctAvatar(one, 40)); }
+  const ht = document.createElement("div");
+  ht.innerHTML = `<div class="qa-name"></div><div class="qa-sub muted small"></div>`;
+  ht.querySelector(".qa-name").textContent = one ? one.name : group ? `👥 ${group.name}` : window.t("sel_count").replace("{n}", ids.length);
+  ht.querySelector(".qa-sub").textContent = one ? _ctChannels(one).map((ch) => CT_CHANNEL_LABEL[ch]).join(" · ")
+    : ids.map((id) => state.contacts.find((c) => c.id === id)?.name).filter(Boolean).slice(0, 6).join(", ") + (ids.length > 6 ? ` +${ids.length - 6}` : "");
+  head.appendChild(ht);
+  const x = document.createElement("button");
+  x.className = "btn-ghost small qa-x";
+  x.textContent = "✕";
+  x.onclick = () => ov.remove();
+  head.appendChild(x);
+  card.appendChild(head);
+
+  const tabs = document.createElement("div");
+  tabs.className = "qa-tabs";
+  const body = document.createElement("div");
+  body.className = "qa-body";
+  card.appendChild(tabs);
+  card.appendChild(body);
+  const panes = {};
+  const addTab = (key, label) => {
+    const b = document.createElement("button");
+    b.className = "qa-tab";
+    b.textContent = label;
+    b.onclick = () => { tabs.querySelectorAll(".qa-tab").forEach((t) => t.classList.toggle("active", t === b)); Object.entries(panes).forEach(([k, p]) => p.classList.toggle("hidden", k !== key)); };
+    tabs.appendChild(b);
+    const p = document.createElement("div");
+    p.className = "qa-pane hidden";
+    body.appendChild(p);
+    panes[key] = p;
+    return { b, p };
+  };
+
+  // Task for the (local) Assistant
+  const tTask = addTab("task", `🤖 ${window.t("qa_task")}`);
+  tTask.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea><div class="qa-chips"></div><div class="qa-row"><button class="btn-primary small qa-go"></button></div>`;
+  tTask.p.querySelector(".qa-help").textContent = _assistantIsLocal() ? window.t("qa_task_help") : window.t("qa_remote_blocked");
+  const taskText = tTask.p.querySelector(".qa-text");
+  taskText.placeholder = window.t("qa_task_ph");
+  const chips = one ? ["qa_s_summary", "qa_s_draft", "qa_s_todo", "qa_s_birthday"] : ["qa_s_group_summary", "qa_s_group_invite", "qa_s_group_todo"];
+  for (const k of chips) {
+    const c = document.createElement("button");
+    c.className = "qa-chip";
+    c.textContent = window.t(k);
+    c.onclick = () => { taskText.value = window.t(k); taskText.focus(); };
+    tTask.p.querySelector(".qa-chips").appendChild(c);
+  }
+  const goTask = tTask.p.querySelector(".qa-go");
+  goTask.textContent = window.t("qa_task_go");
+  goTask.disabled = !_assistantIsLocal();
+  goTask.onclick = async () => {
+    if (!taskText.value.trim()) { taskText.focus(); return; }
+    if (await _peopleTask(ids, taskText.value)) ov.remove();
+  };
+
+  // Message now (to everyone separately)
+  const tMsg = addTab("msg", `✉️ ${window.t("qa_msg")}`);
+  tMsg.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea><div class="qa-row"><button class="btn-primary small qa-go"></button></div>`;
+  tMsg.p.querySelector(".qa-help").textContent = one ? window.t("qa_msg_help_one") : window.t("qa_msg_help_many").replace("{n}", ids.length);
+  const msgText = tMsg.p.querySelector(".qa-text");
+  msgText.placeholder = window.t("qa_msg_ph");
+  const goMsg = tMsg.p.querySelector(".qa-go");
+  goMsg.textContent = window.t("send");
+  goMsg.onclick = async () => {
+    const text = msgText.value.trim();
+    if (!text) { msgText.focus(); return; }
+    if (ids.length > 1 && !(await uiConfirm(window.t("qa_msg_confirm").replace("{n}", ids.length), { title: window.t("qa_msg"), icon: "✉️", confirmText: window.t("send") }))) return;
+    goMsg.disabled = true;
+    try {
+      const r = await api("/api/contacts/bulk-send", { method: "POST", body: { ids, text } });
+      if (r.failed && r.failed.length) uiToast(window.t("qa_msg_partial").replace("{sent}", r.sent).replace("{n}", ids.length) + "\n" + r.failed.slice(0, 4).map((f) => `${f.name}: ${f.why}`).join("\n"), "error", 9000);
+      else uiToast(window.t("qa_msg_done").replace("{n}", r.sent), "info", 3500);
+      if (r.sent) ov.remove();
+    } catch (err) { uiToast(err.message || String(err), "error", 6000); }
+    goMsg.disabled = false;
+  };
+
+  // Timed message (no AI: the text goes out word for word)
+  const tTime = addTab("timed", `⏰ ${window.t("qa_timed")}`);
+  const today = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  tTime.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
+    <div class="qa-row qa-when">
+      <select class="qa-repeat"></select>
+      <input class="qa-date" type="date" />
+      <select class="qa-weekday hidden"></select>
+      <input class="qa-time" type="time" value="10:00" />
+    </div>
+    <div class="qa-row"><button class="btn-primary small qa-go"></button></div>`;
+  tTime.p.querySelector(".qa-help").textContent = window.t("qa_timed_help");
+  const timedText = tTime.p.querySelector(".qa-text");
+  timedText.placeholder = window.t("qa_msg_ph");
+  const rep = tTime.p.querySelector(".qa-repeat");
+  for (const [v, k] of [["once", "qa_once"], ["daily", "qa_daily"], ["weekdays", "qa_weekdays"], ["weekly", "qa_weekly"]]) rep.add(new Option(window.t(k), v));
+  rep.value = "daily";
+  const wd = tTime.p.querySelector(".qa-weekday");
+  const lang = (window.getUiLang && window.getUiLang()) || undefined;
+  for (let i = 1; i <= 7; i++) wd.add(new Option(new Date(2024, 0, i).toLocaleDateString(lang, { weekday: "long" }), String(i % 7)));
+  const dateIn = tTime.p.querySelector(".qa-date");
+  dateIn.value = iso(new Date(today.getTime() + 86400000));
+  dateIn.min = iso(today);
+  const syncWhen = () => { dateIn.classList.toggle("hidden", rep.value !== "once"); wd.classList.toggle("hidden", rep.value !== "weekly"); };
+  rep.onchange = syncWhen;
+  syncWhen();
+  const goTime = tTime.p.querySelector(".qa-go");
+  goTime.textContent = window.t("qa_timed_go");
+  goTime.onclick = async () => {
+    const text = timedText.value.trim();
+    if (!text) { timedText.focus(); return; }
+    let schedule;
+    try { schedule = _scheduleFrom(tTime.p); } catch (err) { uiToast(err.message, "error", 4000); return; }
+    goTime.disabled = true;
+    try {
+      const t = await api("/api/contacts/timed-message", { method: "POST", body: { ids, text, schedule } });
+      const when = [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", tTime.p.querySelector(".qa-time").value].filter(Boolean).join(" · ");
+      uiToast(window.t("qa_timed_done").replace("{when}", when || t.schedule_text || schedule), "info", 6000);
+      ov.remove();
+    } catch (err) { uiToast(err.message || String(err), "error", 6000); }
+    goTime.disabled = false;
+  };
+
+  // Groups
+  const tGrp = addTab("groups", `👥 ${window.t("qa_groups")}`);
+  const renderGroupsPane = () => {
+    tGrp.p.innerHTML = `<div class="small muted qa-help"></div><div class="qa-groups"></div><div class="qa-row"><input class="qa-newgroup" type="text" /><button class="btn-ghost small qa-addgroup"></button></div>`;
+    tGrp.p.querySelector(".qa-help").textContent = window.t("qa_groups_help");
+    const box = tGrp.p.querySelector(".qa-groups");
+    const groups = state.contactGroups || [];
+    if (!groups.length) box.innerHTML = `<div class="muted small">${escapeHtml(window.t("grp_none"))}</div>`;
+    for (const g of groups) {
+      const inAll = ids.every((id) => g.members.includes(id));
+      const lab = document.createElement("label");
+      lab.className = "qa-group-row";
+      lab.innerHTML = `<input type="checkbox" /> <span></span>`;
+      lab.querySelector("span").textContent = `${g.name} (${g.members.length})`;
+      const cb = lab.querySelector("input");
+      cb.checked = inAll;
+      cb.onchange = async () => {
+        await api(`/api/contact-groups/${g.id}`, { method: "PATCH", body: cb.checked ? { add: ids } : { remove: ids } });
+        await loadContactGroups();
+        renderGroupsPane();
+      };
+      box.appendChild(lab);
+    }
+    const nm = tGrp.p.querySelector(".qa-newgroup");
+    nm.placeholder = window.t("grp_name_ph");
+    const ab = tGrp.p.querySelector(".qa-addgroup");
+    ab.textContent = `+ ${window.t("grp_new")}`;
+    ab.onclick = async () => {
+      if (!nm.value.trim()) { nm.focus(); return; }
+      try {
+        await api("/api/contact-groups", { method: "POST", body: { name: nm.value.trim(), add: ids } });
+        await loadContactGroups();
+        renderGroupsPane();
+      } catch (err) { uiToast(err.message || String(err), "error", 5000); }
+    };
+  };
+  renderGroupsPane();
+
+  // Reply mode for everyone
+  const tMode = addTab("mode", `🔁 ${window.t("qa_mode")}`);
+  tMode.p.innerHTML = `<div class="small muted qa-help"></div><div class="mode-seg qa-mode-seg"></div>`;
+  tMode.p.querySelector(".qa-help").textContent = window.t("qa_mode_help");
+  const curModes = new Set(ids.map((id) => state.contacts.find((c) => c.id === id)?.reply_mode));
+  for (const m of ["off", "draft", "auto"]) {
+    const b = document.createElement("button");
+    b.className = `mode-seg-btn ${m} ${curModes.size === 1 && curModes.has(m) ? "active" : ""}`;
+    b.textContent = window.t(`mode_${m}`);
+    b.title = window.t(`mode_help_${m}`);
+    b.onclick = async () => {
+      await api("/api/contacts/bulk-mode", { method: "POST", body: { ids, mode: m } });
+      tMode.p.querySelectorAll(".mode-seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+      loadContacts();
+    };
+    tMode.p.querySelector(".qa-mode-seg").appendChild(b);
+  }
+
+  if (!one) {
+    const tDel = addTab("delete", `🗑 ${window.t("qa_delete")}`);
+    tDel.p.innerHTML = `<div class="small muted qa-help"></div><div class="qa-row"><button class="btn-danger small qa-go"></button></div>`;
+    tDel.p.querySelector(".qa-help").textContent = window.t("qa_delete_help").replace("{n}", ids.length);
+    const gd = tDel.p.querySelector(".qa-go");
+    gd.textContent = window.t("qa_delete_go").replace("{n}", ids.length);
+    gd.onclick = async () => {
+      if (!(await uiConfirm(window.t("qa_delete_confirm").replace("{n}", ids.length), { title: window.t("qa_delete"), danger: true, icon: "🗑" }))) return;
+      for (const id of ids) { try { await api(`/api/contacts/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (_) {} }
+      state.ctSelected?.clear();
+      state.ctSelecting = false;
+      ov.remove();
+      await loadContacts();
+      loadContactGroups();
+    };
+  }
+
+  tabs.querySelector(".qa-tab").click();
+  ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+  document.body.appendChild(ov);
+  setTimeout(() => taskText.focus(), 30);
 }
 
 async function setContactMode(cid, mode, durationMinutes = null) {
@@ -7124,47 +7623,164 @@ async function selectContact(cid) {
   if (contact) await renderContactDetail(contact, true);
 }
 
+function _ctModeControl(contact) {
+  const wrap = document.createElement("div");
+  wrap.className = "mode-seg-wrap";
+  const seg = document.createElement("div");
+  seg.className = "mode-seg";
+  for (const m of ["off", "draft", "auto"]) {
+    const b = document.createElement("button");
+    b.className = `mode-seg-btn ${m} ${contact.reply_mode === m ? "active" : ""}`;
+    b.textContent = window.t(`mode_${m}`);
+    b.title = window.t(`mode_help_${m}`);
+    b.onclick = () => setContactMode(contact.id, m);
+    seg.appendChild(b);
+  }
+  wrap.appendChild(seg);
+  const info = document.createElement("button");
+  info.className = "mode-info";
+  info.textContent = "?";
+  info.title = window.t("mode_help_title");
+  info.onclick = () => {
+    const box = $("cd-mode-help");
+    if (box) box.classList.toggle("hidden");
+  };
+  wrap.appendChild(info);
+  if (contact.reply_mode === "auto" && contact.reply_until) {
+    const until = document.createElement("span");
+    until.className = "muted small";
+    until.textContent = window.t("mode_until").replace("{t}", new Date(contact.reply_until * 1000).toLocaleTimeString((window.getUiLang && window.getUiLang()) || undefined, { hour: "2-digit", minute: "2-digit" }));
+    wrap.appendChild(until);
+  }
+  return wrap;
+}
+
 async function renderContactDetail(contact, fetchMsgs = true) {
   const box = $("contact-detail");
-  const profileSummary = contact.profile?.summary || "No AI profile yet (auto-builds as messages arrive).";
-  const styleSummary = contact.owner_style?.tone ? `Your style: ${contact.owner_style.tone} (${contact.owner_style.patterns || ""})` : "";
+  const head = () => {
+    const h = document.createElement("div");
+    h.className = "cd-head";
+    h.id = "cd-head";
+    const who = document.createElement("div");
+    who.className = "cd-who";
+    who.appendChild(ctAvatar(contact, 40));
+    const names = document.createElement("div");
+    names.innerHTML = `<div class="cd-name"></div><div class="cd-sub"></div>`;
+    names.querySelector(".cd-name").textContent = contact.name;
+    const sub = names.querySelector(".cd-sub");
+    for (const ch of _ctChannels(contact)) { const it = document.createElement("span"); it.className = "cd-ch"; it.appendChild(chIcon(ch, 13)); it.append(CT_CHANNEL_LABEL[ch] || ch); sub.appendChild(it); }
+    who.appendChild(names);
+    who.classList.add("clickable");
+    who.title = window.t("qa_open_hint");
+    who.onclick = () => openPeopleActions([contact.id]);
+    h.appendChild(who);
+    const right = document.createElement("div");
+    right.className = "cd-right";
+    right.appendChild(_ctModeControl(contact));
+    const more = document.createElement("button");
+    more.className = "btn-ghost small cd-more";
+    more.textContent = "⋯";
+    more.title = window.t("ct_more");
+    more.onclick = (e) => { e.stopPropagation(); ctMenu(more, contact); };
+    right.appendChild(more);
+    h.appendChild(right);
+    return h;
+  };
+  const help = () => {
+    const d = document.createElement("div");
+    d.id = "cd-mode-help";
+    d.className = "cd-mode-help hidden";
+    d.innerHTML = ["off", "draft", "auto"].map((m) => `<div><strong>${escapeHtml(window.t(`mode_${m}`))}</strong> — ${escapeHtml(window.t(`mode_help_${m}`))}</div>`).join("")
+      + `<div class="cd-auto1h"><button class="btn-ghost small" id="cd-auto-1h">⏱ ${escapeHtml(window.t("mode_auto_1h"))}</button></div>`;
+    return d;
+  };
+  const notes = () => {
+    const p = contact.profile || {};
+    const st = contact.owner_style || {};
+    const d = document.createElement("details");
+    d.className = "ai-notes";
+    d.id = "cd-notes";
+    const has = !!(p.summary || st.tone);
+    d.innerHTML = `<summary>🧠 ${escapeHtml(window.t("ai_notes"))}<span class="muted small"> — ${escapeHtml(has ? window.t("ai_notes_who") : window.t("ai_notes_none"))}</span></summary><div class="ai-notes-body"></div>`;
+    const body = d.querySelector(".ai-notes-body");
+    const add = (label, text) => { if (!text || (Array.isArray(text) && !text.length)) return; const r = document.createElement("div"); r.innerHTML = `<strong></strong> <span></span>`; r.querySelector("strong").textContent = `${label}:`; r.querySelector("span").textContent = Array.isArray(text) ? text.join(", ") : text; body.appendChild(r); };
+    add(window.t("ai_notes_summary"), p.summary);
+    add(window.t("ai_notes_relationship"), p.relationship);
+    add(window.t("ai_notes_their_style"), p.communication_style);
+    add(window.t("ai_notes_your_style"), [st.tone, st.patterns].filter(Boolean).join(" — "));
+    add(window.t("ai_notes_plans"), (p.commitments || []).filter(Boolean));
+    const actions = document.createElement("div");
+    actions.className = "row-gap mt-8";
+    actions.innerHTML = `<button class="btn-ghost small" id="cd-refresh-prof">⟳ ${escapeHtml(window.t("ai_notes_refresh"))}</button>`;
+    body.appendChild(actions);
+    return d;
+  };
+
   if (fetchMsgs || !box.querySelector("#inbox-msgs")) {
-    box.innerHTML = `
-      <div class="contact-detail-head">
-        <div><strong>${escapeHtml(contact.name)}</strong> <span class="muted small">• Lang: ${contact.lang || "?"}</span></div>
-        <div class="row-gap">
-          <button class="btn-ghost small" id="cd-auto-1h">⏱️ 1h Auto</button>
-          <button class="btn-ghost small" id="cd-refresh-prof">🧠 Refresh Profile</button>
-        </div>
-      </div>
-      <div class="profile-box">
-        <div><strong>AI Profile:</strong> ${escapeHtml(profileSummary)}</div>
-        ${styleSummary ? `<div class="mt-8"><strong>Style:</strong> ${escapeHtml(styleSummary)}</div>` : ""}
-      </div>
-      <div id="inbox-msgs" class="chat-messages"></div>
-      <div class="inbox-composer">
-        <input id="inbox-reply-input" type="text" placeholder="Message ${escapeHtml(contact.name)}..." />
-        <button id="inbox-reply-send" class="btn-primary">${escapeHtml(window.t("send"))}</button>
-      </div>
-    `;
-    $("cd-auto-1h").onclick = () => setContactMode(contact.id, "auto", 60);
-    $("cd-refresh-prof").onclick = async () => {
-      $("cd-refresh-prof").textContent = "⏳…";
-      await api(`/api/contacts/${contact.id}/profile/refresh`, { method: "POST" });
-      await loadContacts();
-      await selectContact(contact.id);
+    box.innerHTML = "";
+    box.appendChild(head());
+    box.appendChild(help());
+    box.appendChild(notes());
+    const msgs = document.createElement("div");
+    msgs.id = "inbox-msgs";
+    msgs.className = "chat-messages ib-list";
+    box.appendChild(msgs);
+    const comp = document.createElement("div");
+    comp.className = "ib-composer";
+    comp.innerHTML = `
+      <div id="ib-file-chip" class="ib-file-chip hidden"><span></span><button class="ib-file-x" title="">✕</button></div>
+      <div class="ib-compose-row">
+        <button id="ib-attach" class="ib-attach" title=""><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg></button>
+        <input id="ib-file" type="file" class="hidden" />
+        <textarea id="inbox-reply-input" rows="1"></textarea>
+        <button id="inbox-reply-send" class="btn-primary ib-send">${escapeHtml(window.t("send"))}</button>
+      </div>`;
+    box.appendChild(comp);
+    const input = $("inbox-reply-input");
+    input.placeholder = window.t("ct_message_to").replace("{name}", contact.name);
+    $("ib-attach").title = window.t("ct_attach");
+    const fileIn = $("ib-file");
+    const chip = $("ib-file-chip");
+    const showFile = () => {
+      const f = fileIn.files && fileIn.files[0];
+      chip.classList.toggle("hidden", !f);
+      if (f) chip.querySelector("span").textContent = `📎 ${f.name} · ${Math.max(1, Math.round(f.size / 1024))} KB`;
     };
+    $("ib-attach").onclick = () => fileIn.click();
+    fileIn.onchange = showFile;
+    chip.querySelector(".ib-file-x").onclick = () => { fileIn.value = ""; showFile(); };
+    input.oninput = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
+    input.addEventListener("paste", (e) => {
+      const f = [...(e.clipboardData?.files || [])][0];
+      if (f) { const dt = new DataTransfer(); dt.items.add(f); fileIn.files = dt.files; showFile(); e.preventDefault(); }
+    });
     const sendInbox = async () => {
-      const input = $("inbox-reply-input");
       const btn = $("inbox-reply-send");
       const val = input.value.trim();
-      if (!val || btn.disabled) return;
+      const f = fileIn.files && fileIn.files[0];
+      if ((!val && !f) || btn.disabled) return;
       btn.disabled = true;
       input.value = "";
+      input.oninput();
       try {
-        await api(`/api/contacts/${contact.id}/send`, { method: "POST", body: { text: val } });
+        if (f) {
+          const fd = new FormData();
+          fd.append("file", f);
+          fd.append("text", val);
+          const r = await fetch(`/api/contacts/${encodeURIComponent(contact.id)}/send-media`, { method: "POST", body: fd, credentials: "same-origin" });
+          if (!r.ok) {
+            let msg = `${r.status}`;
+            try { msg = (await r.json()).detail || msg; } catch (_) {}
+            const err = new Error(msg); err.status = r.status; throw err;
+          }
+          fileIn.value = "";
+          showFile();
+        } else {
+          await api(`/api/contacts/${contact.id}/send`, { method: "POST", body: { text: val } });
+        }
       } catch (err) {
         input.value = val;
+        input.oninput();
         uiToast(err.message || String(err), "error", 6000);
         if (err.status === 409 && /signal/i.test(err.message || "")) refreshInboxChannels();
       } finally {
@@ -7173,23 +7789,70 @@ async function renderContactDetail(contact, fetchMsgs = true) {
       }
     };
     $("inbox-reply-send").onclick = sendInbox;
-    $("inbox-reply-input").onkeydown = (e) => {
+    input.onkeydown = (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendInbox(); }
     };
-    const msgs = await api(`/api/contacts/${contact.id}/messages`);
-    const list = $("inbox-msgs");
-    list.innerHTML = "";
-    for (const m of msgs) appendInboxMessage(m);
-    list.scrollTop = list.scrollHeight;
+    const list = await api(`/api/contacts/${contact.id}/messages`);
+    msgs.innerHTML = "";
+    for (const m of list) appendInboxMessage(m, contact.id);
+    msgs.scrollTop = msgs.scrollHeight;
+  } else {
+    // Refresh only the header, help and notes (the messages and what you are typing stay)
+    const oldHead = $("cd-head");
+    if (oldHead) oldHead.replaceWith(head());
+    const oldNotes = $("cd-notes");
+    if (oldNotes) { const open = oldNotes.open; const n = notes(); n.open = open; oldNotes.replaceWith(n); }
   }
+  const a1h = $("cd-auto-1h");
+  if (a1h) a1h.onclick = () => setContactMode(contact.id, "auto", 60);
+  const rp = $("cd-refresh-prof");
+  if (rp) rp.onclick = async () => {
+    rp.textContent = "⏳…";
+    rp.disabled = true;
+    const r = await api(`/api/contacts/${contact.id}/profile/refresh`, { method: "POST" });
+    if (!r.ok) uiToast(window.t("ai_notes_too_few"), "info", 5000);
+    await loadContacts();
+  };
 }
 
-function appendInboxMessage(m) {
+function appendInboxMessage(m, cid = state.selectedContactId) {
   const list = $("inbox-msgs");
   if (!list) return;
+  const mine = m.sender_role !== "contact";
   const div = document.createElement("div");
-  div.className = `inbox-msg ${m.sender_role === "contact" ? "contact" : "owner"}`;
-  div.innerHTML = `<div class="msg-meta">[${m.channel}] ${escapeHtml(m.sender_name || m.sender_role)}</div>${escapeHtml(m.content)}`;
+  div.className = `ib-msg ${mine ? "mine" : "theirs"} ${m.sender_role === "agent" ? "agent" : ""}`;
+  if (m.attachment_kind && m.id && cid) {
+    const url = `/api/contacts/${encodeURIComponent(cid)}/messages/${encodeURIComponent(m.id)}/file`;
+    if (m.attachment_kind === "image") {
+      const a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener";
+      const img = document.createElement("img");
+      img.className = "ib-img"; img.loading = "lazy"; img.alt = ""; img.src = url;
+      img.onerror = () => { a.replaceWith(Object.assign(document.createElement("div"), { className: "muted small", textContent: `📷 ${window.t("ct_file_gone")}` })); };
+      a.appendChild(img);
+      div.appendChild(a);
+    } else if (m.attachment_kind === "audio") {
+      const au = document.createElement("audio");
+      au.controls = true; au.preload = "none"; au.src = url; au.className = "ib-audio";
+      div.appendChild(au);
+    } else {
+      const a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener"; a.className = "ib-file";
+      a.textContent = `📎 ${window.t("ct_open_file")}`;
+      div.appendChild(a);
+    }
+  }
+  const text = (m.content || "").trim();
+  if (text && text !== "(medya)") {
+    const t = document.createElement("div");
+    t.className = "ib-text";
+    t.textContent = text;
+    div.appendChild(t);
+  }
+  const meta = document.createElement("div");
+  meta.className = "ib-time";
+  meta.textContent = `${m.sender_role === "agent" ? "🤖 " : ""}${ctTime(m.created_ts)}`;
+  div.appendChild(meta);
   list.appendChild(div);
   list.scrollTop = list.scrollHeight;
 }
@@ -9165,6 +9828,11 @@ function bindStaticEvents() {
     }
   };
   $("contacts-search").oninput = () => renderContactsList();
+  $("contacts-select-toggle").onclick = () => {
+    state.ctSelecting = !state.ctSelecting;
+    if (!state.ctSelecting) state.ctSelected?.clear();
+    renderContactsList();
+  };
   $("btn-add-contact").onclick = async () => {
     const vals = await uiDialog({
       title: window.t("add_contact"),
@@ -9658,13 +10326,14 @@ async function loadSchedules() {
       <div class="sch-meta muted small"></div>
       <div class="sch-result small hidden"></div>
       <div class="sch-actions"></div>`;
-    row.querySelector(".sch-name").textContent = `${t.persona_id === "age" ? "🤖" : "💬"} ${t.name}`;
+    row.querySelector(".sch-name").textContent = t.persona_id === "msg" ? t.name : `${t.persona_id === "age" ? "🤖" : "💬"} ${t.name}`;
     row.querySelector(".sch-when").textContent = t.schedule_text;
     row.querySelector(".sch-prompt").textContent = t.prompt.length > 220 ? `${t.prompt.slice(0, 219)}…` : t.prompt;
     row.querySelector(".sch-meta").textContent =
       `${window.t("sch_next")}: ${t.enabled ? _schFmt(t.next_run_ts) : window.t("sch_paused")} · ` +
       `${window.t("sch_last")}: ${_schFmt(t.last_run_ts)} (${status})` +
-      (t.deliver ? ` · → ${t.deliver}` : "");
+      (t.deliver ? ` · → ${t.deliver}` : "") +
+      (t.targets ? ` · → ${t.targets.join(", ")}` : "");
     if (t.last_result) {
       const r = row.querySelector(".sch-result");
       r.textContent = t.last_result.length > 400 ? `${t.last_result.slice(0, 399)}…` : t.last_result;
@@ -9790,21 +10459,37 @@ function _sigMsg(text, kind = "info") {
   m.className = `small sig-msg ${kind}${text ? "" : " hidden"}`;
 }
 
+let _sigConnecting = false;
+
 async function _sigConnect(number) {
+  if (_sigConnecting) return;
+  _sigConnecting = true;
+  if (_sigPoll) { clearInterval(_sigPoll); _sigPoll = null; }
+  // The QR code has done its job: show only the progress from here
+  const body = $("sig-body");
+  body.innerHTML = "";
+  const row = document.createElement("div");
+  row.className = "sig-row";
+  row.innerHTML = `<span>⏳ <strong class="mono"></strong></span>`;
+  row.querySelector("strong").textContent = number;
+  body.appendChild(row);
   _sigMsg(window.t("sig_connecting"));
-  $("sig-body").querySelectorAll("button").forEach((b) => (b.disabled = true));
   try {
     const r = await api("/api/channels/signal/connect", { method: "POST", body: { account: number } });
     const imp = r.imported || {};
-    _sigMsg(imp.error
-      ? `${window.t("sig_connected")} ${window.t("sig_import_failed")}: ${imp.error}`
-      : `${window.t("sig_connected")} ${window.t("sig_imported").replace("{added}", imp.added || 0).replace("{updated}", imp.updated || 0)}`, "ok");
+    let text = window.t("sig_connected");
+    if (imp.error) text += ` ${window.t("sig_import_failed")}: ${imp.error}`;
+    else if (imp.added || imp.updated) text += ` ${window.t("sig_imported").replace("{added}", imp.added || 0).replace("{updated}", imp.updated || 0)}`;
+    else text += ` ${window.t("sig_contacts_coming")}`;
+    _sigMsg(text, "ok");
     loadContacts();
     refreshInboxChannels();
     renderSignalModal(r);
   } catch (err) {
     _sigMsg(err.message || String(err), "error");
-    $("sig-body").querySelectorAll("button").forEach((b) => (b.disabled = false));
+    try { renderSignalModal(await api("/api/channels/signal")); } catch (_) {}
+  } finally {
+    _sigConnecting = false;
   }
 }
 
@@ -9907,6 +10592,7 @@ function _sigStartPoll() {
   if (_sigPoll) return;
   _sigPoll = setInterval(async () => {
     if ($("signal-modal").classList.contains("hidden")) { clearInterval(_sigPoll); _sigPoll = null; return; }
+    if (_sigConnecting) return;
     let r;
     try { r = await api("/api/channels/signal"); } catch (_) { return; }
     const ls = (r.link || {}).status;

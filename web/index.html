@@ -1181,7 +1181,7 @@
         <header class="view-header">
           <div>
             <h1>💬 <span data-i18n="inbox_title">Contacts &amp; Live Inbox</span></h1>
-            <div class="muted small" data-i18n="inbox_sub">Signal • WhatsApp • Telegram — one-click Off / Draft / Auto</div>
+            <div class="muted small" data-i18n="inbox_sub">Signal • WhatsApp • Telegram</div>
           </div>
           <div class="row-gap">
             <button id="inbox-back-chat-btn" class="btn-ghost small">← <span data-i18n="ed_back_chat">Back to Chat</span></button>
@@ -1199,8 +1199,11 @@
 
         <div class="inbox-grid">
           <div class="contacts-col">
-            <div class="contacts-search-wrap"><input id="contacts-search" type="search" autocomplete="off" data-i18n-placeholder="contacts_search" placeholder="Search contacts…" /></div>
+            <div id="contacts-filter" class="contacts-filter hidden"></div>
+            <div class="contacts-search-wrap"><input id="contacts-search" type="search" autocomplete="off" data-i18n-placeholder="contacts_search" placeholder="Search contacts…" /><button id="contacts-select-toggle" class="btn-ghost small ct-select-toggle" data-i18n-title="sel_mode" title="Select several">☑</button></div>
+            <div id="contacts-group-strip" class="contacts-group-strip hidden"></div>
             <div id="contacts-list" class="contacts-list"></div>
+            <div id="contacts-select-bar" class="contacts-select-bar hidden"></div>
           </div>
           <div id="resizer-inbox" class="pane-resizer" title="Drag to resize contacts list (double-click to reset)"></div>
           <div id="contact-detail" class="contact-detail">

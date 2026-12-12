@@ -71,11 +71,13 @@ class ChannelManager:
         return results
 
     async def _quiet_signal_import(self) -> None:
-        await asyncio.sleep(5)
-        try:
-            await self.import_signal_contacts()
-        except Exception as exc:
-            log.info("Signal contact sync skipped: %s", exc)
+        # Contacts or names added on the phone since last time; a second pass catches profile names fetched meanwhile
+        for delay in (5, 90):
+            await asyncio.sleep(delay)
+            try:
+                await self.import_signal_contacts()
+            except Exception as exc:
+                log.info("Signal contact sync skipped: %s", exc)
 
     async def stop_all(self) -> None:
         for adapter in self._adapters.values():
@@ -148,6 +150,34 @@ class ChannelManager:
             return f"{channel.capitalize()} is not connected right now."
         return ""
 
+    def follow_up_signal_import(self, delays: tuple[float, ...] = (15, 45, 120, 300)) -> None:
+        """After a new link the phone sends its contacts over the next minutes: ask for them, then import a few times."""
+        old = getattr(self, "_signal_followup", None)
+        if old and not old.done():
+            old.cancel()
+
+        async def run() -> None:
+            ad = self._adapters.get("signal")
+            if ad and hasattr(ad, "request_sync"):
+                await ad.request_sync()  # type: ignore[attr-defined]
+            last = -1
+            for d in delays:
+                await asyncio.sleep(d)
+                try:
+                    res = await self.import_signal_contacts()
+                except Exception as exc:
+                    log.info("Signal contact follow-up import failed: %s", exc)
+                    continue
+                if res.get("added"):
+                    log.info("Signal contacts imported later: %s", res)
+                    await self.bus.publish("signal_contacts_imported", res)
+                total = res.get("added", 0) + res.get("updated", 0)
+                if total and total == last:
+                    break  # the list stopped growing
+                last = total
+
+        self._signal_followup = asyncio.create_task(run())
+
     async def import_signal_contacts(self) -> dict[str, int]:
         """Add every named Signal contact as a contact here (reply mode Off, so nobody gets automatic replies)."""
         from channels.signal_setup import contact_name
@@ -163,7 +193,7 @@ class ChannelManager:
                 skipped += 1
                 continue
             name = contact_name(c)
-            if not name:
+            if not name or self.db.is_identity_ignored("signal", ext):  # removed by the owner: stays removed
                 skipped += 1
                 continue
             existed = self.db.has_contact_identity("signal", ext)

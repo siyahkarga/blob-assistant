@@ -20,6 +20,8 @@ from core.models import InboundMessage, OutboundMessage
 
 log = logging.getLogger("my_assistant.channels.signal")
 
+_LINE_LIMIT = 64 * 1024 * 1024  # bytes per JSON-RPC line
+
 
 def _signal_data_dirs() -> list[Path]:
     return [
@@ -110,6 +112,11 @@ class SignalAdapter(ChannelAdapter):
                     break
                 if self._proc and self._proc.returncode is not None:  # signal-cli gave up: show its reason
                     self.last_error = self._daemon_log_tail() or f"signal-cli stopped (exit {self._proc.returncode})"
+                    if "[403]" in self.last_error or "Authorization failed" in self.last_error:
+                        self.last_error = (
+                            "Signal did not accept this computer's link (403: it was removed or replaced on the phone). "
+                            "Link again with a new QR code; on the phone, remove older \"Blob Assistant\" entries under Linked devices first."
+                        )
                     log.error("signal-cli daemon exited: %s", self.last_error)
                     return False
 
@@ -158,8 +165,9 @@ class SignalAdapter(ChannelAdapter):
 
     async def _try_connect(self) -> bool:
         try:
+            # One JSON-RPC message is one line; a contact list of hundreds of people is far bigger than asyncio's 64 KiB default
             self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self.host, self.port), timeout=2.5
+                asyncio.open_connection(self.host, self.port, limit=_LINE_LIMIT), timeout=2.5
             )
             self._connected = True
             return True
@@ -168,9 +176,18 @@ class SignalAdapter(ChannelAdapter):
             return False
 
     async def _read_loop(self) -> None:
+        skip_rest = False  # after an over-long line, drop the rest of it instead of parsing a fragment
         while self._connected and self._reader:
             try:
-                raw = await self._reader.readline()
+                try:
+                    raw = await self._reader.readline()
+                except ValueError as exc:  # line longer than _LINE_LIMIT: asyncio dropped the part it had read
+                    log.warning("Signal sent a message longer than %d bytes; skipped (%s)", _LINE_LIMIT, exc)
+                    skip_rest = True
+                    continue
+                if skip_rest and raw:
+                    skip_rest = False
+                    continue
                 if not raw:
                     self._connected = False
                     await asyncio.sleep(2.0)
@@ -298,6 +315,31 @@ class SignalAdapter(ChannelAdapter):
             return await asyncio.wait_for(fut, timeout=timeout)
         finally:
             self._pending_rpc.pop(rid, None)
+
+    async def request_sync(self) -> None:
+        """Ask the phone to send its contacts and groups again (they arrive in the background)."""
+        try:
+            await self._rpc("sendSyncRequest", {}, timeout=20.0)
+        except Exception as exc:
+            log.info("Signal sync request failed: %s", exc)
+
+    async def avatar(self, external_id: str) -> bytes:
+        """The person's Signal profile photo (or the photo from the phone's address book), as raw image bytes."""
+        import base64
+
+        for key in ("profile", "contact"):
+            try:
+                resp = await self._rpc("getAvatar", {key: external_id}, timeout=10.0)
+            except Exception:
+                continue
+            res = resp.get("result")
+            data = res.get("data") if isinstance(res, dict) else ""
+            if data:
+                try:
+                    return base64.b64decode(data)
+                except ValueError:
+                    continue
+        return b""
 
     async def list_contacts(self) -> list[dict[str, Any]]:
         """Your Signal contacts (synced from the phone when Blob Assistant is a linked device)."""

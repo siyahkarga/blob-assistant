@@ -118,7 +118,8 @@ class BackgroundProfiler:
             return False
         scope = self.db.contact_scope(contact_id)
         msgs = self.db.get_recent_messages(scope, limit=40)
-        if not msgs:
+        # A handful of messages says nothing reliable about a person: wait for a real conversation
+        if not msgs or len(msgs) < int(settings.get("memory.profile_min_messages", 10)):
             return False
 
         owner = settings.get("app.owner_name", "User")
@@ -131,7 +132,8 @@ class BackgroundProfiler:
 
         system = (
             f"You analyze conversations between {owner} and {cname}. "
-            "Extract accurate, grounded insights ONLY from the messages provided. "
+            "Extract accurate, grounded insights ONLY from the messages provided; leave a field empty rather than guess. "
+            f"Write every text value in the language {owner} writes in these messages. "
             "Return STRICT valid JSON only, no markdown."
         )
         prompt = f"""Existing contact profile:

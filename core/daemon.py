@@ -1121,6 +1121,25 @@ class MCPServerPayload(BaseModel):
     rotate: bool = False
 
 
+class ContactGroupPayload(BaseModel):
+    name: str | None = None
+    add: list[str] | None = None
+    remove: list[str] | None = None
+
+
+class BulkContactsPayload(BaseModel):
+    ids: list[str] = []
+    mode: str | None = None
+    text: str | None = None
+
+
+class TimedMessagePayload(BaseModel):
+    ids: list[str] = []
+    text: str = ""
+    schedule: str = ""
+    name: str | None = None
+
+
 class SchedulePayload(BaseModel):
     name: str | None = None
     prompt: str | None = None
@@ -2334,7 +2353,15 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             desc = sch.describe(t["schedule"])
         except Exception:
             desc = t["schedule"]
-        return {**t, "schedule_text": desc, "running": rt.scheduler.is_running(t["id"])}
+        out = {**t, "schedule_text": desc, "running": rt.scheduler.is_running(t["id"])}
+        if t.get("persona_id") == sch.MESSAGE_RUNNER:
+            names = []
+            for cid in sch.message_targets(t):
+                c = rt.db.get_contact(cid)
+                names.append(c["name"] if c else "?")
+            out["targets"] = names
+            out["deliver"] = ""
+        return out
 
     @app.get("/api/schedules")
     async def list_schedules(_sess=Depends(_require_auth)):
@@ -2362,6 +2389,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             out["prompt"] = payload.prompt.strip()[:8000]
         if payload.persona_id is not None:
             out["persona_id"] = rt.personas.get(payload.persona_id).id
+            if out["persona_id"] == sch.MESSAGE_RUNNER:  # timed messages are made only from the contacts screen
+                raise HTTPException(status_code=400, detail="Choose an assistant for this task.")
         if payload.deliver is not None:
             d = payload.deliver.strip().lower()
             if d not in ("", "chat", *sch.CHANNELS):
@@ -2388,6 +2417,9 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         if not cur:
             raise HTTPException(status_code=404, detail="Scheduled task not found.")
         fields = _validated_schedule_fields(payload, creating=False)
+        if cur.get("persona_id") == sch.MESSAGE_RUNNER:  # a timed message keeps its people and stays model-free
+            fields.pop("persona_id", None)
+            fields.pop("deliver", None)
         if fields.get("enabled") and "next_run_ts" not in fields:
             nxt = sch.next_run(cur["schedule"])
             if not nxt:
@@ -3201,7 +3233,276 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
 
     @app.get("/api/contacts")
     async def api_list_contacts(_sess=Depends(_require_auth)):
-        return rt.db.list_contacts(include_admin=False)
+        previews = rt.db.last_message_previews()
+        out = []
+        for c in rt.db.list_contacts(include_admin=False):
+            c["last"] = previews.get(c["id"])
+            out.append(c)
+        return out
+
+    @app.delete("/api/contacts/{cid}")
+    async def api_delete_contact(cid: str, _sess=Depends(_require_auth)):
+        """Remove a contact from Blob Assistant (messages on the phone stay); imports will not bring it back."""
+        contact = rt.db.get_contact(cid)
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        for ident in contact.get("identities", []):
+            rt.db.ignore_identity(ident["channel"], ident["external_id"])
+        rt.db.delete_contact(cid)
+        _avatar_cache.pop(cid, None)
+        groups = _groups()
+        if any(cid in g.get("members", []) for g in groups):
+            for g in groups:
+                g["members"] = [m for m in g.get("members", []) if m != cid]
+            _save_groups(groups)
+        await rt.bus.publish("contact_updated", {"id": cid, "deleted": True})
+        return {"ok": True}
+
+    # ── People groups, bulk actions and timed messages ──
+
+    def _groups() -> list[dict[str, Any]]:
+        g = rt.db.get_kv("contact_groups", []) or []
+        return g if isinstance(g, list) else []
+
+    def _save_groups(groups: list[dict[str, Any]]) -> None:
+        rt.db.set_kv("contact_groups", groups, encrypt=True)
+
+    def _known_ids(ids: list[str]) -> list[str]:
+        out: list[str] = []
+        for cid in ids or []:
+            if cid not in out and rt.db.get_contact(str(cid)):
+                out.append(str(cid))
+        return out
+
+    @app.get("/api/contact-groups")
+    async def api_contact_groups(_sess=Depends(_require_auth)):
+        return _groups()
+
+    @app.post("/api/contact-groups")
+    async def api_contact_group_create(payload: ContactGroupPayload, _sess=Depends(_require_auth)):
+        name = (payload.name or "").strip()[:60]
+        if not name:
+            raise HTTPException(status_code=400, detail="Give the group a name.")
+        groups = _groups()
+        if any(g["name"].lower() == name.lower() for g in groups):
+            raise HTTPException(status_code=409, detail="A group with this name already exists.")
+        g = {"id": f"g_{uuid.uuid4().hex[:8]}", "name": name, "members": _known_ids(payload.add or [])}
+        groups.append(g)
+        _save_groups(groups)
+        await rt.bus.publish("contact_groups_updated", {})
+        return g
+
+    @app.patch("/api/contact-groups/{gid}")
+    async def api_contact_group_update(gid: str, payload: ContactGroupPayload, _sess=Depends(_require_auth)):
+        groups = _groups()
+        g = next((x for x in groups if x["id"] == gid), None)
+        if not g:
+            raise HTTPException(status_code=404, detail="Group not found.")
+        if payload.name is not None and payload.name.strip():
+            g["name"] = payload.name.strip()[:60]
+        for cid in _known_ids(payload.add or []):
+            if cid not in g["members"]:
+                g["members"].append(cid)
+        drop = set(payload.remove or [])
+        g["members"] = [m for m in g["members"] if m not in drop]
+        _save_groups(groups)
+        await rt.bus.publish("contact_groups_updated", {})
+        return g
+
+    @app.delete("/api/contact-groups/{gid}")
+    async def api_contact_group_delete(gid: str, _sess=Depends(_require_auth)):
+        groups = [g for g in _groups() if g["id"] != gid]
+        _save_groups(groups)
+        await rt.bus.publish("contact_groups_updated", {})
+        return {"ok": True}
+
+    @app.post("/api/contacts/bulk-mode")
+    async def api_contacts_bulk_mode(payload: BulkContactsPayload, _sess=Depends(_require_auth)):
+        mode = (payload.mode or "").strip()
+        if mode not in ("off", "draft", "auto"):
+            raise HTTPException(status_code=400, detail="mode must be off, draft or auto")
+        n = 0
+        for cid in _known_ids(payload.ids):
+            if rt.db.set_contact_reply_mode(cid, mode):
+                n += 1
+        await rt.bus.publish("contact_updated", {"bulk": True})
+        return {"ok": True, "changed": n}
+
+    @app.post("/api/contacts/bulk-send")
+    async def api_contacts_bulk_send(payload: BulkContactsPayload, _sess=Depends(_require_auth)):
+        """The same text to each person separately (never a group chat), one after the other."""
+        text = (payload.text or "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="Write the message first.")
+        ids = _known_ids(payload.ids)
+        if not ids:
+            raise HTTPException(status_code=400, detail="Choose at least one person.")
+        if len(ids) > 200:
+            raise HTTPException(status_code=400, detail="At most 200 people at once.")
+        sent, failed = 0, []
+        for cid in ids:
+            c = rt.db.get_contact(cid)
+            ident = (c or {}).get("identities", [None])[0] if c and c.get("identities") else None
+            if not ident:
+                failed.append({"name": (c or {}).get("name", "?"), "why": "no messaging channel"})
+                continue
+            why = rt.channels.send_problem(ident["channel"])
+            if why:
+                failed.append({"name": c["name"], "why": why})
+                continue
+            ok = await rt.channels.send_outbound(
+                OutboundMessage(channel=ident["channel"], target_external_id=ident["external_id"], text=text),
+                contact_id=cid,
+                sender_role="owner",
+            )
+            if ok:
+                sent += 1
+            else:
+                ad = rt.channels.get_adapter(ident["channel"])
+                failed.append({"name": c["name"], "why": (ad.status().get("last_error") if ad else "") or "not sent"})
+            await asyncio.sleep(0.4)  # one by one, like a person would
+        return {"ok": not failed, "sent": sent, "failed": failed}
+
+    @app.post("/api/contacts/timed-message")
+    async def api_contacts_timed_message(payload: TimedMessagePayload, _sess=Depends(_require_auth)):
+        """A message that goes out by itself at set times, word for word (no AI involved)."""
+        from core import scheduler as sch
+
+        text = (payload.text or "").strip()
+        ids = _known_ids(payload.ids)
+        if not text or not ids:
+            raise HTTPException(status_code=400, detail="Write the message and choose at least one person.")
+        try:
+            schedule = sch.validate(payload.schedule or "")
+            nxt = sch.next_run(schedule)
+        except sch.ScheduleError as exc:
+            raise HTTPException(status_code=400, detail=f"Schedule: {exc}") from exc
+        if not nxt:
+            raise HTTPException(status_code=400, detail="That time is already in the past.")
+        names = [rt.db.get_contact(i)["name"] for i in ids]
+        label = (payload.name or "").strip() or ("✉️ " + ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else ""))
+        task = rt.db.add_scheduled_task(
+            name=label[:120], prompt=text[:4000], persona_id=sch.MESSAGE_RUNNER, schedule=schedule,
+            deliver="contacts:" + ",".join(ids), next_run_ts=nxt,
+        )
+        await rt.bus.publish("schedule_updated", {"id": task["id"]})
+        return _sched_public(task)
+
+    @app.delete("/api/contacts/{cid}/profile")
+    async def api_clear_contact_profile(cid: str, _sess=Depends(_require_auth)):
+        updated = rt.db.update_contact(cid, profile={}, owner_style={})
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        await rt.bus.publish("contact_updated", updated)
+        return updated
+
+    _avatar_cache: dict[str, tuple[float, bytes, str]] = {}
+
+    def _image_type(data: bytes) -> str:
+        if data[:3] == b"\xff\xd8\xff":
+            return "image/jpeg"
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return "image/png"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp"
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "image/gif"
+        return ""
+
+    @app.get("/api/contacts/{cid}/avatar")
+    async def api_contact_avatar(cid: str, _sess=Depends(_require_auth)):
+        """The contact's profile photo from Signal (stays on this computer); 404 when there is none."""
+        now = time.time()
+        hit = _avatar_cache.get(cid)
+        if hit and now - hit[0] < (6 * 3600 if hit[1] else 900):
+            data, ctype = hit[1], hit[2]
+        else:
+            data, ctype = b"", ""
+            contact = rt.db.get_contact(cid)
+            ad = rt.channels.get_adapter("signal")
+            ident = next((i for i in (contact or {}).get("identities", []) if i["channel"] == "signal"), None)
+            if ident and ad and ad.status().get("connected") and hasattr(ad, "avatar"):
+                try:
+                    data = await ad.avatar(ident["external_id"])  # type: ignore[attr-defined]
+                except Exception:
+                    data = b""
+                ctype = _image_type(data) if data else ""
+                if not ctype:
+                    data = b""
+            _avatar_cache[cid] = (now, data, ctype)
+        if not data:
+            return Response(status_code=404, headers={"Cache-Control": "private, max-age=600"})
+        return Response(content=data, media_type=ctype, headers={"Cache-Control": "private, max-age=3600"})
+
+    def _attachment_roots() -> list[Path]:
+        roots = [Path(settings.data_path("contact_media", "x")).parent]
+        for p in (
+            Path.home() / ".local/share/signal-cli/attachments",
+            Path.home() / ".signal-cli/data/attachments",
+            Path(settings.data_path("telegram", "x")).parent,
+            Path(settings.data_path("whatsapp", "x")).parent,
+            Path(settings.data_path("media", "x")).parent,
+        ):
+            roots.append(p)
+        return [r.resolve() for r in roots]
+
+    @app.get("/api/contacts/{cid}/messages/{mid}/file")
+    async def api_contact_message_file(cid: str, mid: str, _sess=Depends(_require_auth)):
+        m = rt.db.get_message(mid)
+        if not m or m["scope"] != rt.db.contact_scope(cid) or not m.get("attachment_path"):
+            raise HTTPException(status_code=404, detail="No file for this message.")
+        p = Path(m["attachment_path"]).expanduser()
+        try:
+            rp = p.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="The file is no longer on this computer.")
+        if not any(rp == r or r in rp.parents for r in _attachment_roots()):
+            raise HTTPException(status_code=403, detail="This file is outside the message folders.")
+        return FileResponse(str(rp), headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.post("/api/contacts/{cid}/send-media")
+    async def api_contact_send_media(
+        cid: str,
+        file: UploadFile = File(...),
+        text: str = Form(""),
+        channel: str = Form(""),
+        _sess=Depends(_require_auth),
+    ):
+        contact = rt.db.get_contact(cid)
+        if not contact:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        idents = contact.get("identities", [])
+        chosen = next((i for i in idents if i["channel"] == channel), None) if channel else (idents[0] if idents else None)
+        if not chosen:
+            raise HTTPException(status_code=400, detail="This contact has no messaging channel.")
+        problem = rt.channels.send_problem(chosen["channel"])
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
+        limit = 95 * 1024 * 1024
+        data = await file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail="The file is larger than 95 MB.")
+        if not data:
+            raise HTTPException(status_code=400, detail="The file is empty.")
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(file.filename or "file").name)[-80:] or "file"
+        dest = Path(settings.data_path("contact_media", cid, f"{uuid.uuid4().hex[:10]}_{safe}"))
+        dest.write_bytes(data)
+        ctype = (file.content_type or "").lower()
+        kind = "image" if (ctype.startswith("image/") or _image_type(data)) else ("audio" if ctype.startswith("audio/") else ("video" if ctype.startswith("video/") else "file"))
+        ok = await rt.channels.send_outbound(
+            OutboundMessage(
+                channel=chosen["channel"], target_external_id=chosen["external_id"], text=text.strip(),
+                attachment_path=dest, attachment_kind=kind,
+            ),
+            contact_id=cid,
+            sender_role="owner",
+        )
+        if not ok:
+            dest.unlink(missing_ok=True)
+            ad = rt.channels.get_adapter(chosen["channel"])
+            why = (ad.status().get("last_error") if ad else "") or "the file could not be sent"
+            raise HTTPException(status_code=502, detail=f"Not sent: {why}")
+        return {"ok": True, "channel": chosen["channel"], "kind": kind}
 
     @app.post("/api/contacts")
     async def api_create_contact(payload: ContactCreatePayload, _sess=Depends(_require_auth)):
@@ -3461,6 +3762,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     async def signal_state(_sess=Depends(_require_auth)):
         return _signal_state()
 
+    _signal_connect_lock = asyncio.Lock()
+
     @app.post("/api/channels/signal/connect")
     async def signal_connect(payload: SignalConnectPayload, _sess=Depends(_require_auth)):
         account = re.sub(r"[\s()-]", "", payload.account or "")
@@ -3469,17 +3772,21 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         ad = rt.channels.get_adapter("signal")
         if not ad:
             raise HTTPException(status_code=404, detail="Signal is not available in this app.")
-        settings.set_local("channels.signal.account", account)
-        settings.set_local("channels.signal.enabled", True)
-        ok = await ad.connect(account, rt.channels.handle_inbound)  # type: ignore[attr-defined]
-        if not ok:
-            raise HTTPException(status_code=502, detail=ad.status().get("last_error") or "Signal could not start.")
-        try:
-            imported: dict[str, Any] = await rt.channels.import_signal_contacts()
-        except Exception as exc:
-            imported = {"error": str(exc)}
-        await rt.bus.publish("channels_updated", {"signal": ad.status()})
-        return {**_signal_state(), "imported": imported}
+        async with _signal_connect_lock:  # a second click or poll waits for the first instead of restarting signal-cli
+            st = ad.status()
+            if not (st.get("connected") and st.get("account") == account):
+                settings.set_local("channels.signal.account", account)
+                settings.set_local("channels.signal.enabled", True)
+                ok = await ad.connect(account, rt.channels.handle_inbound)  # type: ignore[attr-defined]
+                if not ok:
+                    raise HTTPException(status_code=502, detail=ad.status().get("last_error") or "Signal could not start.")
+            try:
+                imported: dict[str, Any] = await rt.channels.import_signal_contacts()
+            except Exception as exc:
+                imported = {"error": str(exc)}
+            rt.channels.follow_up_signal_import()  # the phone keeps sending contacts for a few minutes after linking
+            await rt.bus.publish("channels_updated", {"signal": ad.status()})
+            return {**_signal_state(), "imported": imported}
 
     @app.post("/api/channels/signal/disconnect")
     async def signal_disconnect(_sess=Depends(_require_auth)):

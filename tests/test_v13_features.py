@@ -38,6 +38,7 @@ _cs.LOCAL_CONFIG_PATH.write_text(
 _cs.settings.reload()
 
 import asyncio  # noqa: E402
+import json  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
@@ -634,6 +635,48 @@ class SignalSetupTests(unittest.TestCase):
                 settings._data["channels"]["signal"].pop("signal_cli_bin", None)
 
 
+class SignalWireTests(unittest.TestCase):
+    def test_big_contact_list_over_real_socket(self):
+        """Hundreds of contacts arrive as one JSON line far over asyncio's 64 KiB default; it must still be read."""
+        from channels.signal_adapter import SignalAdapter
+
+        contacts = [{"number": f"+4917{i:08d}", "name": f"Person {i}", "profile": {"about": "x" * 300}} for i in range(400)]
+
+        async def go():
+            async def handle(reader, writer):
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        break
+                    req = json.loads(line)
+                    if req["method"] == "listContacts":
+                        writer.write(b'{"jsonrpc":"2.0","method":"receive","params":{"result":{"envelope":{}}}}\n')
+                        writer.write((json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": contacts}) + "\n").encode())
+                    else:
+                        writer.write((json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}) + "\n").encode())
+                    await writer.drain()
+
+            server = await asyncio.start_server(handle, "127.0.0.1", 0, limit=2**26)
+            port = server.sockets[0].getsockname()[1]
+            ad = SignalAdapter()
+            ad.host, ad.port = "127.0.0.1", port
+            self.assertTrue(await ad._try_connect())
+            task = asyncio.create_task(ad._read_loop())
+            try:
+                got = await ad.list_contacts()
+                self.assertEqual(len(got), 400)
+                await ad.request_sync()
+            finally:
+                ad._connected = False
+                task.cancel()
+                ad._writer.close()
+                server.close()
+                await server.wait_closed()
+            self.assertGreater(len(json.dumps(contacts)), 64 * 1024)
+
+        asyncio.run(go())
+
+
 class SignalAppTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -692,6 +735,24 @@ class SignalAppTests(unittest.TestCase):
             r = self.client.post("/api/channels/signal/import-contacts", headers=ORIGIN)
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json(), {"added": 3, "updated": 0, "skipped": 3})
+            # connecting again to the number that is already connected must not restart signal-cli
+            restarted = []
+            orig_connect = ad.connect
+
+            async def no_restart(*a, **k):
+                restarted.append(a)
+                return True
+
+            ad.connect = no_restart
+            try:
+                st = self.client.post("/api/channels/signal/connect", json={"account": ad.phone}, headers=ORIGIN)
+                self.assertEqual(st.status_code, 200, st.text)
+                self.assertEqual(restarted, [])
+            finally:
+                ad.connect = orig_connect
+                f = getattr(rt.channels, "_signal_followup", None)
+                if f:
+                    f.cancel()
             again = self.client.post("/api/channels/signal/import-contacts", headers=ORIGIN).json()
             self.assertEqual((again["added"], again["updated"]), (0, 3))
             contacts = [x for x in rt.db.list_contacts() if any(i["channel"] == "signal" and i["external_id"].startswith("+4917000000") for i in x["identities"])]
@@ -715,6 +776,127 @@ class SignalAppTests(unittest.TestCase):
             self.assertIn("Unregistered user", r.json()["detail"])
         finally:
             ad.list_contacts, ad._rpc, ad._connected, ad._writer, ad.phone = orig
+
+    def test_contacts_screen_delete_media_avatar(self):
+        rt, c = self.rt, self.client
+        ad = rt.channels.get_adapter("signal")
+        sent = []
+
+        async def fake_rpc(method, params=None, timeout=20.0):
+            sent.append((method, params))
+            if method == "listContacts":
+                return {"jsonrpc": "2.0", "id": 1, "result": [{"number": "+491700000031", "name": "Silinecek Kişi"}]}
+            if method == "getAvatar":
+                import base64
+
+                return {"jsonrpc": "2.0", "id": 1, "result": {"data": base64.b64encode(b"\xff\xd8\xff\xe0fakejpeg").decode()}}
+            return {"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1}}
+
+        orig = (ad._rpc, ad._connected, ad._writer, ad.phone)
+        ad._rpc, ad._connected, ad._writer, ad.phone = fake_rpc, True, object(), "+491700000099"
+        try:
+            self.assertEqual(c.post("/api/channels/signal/import-contacts", headers=ORIGIN).status_code, 200)
+            ct = next(x for x in c.get("/api/contacts").json() if x["name"] == "Silinecek Kişi")
+            cid = ct["id"]
+            self.assertIsNone(ct["last"])
+
+            # profile photo comes from signal-cli, cached, served as an image
+            r = c.get(f"/api/contacts/{cid}/avatar")
+            self.assertEqual((r.status_code, r.headers["content-type"]), (200, "image/jpeg"))
+
+            # a photo with a caption goes out as a Signal attachment and is shown back from the chat
+            r = c.post(f"/api/contacts/{cid}/send-media", files={"file": ("foto.png", b"\x89PNG\r\n\x1a\nxx", "image/png")}, data={"text": "bak"}, headers=ORIGIN)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["kind"], "image")
+            method, params = sent[-1]
+            self.assertEqual(method, "send")
+            self.assertEqual(params["message"], "bak")
+            self.assertTrue(Path(params["attachments"][0]).exists())
+            msgs = c.get(f"/api/contacts/{cid}/messages").json()
+            self.assertEqual(msgs[-1]["attachment_kind"], "image")
+            f = c.get(f"/api/contacts/{cid}/messages/{msgs[-1]['id']}/file")
+            self.assertEqual(f.status_code, 200)
+            self.assertTrue(f.content.startswith(b"\x89PNG"))
+            listed = next(x for x in c.get("/api/contacts").json() if x["id"] == cid)
+            self.assertEqual((listed["last"]["kind"], listed["last"]["role"]), ("image", "owner"))
+
+            # a message pointing outside the message folders is never served; another contact's message neither
+            other = c.post("/api/contacts", json={"name": "Başka", "channel": "signal", "external_id": "+491700000032"}, headers=ORIGIN).json()
+            m = rt.db.add_message(scope=rt.db.contact_scope(cid), channel="signal", sender_role="contact", content="x",
+                                  attachment_path=str(Path.home() / ".bashrc"), attachment_kind="file")
+            self.assertEqual(c.get(f"/api/contacts/{cid}/messages/{m['id']}/file").status_code, 403)
+            self.assertEqual(c.get(f"/api/contacts/{other['id']}/messages/{msgs[-1]['id']}/file").status_code, 404)
+
+            # delete removes everything and an import does not bring the person back
+            self.assertEqual(c.delete(f"/api/contacts/{cid}", headers=ORIGIN).status_code, 200)
+            self.assertFalse(any(x["id"] == cid for x in c.get("/api/contacts").json()))
+            self.assertEqual(rt.db.get_recent_messages(rt.db.contact_scope(cid)), [])
+            again = c.post("/api/channels/signal/import-contacts", headers=ORIGIN).json()
+            self.assertEqual(again["added"], 0)
+            self.assertFalse(any(x["name"] == "Silinecek Kişi" for x in c.get("/api/contacts").json()))
+            self.assertNotIn("+491700000031", json.dumps(rt.db.get_kv("contacts_removed", [])))  # stored as a hash
+        finally:
+            ad._rpc, ad._connected, ad._writer, ad.phone = orig
+
+    def test_groups_bulk_and_timed_message(self):
+        rt, c = self.rt, self.client
+        ad = rt.channels.get_adapter("signal")
+        sent = []
+
+        async def fake_rpc(method, params=None, timeout=20.0):
+            sent.append((method, params))
+            return {"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1}}
+
+        orig = (ad._rpc, ad._connected, ad._writer, ad.phone)
+        ad._rpc, ad._connected, ad._writer, ad.phone = fake_rpc, True, object(), "+491700000099"
+        try:
+            a = c.post("/api/contacts", json={"name": "Grup A", "channel": "signal", "external_id": "+491700000041"}, headers=ORIGIN).json()
+            b = c.post("/api/contacts", json={"name": "Grup B", "channel": "signal", "external_id": "+491700000042"}, headers=ORIGIN).json()
+            g = c.post("/api/contact-groups", json={"name": "Aile", "add": [a["id"], b["id"], "nope"]}, headers=ORIGIN).json()
+            self.assertEqual(g["members"], [a["id"], b["id"]])
+            self.assertEqual(c.post("/api/contact-groups", json={"name": "aile"}, headers=ORIGIN).status_code, 409)
+            self.assertEqual(len(c.get("/api/contact-groups").json()), 1)
+            self.assertNotIn("Aile", str(rt.db._conn.execute("SELECT value FROM kv_state WHERE key='contact_groups'").fetchone()[0]))  # stored encrypted
+
+            r = c.post("/api/contacts/bulk-mode", json={"ids": [a["id"], b["id"]], "mode": "draft"}, headers=ORIGIN).json()
+            self.assertEqual(r["changed"], 2)
+            self.assertEqual({rt.db.get_contact(x["id"])["reply_mode"] for x in (a, b)}, {"draft"})
+            self.assertEqual(c.post("/api/contacts/bulk-mode", json={"ids": [a["id"]], "mode": "loud"}, headers=ORIGIN).status_code, 400)
+
+            n0 = len(sent)
+            r = c.post("/api/contacts/bulk-send", json={"ids": [a["id"], b["id"]], "text": "Herkese selam"}, headers=ORIGIN).json()
+            self.assertEqual((r["sent"], r["failed"]), (2, []))
+            sends = [p for m, p in sent[n0:] if m == "send"]
+            self.assertEqual(sorted(p["recipient"][0] for p in sends), ["+491700000041", "+491700000042"])
+
+            # timed message: no model, the text goes out word for word
+            t = c.post("/api/contacts/timed-message", json={"ids": [a["id"]], "text": "Günaydın ☀️", "schedule": "0 10 * * *"}, headers=ORIGIN)
+            self.assertEqual(t.status_code, 200, t.text)
+            t = t.json()
+            self.assertEqual(t["persona_id"], "msg")
+            listed = next(x for x in c.get("/api/schedules").json()["tasks"] if x["id"] == t["id"])
+            self.assertEqual(listed["targets"], ["Grup A"])
+            self.assertEqual(c.post("/api/contacts/timed-message", json={"ids": [a["id"]], "text": "x", "schedule": "once 2001-01-01 10:00"}, headers=ORIGIN).status_code, 400)
+            n1 = len(sent)
+            self.assertEqual(c.post(f"/api/schedules/{t['id']}/run", headers=ORIGIN).status_code, 200)
+            for _ in range(50):
+                time.sleep(0.1)
+                st = rt.db.get_scheduled_task(t["id"])
+                if st["last_status"] not in ("", "running"):
+                    break
+            self.assertEqual(st["last_status"], "ok", st["last_result"])
+            self.assertEqual([p["message"] for m, p in sent[n1:] if m == "send"], ["Günaydın ☀️"])
+            self.assertEqual(st["session_id"], "")  # no chat, no model run
+            # it cannot be turned into a model task or pointed elsewhere, and none can be made through /api/schedules
+            c.patch(f"/api/schedules/{t['id']}", json={"persona_id": "ass", "deliver": "chat", "enabled": False}, headers=ORIGIN)
+            st = rt.db.get_scheduled_task(t["id"])
+            self.assertEqual((st["persona_id"], st["deliver"], st["enabled"]), ("msg", "contacts:" + a["id"], 0))
+
+            # deleting a person takes them out of their groups
+            c.delete(f"/api/contacts/{a['id']}", headers=ORIGIN)
+            self.assertEqual(c.get("/api/contact-groups").json()[0]["members"], [b["id"]])
+        finally:
+            ad._rpc, ad._connected, ad._writer, ad.phone = orig
 
 
 if __name__ == "__main__":

@@ -1243,9 +1243,72 @@ class MemoryDB:
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM contacts WHERE role != 'admin' ORDER BY last_message_at DESC, message_count DESC"
+                    "SELECT * FROM contacts WHERE role != 'admin' ORDER BY last_message_at DESC, created_at DESC"
                 ).fetchall()
         return [self._hydrate_contact(r) for r in rows]
+
+    def last_message_previews(self) -> dict[str, dict[str, Any]]:
+        """The newest message of every contact, keyed by contact id (for the contact list)."""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT m.* FROM messages m
+                JOIN (SELECT scope, MAX(created_ts) AS ts FROM messages WHERE scope LIKE 'contact:%' GROUP BY scope) last
+                  ON last.scope = m.scope AND last.ts = m.created_ts
+                """
+            ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            m = self._hydrate_message(r)
+            cid = m["scope"].split(":", 1)[1]
+            out[cid] = {
+                "text": (m["content"] or "")[:120],
+                "role": m["sender_role"],
+                "kind": m["attachment_kind"] or "",
+                "ts": m["created_ts"],
+            }
+        return out
+
+    def get_message(self, message_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+        return self._hydrate_message(row) if row else None
+
+    def delete_contact(self, contact_id: str) -> bool:
+        """Remove a contact with its messages, notes, facts and drafts. Messages on the phone are not touched."""
+        scope = self.contact_scope(contact_id)
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM contacts WHERE id=?", (contact_id,)).fetchone()
+            if not row:
+                return False
+            self._conn.execute("DELETE FROM messages WHERE scope=?", (scope,))
+            self._conn.execute("DELETE FROM turn_transcripts WHERE scope=?", (scope,))
+            self._conn.execute("DELETE FROM facts WHERE scope=?", (scope,))
+            self._conn.execute("DELETE FROM drafts WHERE contact_id=?", (contact_id,))
+            self._conn.execute("DELETE FROM contact_identities WHERE contact_id=?", (contact_id,))
+            self._conn.execute("DELETE FROM contacts WHERE id=?", (contact_id,))
+            self._conn.commit()
+        return True
+
+    @staticmethod
+    def _identity_key(channel: str, external_id: str) -> str:
+        import hashlib
+
+        return hashlib.sha256(f"{channel}\x00{external_id}".encode("utf-8")).hexdigest()[:32]
+
+    def ignore_identity(self, channel: str, external_id: str) -> None:
+        """Remember (as a hash, not the number) that the owner removed this person, so imports skip them."""
+        keys = set(self.get_kv("contacts_removed", []) or [])
+        keys.add(self._identity_key(channel, external_id))
+        self.set_kv("contacts_removed", sorted(keys))
+
+    def unignore_identity(self, channel: str, external_id: str) -> None:
+        keys = set(self.get_kv("contacts_removed", []) or [])
+        keys.discard(self._identity_key(channel, external_id))
+        self.set_kv("contacts_removed", sorted(keys))
+
+    def is_identity_ignored(self, channel: str, external_id: str) -> bool:
+        return self._identity_key(channel, external_id) in set(self.get_kv("contacts_removed", []) or [])
 
     def set_contact_reply_mode(
         self,

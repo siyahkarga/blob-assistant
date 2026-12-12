@@ -164,6 +164,12 @@ def describe(schedule: str) -> str:
 
 
 CHANNELS = ("telegram", "signal", "whatsapp")
+MESSAGE_RUNNER = "msg"  # a scheduled message: no model, the text goes out as written
+
+
+def message_targets(task: dict[str, Any]) -> list[str]:
+    d = str(task.get("deliver") or "")
+    return [x for x in d.split(":", 1)[1].split(",") if x] if d.startswith("contacts:") else []
 
 
 class Scheduler:
@@ -243,6 +249,9 @@ class Scheduler:
         await self.rt.bus.publish("schedule_updated", {"id": task_id, "status": "running"})
         status, result = "ok", ""
         try:
+            if task.get("persona_id") == MESSAGE_RUNNER:
+                status, result = await self._send_timed_message(task)
+                return
             sid = await self._ensure_session(task)
             persona = self.rt.personas.get(task.get("persona_id") or "age")
             header = (
@@ -282,7 +291,36 @@ class Scheduler:
         finally:
             db.update_scheduled_task(task_id, last_status=status, last_result=result[:2000])
             await self.rt.bus.publish("schedule_updated", {"id": task_id, "status": status})
-        await self._deliver(task, status, result)
+        if task.get("persona_id") != MESSAGE_RUNNER:
+            await self._deliver(task, status, result)
+
+    async def _send_timed_message(self, task: dict[str, Any]) -> tuple[str, str]:
+        """Send the task's text, exactly as written, to each contact in `deliver` ("contacts:<id>,<id>")."""
+        from core.models import OutboundMessage
+
+        ids = message_targets(task)
+        sent, problems = 0, []
+        for cid in ids:
+            contact = self.rt.db.get_contact(cid)
+            if not contact or not contact.get("identities"):
+                problems.append(f"{cid}: contact no longer exists")
+                continue
+            ident = contact["identities"][0]
+            why = self.rt.channels.send_problem(ident["channel"])
+            if why:
+                problems.append(f"{contact['name']}: {why}")
+                continue
+            ok = await self.rt.channels.send_outbound(
+                OutboundMessage(channel=ident["channel"], target_external_id=ident["external_id"], text=task["prompt"]),
+                contact_id=cid,
+                sender_role="owner",
+            )
+            if ok:
+                sent += 1
+            else:
+                problems.append(f"{contact['name']}: not sent")
+        result = f"Sent to {sent} of {len(ids)}." + ("\n" + "\n".join(problems) if problems else "")
+        return ("ok" if sent == len(ids) and ids else "error"), result
 
     def rt_setting(self, key: str, default: Any) -> Any:
         from config.settings import settings

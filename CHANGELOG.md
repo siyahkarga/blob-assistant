@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.3.2
+
+- **Signal contacts import reliably.** Large contact lists no longer fail silently (a 64 KiB line limit cut
+  signal-cli's answer off). After linking, Blob Assistant asks your phone to send the contact list and keeps
+  importing for a few minutes as it arrives, and tells you when people were added. Connecting twice at once no
+  longer starts a second Signal connection, the QR code disappears while connecting, and if Signal refuses the
+  link (403) you are told to link again with a new QR code.
+- **A messenger-style contacts screen.** People you talked to most recently come first, with their profile photo
+  (or coloured initials), the last message and its time; phone numbers are not shown. The sidebar has a Signal,
+  WhatsApp and Telegram section with the last three people each, and *All contacts* opens the full list. Each
+  person shows which of the three apps they are on.
+- **Delete people.** ⋯ → *Delete* (or right-click) removes a person and their messages and AI notes from Blob
+  Assistant; nothing changes on your phone, and a later import does not bring them back.
+- **Pictures and files in contact chats.** Received pictures show in the chat (click to open), voice messages
+  play, other files can be opened. The + button next to the message box sends a picture or file.
+- **Off, Draft and Auto explained.** The reply mode is a clear three-way switch with a short explanation and a
+  "1 hour Auto" button that goes back to Off by itself.
+- **AI notes are honest about where they come from.** The notes about a person are written by your local
+  background model only after about 10 messages, in your language, leave out what they cannot tell, and stay
+  folded away until you open them. You can clear them.
+- **Quick actions for a person.** Click a person's name (or ⋯ → *Actions*) to give your local Assistant a task about
+  them (summarise our chat, draft a message, what did I promise …), send a message now, schedule a **timed
+  message**, put them in groups, or change their reply mode. A task about contacts is only handed to a local model.
+- **Timed messages.** Send a text once, every day, on weekdays or every week at a time you choose ("Kaya, every
+  day at 10:00"). It goes out word for word, with no AI in between, and appears in *Settings → Scheduled*, where
+  you can pause or delete it. Its recipients cannot be changed by anything else later.
+- **People groups and bulk actions.** Make groups (Family, Work …) and select several people with ☑. A group or a
+  selection can be messaged (each person separately, never a group chat, after you confirm), given to the
+  Assistant as a task, switched to Off/Draft/Auto, or deleted at once. Groups are stored encrypted.
+
 ## 1.3.1
 
 - **Connect Signal without editing files.** *Contacts → Connect Signal* (also in *Settings → Messaging*) finds a
