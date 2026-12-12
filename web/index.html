@@ -540,16 +540,89 @@
           <span class="kbd-badge">⌘N</span>
         </button>
 
-        <!-- Sidebar Search: filters Projects, Chats, Pinned, Archived & Other Agents -->
+        <!-- Sidebar Search & Advanced Filters -->
         <div id="sidebar-search-wrap" class="sidebar-search-wrap">
           <svg class="sidebar-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
           <input id="sidebar-search-input" class="sidebar-search-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="sidebar_search" placeholder="Search chats &amp; projects…" aria-label="Search chats and projects" />
           <button id="sidebar-search-clear" class="sidebar-search-clear hidden" type="button" data-i18n-title="sidebar_search_clear" title="Clear search" aria-label="Clear search">✕</button>
           <span id="sidebar-search-kbd" class="kbd-badge">⌘K</span>
+          <button id="sidebar-filter-btn" class="sidebar-filter-btn" type="button" data-i18n-title="sf_toggle" title="Advanced filters" aria-label="Advanced filters" aria-expanded="false">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+            <span id="sidebar-filter-badge" class="sf-badge hidden">0</span>
+          </button>
+        </div>
+
+        <!-- Active Filter Chips Strip (visible when >= 1 filter is active) -->
+        <div id="sidebar-active-filters" class="sf-active-strip hidden"></div>
+
+        <!-- Collapsible Advanced Filter Panel -->
+        <div id="sidebar-filter-panel" class="sf-panel hidden" role="region" aria-label="Advanced filters">
+          <div class="sf-head">
+            <span class="sf-title" data-i18n="sf_title">Filters</span>
+            <span id="sf-count" class="sf-count hidden"></span>
+            <button id="sf-reset-btn" class="sf-reset-btn hidden" type="button" data-i18n="sf_reset">Reset</button>
+          </div>
+
+          <div class="sf-group">
+            <div class="sf-label" data-i18n="sf_date">Date</div>
+            <div class="sf-pills" id="sf-date-pills">
+              <button type="button" class="sf-pill" data-sf-date="all" data-i18n="sf_date_all">All</button>
+              <button type="button" class="sf-pill" data-sf-date="today" data-i18n="sf_date_today">Today</button>
+              <button type="button" class="sf-pill" data-sf-date="7d" data-i18n="sf_date_7d">7 days</button>
+              <button type="button" class="sf-pill" data-sf-date="30d" data-i18n="sf_date_30d">30 days</button>
+              <button type="button" class="sf-pill" data-sf-date="older" data-i18n="sf_date_older">30d+</button>
+            </div>
+            <div class="sf-date-range">
+              <label class="sf-date-field">
+                <span data-i18n="sf_date_from">From</span>
+                <input id="sf-date-from" type="date" />
+              </label>
+              <label class="sf-date-field">
+                <span data-i18n="sf_date_to">To</span>
+                <input id="sf-date-to" type="date" />
+              </label>
+            </div>
+          </div>
+
+          <div class="sf-group">
+            <div class="sf-label" data-i18n="sf_source">Source</div>
+            <div class="sf-pills" id="sf-source-pills"></div>
+          </div>
+
+          <div class="sf-group">
+            <div class="sf-label" data-i18n="sf_status">Status</div>
+            <div class="sf-pills" id="sf-status-pills">
+              <button type="button" class="sf-pill" data-sf-flag="pinned" data-i18n="sf_pinned">Pinned</button>
+              <button type="button" class="sf-pill" data-sf-flag="active" data-i18n="sf_active">Unread / Active</button>
+              <button type="button" class="sf-pill" data-sf-flag="archived" data-i18n="sf_archived">Archived</button>
+              <button type="button" class="sf-pill" data-sf-flag="existingFolder" data-i18n="sf_existing_folder">Folder exists</button>
+            </div>
+          </div>
+
+          <div class="sf-group">
+            <div class="sf-label" data-i18n="sf_sort">Sort</div>
+            <div class="sf-pills" id="sf-sort-pills">
+              <button type="button" class="sf-pill" data-sf-sort="newest" data-i18n="sf_sort_newest">Newest</button>
+              <button type="button" class="sf-pill" data-sf-sort="oldest" data-i18n="sf_sort_oldest">Oldest</button>
+              <button type="button" class="sf-pill" data-sf-sort="name" data-i18n="sf_sort_name">A–Z</button>
+              <button type="button" class="sf-pill" data-sf-sort="count" data-i18n="sf_sort_count">Most chats</button>
+            </div>
+          </div>
+
+          <div class="sf-group">
+            <div class="sf-label" data-i18n="sf_view">View</div>
+            <div class="sf-pills" id="sf-view-pills">
+              <button type="button" class="sf-pill" data-sf-view="grouped" data-i18n="sf_view_grouped">By folder</button>
+              <button type="button" class="sf-pill" data-sf-view="flat" data-i18n="sf_view_flat">Timeline</button>
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="sidebar-scroll">
+        <!-- Unified Timeline Results (shown when View = Timeline) -->
+        <div id="sidebar-flat-results" class="sidebar-section hidden"></div>
+
         <!-- Section 0: Pinned Chats (Collapsible — auto-shown when >=1 chat is pinned!) -->
         <div id="pinned-sidebar-section" class="sidebar-section hidden">
           <button id="pinned-toggle-btn" class="pinned-section-head" type="button">

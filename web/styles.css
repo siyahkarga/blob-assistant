@@ -2018,6 +2018,97 @@ body.hide-thinking .work-thinking-box { display: none !important; }
   border-radius: 3px; padding: 0 1px;
 }
 
+/* Advanced Sidebar Filter Button, Active Chips & Drawer */
+.sidebar-filter-btn {
+  position: relative; width: 22px; height: 22px; padding: 0; border-radius: 6px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: #7c859c; border: 1px solid transparent;
+  cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.sidebar-filter-btn:hover { background: rgba(255, 255, 255, 0.08); color: #edf0f7; }
+.sidebar-filter-btn.open,
+.sidebar-filter-btn.has-filters {
+  background: rgba(167, 139, 250, 0.16); color: #d8ccff; border-color: rgba(167, 139, 250, 0.38);
+}
+.sf-badge {
+  position: absolute; top: -4px; right: -4px; min-width: 14px; height: 14px; padding: 0 3px;
+  border-radius: 999px; background: #a78bfa; color: #0f1117;
+  font-size: 9px; font-weight: 800; line-height: 14px; text-align: center; pointer-events: none;
+}
+.sf-active-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 1px;
+}
+.sf-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 2px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 500;
+  background: rgba(167, 139, 250, 0.14); border: 1px solid rgba(167, 139, 250, 0.3); color: #ddd6fe;
+  cursor: pointer; width: auto;
+}
+.sf-chip:hover { background: rgba(167, 139, 250, 0.24); color: #fff; }
+.sf-chip-x { opacity: 0.72; font-size: 9.5px; }
+.sf-chip-reset {
+  padding: 2px 6px; border-radius: 6px; font-size: 10.5px; font-weight: 500;
+  background: transparent; color: #8c94aa; border: 1px solid transparent; cursor: pointer; width: auto;
+}
+.sf-chip-reset:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+.sf-panel {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 9px 10px; border-radius: 9px;
+  background: #12151f; border: 1px solid #262c3e;
+  max-height: 46vh; overflow-y: auto;
+}
+.sf-head {
+  display: flex; align-items: center; gap: 6px;
+}
+.sf-title {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #9aa3b8;
+}
+.sf-count {
+  font-size: 10.5px; color: #b69cff; background: rgba(167, 139, 250, 0.14);
+  padding: 1px 6px; border-radius: 999px; font-weight: 600;
+}
+.sf-reset-btn {
+  margin-left: auto; padding: 1px 6px; border-radius: 5px; width: auto;
+  background: transparent; color: #9aa3b8; font-size: 11px; font-weight: 500;
+}
+.sf-reset-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.sf-group { display: flex; flex-direction: column; gap: 4px; }
+.sf-label { font-size: 10.5px; font-weight: 600; color: #7a8298; }
+.sf-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.sf-pill {
+  display: inline-flex; align-items: center; gap: 4px; width: auto;
+  padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 500; line-height: 1.25;
+  background: rgba(255, 255, 255, 0.035); border: 1px solid #252b3d; color: #aeb6ca;
+  cursor: pointer; transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.sf-pill:hover { background: rgba(255, 255, 255, 0.08); color: #fff; border-color: #3a425b; }
+.sf-pill.active {
+  background: rgba(167, 139, 250, 0.2); border-color: rgba(167, 139, 250, 0.55); color: #f5f3ff;
+}
+.sf-date-range {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 2px;
+}
+.sf-date-field {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+}
+.sf-date-field span { font-size: 10px; color: #6e768d; }
+.sf-date-field input[type="date"] {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  height: 25px; padding: 0 5px; border-radius: 6px;
+  background: #0e1119; border: 1px solid #252b3d; color: #dce1ee;
+  font-size: 10.5px; font-family: inherit; color-scheme: dark;
+}
+.sf-date-field input[type="date"]:focus { border-color: rgba(167, 139, 250, 0.55); outline: none; }
+.sf-flat-list { display: flex; flex-direction: column; gap: 1px; }
+.sf-flat-row { margin-left: 0 !important; }
+.sf-flat-row .ag-icon { font-size: 0.76rem; }
+.sf-flat-more {
+  margin-top: 4px; padding: 4px 8px; border-radius: 7px; width: 100%;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid #252b3d;
+  color: #aeb6ca; font-size: 11px; text-align: center; cursor: pointer;
+}
+.sf-flat-more:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+
 /* Collapsible Pinned Section (Screenshot #3 style) */
 .pinned-section-head {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 5px;

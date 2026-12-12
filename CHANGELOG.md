@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.10
+
+- **Advanced sidebar filters & timeline view.** Click the filter button inside the sidebar search bar to narrow projects,
+  chats and imported agents by **date** (Today, 7 days, 30 days, 30d+, or a custom From/To date range), **source** (Blob,
+  Claude Code, Codex, Antigravity, OpenCode — multi-select), **status** (Pinned, Unread / Active, Archived, Folder
+  exists), **sort order** (Newest, Oldest, A–Z, Most chats), and **view mode** (By folder or a single chronological
+  **Timeline** across all folders). Active filters appear as removable chips under the search bar with a live result
+  count and one-click Reset.
+
 ## 1.3.9
 
 - **Search projects, chats and other agents from the sidebar.** A search box under *New Chat* (`⌘K` / `Ctrl+K`, `Esc` to

@@ -71,8 +71,8 @@ outside the program folder.
 
 - **Two personas:** **Assistant** (`/ass`) for everyday questions and **Agent** (`/age`) for real work on your
   computer. Add your own personas as YAML files in `~/.my_assistant/personas/` (see below).
-- **Projects & sidebar search:** every Agent chat belongs to a project folder with a `PROJECT.md` that new chats read, so work
-  continues where it stopped. Search across projects, chats, archived items and imported agents right from the sidebar (`⌘K` / `Ctrl+K`).
+- **Projects, sidebar search & filters:** every Agent chat belongs to a project folder with a `PROJECT.md` that new chats read, so work
+  continues where it stopped. Search and filter across projects, chats, archived items and imported agents right from the sidebar (`⌘K` / `Ctrl+K`) — by date range, source, status, sort order, or a unified chronological timeline.
 - **Side chat:** open a panel next to a running chat and ask questions about it without disturbing it. The side chat
   sees the main conversation and can look things up, but it never changes anything.
 - **Agents talk to each other:** chats in the same project can message each other (`list_project_agents`,

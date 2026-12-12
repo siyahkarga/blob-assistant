@@ -85,6 +85,20 @@ const state = {
   sidebarCollapsed: localStorage.getItem("my_assistant_sidebar_collapsed") === "1",
   sidebarSearch: "",
   sidebarSearchMatches: { projects: 0, agents: 0 },
+  sidebarFilterOpen: false,
+  sidebarFilter: {
+    date: "all",
+    dateFrom: "",
+    dateTo: "",
+    sources: [],
+    pinned: false,
+    active: false,
+    archived: false,
+    existingFolder: false,
+    sort: "newest",
+    view: "grouped",
+  },
+  sidebarFlatLimit: 60,
   pinnedCollapsed: localStorage.getItem("my_assistant_pinned_collapsed") === "1",
   archivedCollapsed: localStorage.getItem("my_assistant_archived_collapsed") !== "0",
   termInfo: { user: "user", host: "localhost", os: "linux", home: "", cwd: "~" },
@@ -2306,14 +2320,31 @@ function _agFolders(items) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(it);
   }
-  const out = [...groups.entries()].map(([key, list]) => ({
-    key,
-    name: key === "__gone" ? window.t("ag_no_folder") : (key.split("/").filter(Boolean).pop() || key),
-    path: key === "__gone" ? "" : key,
-    items: list.sort((a, b) => b.mtime - a.mtime),
-    latest: Math.max(...list.map((x) => x.mtime || 0)),
-  }));
-  out.sort((a, b) => (a.key === "__gone") - (b.key === "__gone") || b.latest - a.latest);
+  const sortMode = _sf().sort || "newest";
+  const out = [...groups.entries()].map(([key, list]) => {
+    const sortedItems = _sfSortItems(
+      list,
+      (x) => (x.mtime || 0) * 1000,
+      (x) => x.title || x.id,
+    );
+    const times = list.map((x) => x.mtime || 0);
+    return {
+      key,
+      name: key === "__gone" ? window.t("ag_no_folder") : (key.split("/").filter(Boolean).pop() || key),
+      path: key === "__gone" ? "" : key,
+      items: sortedItems,
+      latest: Math.max(...times),
+      earliest: Math.min(...times),
+    };
+  });
+  out.sort((a, b) => {
+    const goneDiff = (a.key === "__gone") - (b.key === "__gone");
+    if (goneDiff) return goneDiff;
+    if (sortMode === "oldest") return a.earliest - b.earliest;
+    if (sortMode === "name") return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    if (sortMode === "count") return (b.items.length - a.items.length) || (b.latest - a.latest);
+    return b.latest - a.latest;
+  });
   return out;
 }
 
@@ -2344,6 +2375,115 @@ function _sidebarMatches(tokens, ...fields) {
   if (!tokens.length) return true;
   const hay = _sidebarNorm(fields.filter(Boolean).join(" "));
   return tokens.every((tk) => hay.includes(tk));
+}
+
+function _sf() {
+  return state.sidebarFilter;
+}
+
+function _sfDateActive() {
+  const f = _sf();
+  return f.date !== "all" && (f.date !== "custom" || Boolean(f.dateFrom || f.dateTo));
+}
+
+function _sfActiveCount() {
+  const f = _sf();
+  let n = 0;
+  if (_sfDateActive()) n++;
+  if (f.sources.length) n += f.sources.length;
+  if (f.pinned) n++;
+  if (f.active) n++;
+  if (f.archived) n++;
+  if (f.existingFolder) n++;
+  if (f.sort !== "newest") n++;
+  if (f.view !== "grouped") n++;
+  return n;
+}
+
+function _sfHasNarrowing() {
+  const f = _sf();
+  return _sidebarSearchTokens().length > 0
+    || _sfDateActive()
+    || f.sources.length > 0
+    || f.pinned
+    || f.active
+    || f.archived
+    || f.existingFolder;
+}
+
+function _sfParseLocalDay(str, endOfDay = false) {
+  if (!str) return null;
+  const parts = String(str).split("-").map(Number);
+  if (parts.length !== 3 || parts.some((x) => Number.isNaN(x))) return null;
+  const [y, m, d] = parts;
+  return endOfDay
+    ? new Date(y, m - 1, d, 23, 59, 59, 999).getTime()
+    : new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
+function _sfSessionTs(s) {
+  const raw = s?.updated_at || s?.created_at || "";
+  if (!raw) return 0;
+  const t = Date.parse(raw);
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function _sfMatchesDate(tsMs) {
+  const f = _sf();
+  if (f.date === "all") return true;
+  if (!tsMs || Number.isNaN(tsMs)) return false;
+  const now = new Date();
+  const nowMs = now.getTime();
+  if (f.date === "today") {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return tsMs >= start;
+  }
+  if (f.date === "7d") return tsMs >= nowMs - 7 * 86400000;
+  if (f.date === "30d") return tsMs >= nowMs - 30 * 86400000;
+  if (f.date === "older") return tsMs < nowMs - 30 * 86400000;
+  if (f.date === "custom") {
+    const fromMs = _sfParseLocalDay(f.dateFrom, false);
+    const toMs = _sfParseLocalDay(f.dateTo, true);
+    if (fromMs !== null && tsMs < fromMs) return false;
+    if (toMs !== null && tsMs > toMs) return false;
+    return true;
+  }
+  return true;
+}
+
+function _sfAllowsSource(srcId) {
+  const f = _sf();
+  return !f.sources.length || f.sources.includes(srcId);
+}
+
+function _sfSortItems(list, getTs, getName, getCount = null) {
+  const mode = _sf().sort || "newest";
+  const copy = [...list];
+  copy.sort((a, b) => {
+    if (mode === "oldest") {
+      const ta = getTs(a) || Number.MAX_SAFE_INTEGER;
+      const tb = getTs(b) || Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    }
+    if (mode === "name") {
+      return String(getName(a) || "").localeCompare(String(getName(b) || ""), undefined, { sensitivity: "base" });
+    }
+    if (mode === "count" && getCount) {
+      const diff = getCount(b) - getCount(a);
+      if (diff) return diff;
+    }
+    return (getTs(b) || 0) - (getTs(a) || 0);
+  });
+  return copy;
+}
+
+function _sfAgentChatMatches(it, agent, tokens) {
+  const f = _sf();
+  if (f.pinned || f.active || f.archived) return false;
+  if (!_sfAllowsSource(agent.id)) return false;
+  if (f.existingFolder && !it.folder_exists) return false;
+  if (!_sfMatchesDate((it.mtime || 0) * 1000)) return false;
+  return _sidebarMatches(tokens, it.title, it.cwd, it.base, agent.label);
 }
 
 function _renderHighlightedText(el, text, tokens) {
@@ -2399,10 +2539,14 @@ function _renderHighlightedText(el, text, tokens) {
 
 function updateSidebarSearchEmpty() {
   const empty = $("sidebar-search-empty");
-  if (!empty) return;
-  const searching = _sidebarSearchTokens().length > 0;
+  const countEl = $("sf-count");
+  const narrowing = _sfHasNarrowing() || _sf().view === "flat";
   const total = (state.sidebarSearchMatches?.projects || 0) + (state.sidebarSearchMatches?.agents || 0);
-  empty.classList.toggle("hidden", !searching || total > 0);
+  if (empty) empty.classList.toggle("hidden", !narrowing || total > 0);
+  if (countEl) {
+    countEl.classList.toggle("hidden", !narrowing);
+    if (narrowing) countEl.textContent = window.t("sf_results").replace("{n}", total);
+  }
 }
 
 function syncSidebarSearchChrome() {
@@ -2415,22 +2559,325 @@ function syncSidebarSearchChrome() {
   kbd?.classList.toggle("hidden", hasVal || focused);
 }
 
+function _sfDateLabel() {
+  const f = _sf();
+  if (f.date === "today") return window.t("sf_date_today");
+  if (f.date === "7d") return window.t("sf_date_7d");
+  if (f.date === "30d") return window.t("sf_date_30d");
+  if (f.date === "older") return window.t("sf_date_older");
+  if (f.date === "custom") {
+    if (f.dateFrom && f.dateTo) return `${f.dateFrom} → ${f.dateTo}`;
+    if (f.dateFrom) return `≥ ${f.dateFrom}`;
+    if (f.dateTo) return `≤ ${f.dateTo}`;
+  }
+  return "";
+}
+
+function renderSidebarFilterUI() {
+  const f = _sf();
+  const n = _sfActiveCount();
+  const btn = $("sidebar-filter-btn");
+  const badge = $("sidebar-filter-badge");
+  const panel = $("sidebar-filter-panel");
+  const resetBtn = $("sf-reset-btn");
+  const strip = $("sidebar-active-filters");
+
+  if (btn) {
+    btn.classList.toggle("open", state.sidebarFilterOpen);
+    btn.classList.toggle("has-filters", n > 0);
+    btn.setAttribute("aria-expanded", state.sidebarFilterOpen ? "true" : "false");
+  }
+  if (badge) {
+    badge.classList.toggle("hidden", n === 0);
+    badge.textContent = String(n);
+  }
+  if (panel) panel.classList.toggle("hidden", !state.sidebarFilterOpen);
+  if (resetBtn) resetBtn.classList.toggle("hidden", n === 0);
+
+  document.querySelectorAll("#sf-date-pills [data-sf-date]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.sfDate === f.date);
+  });
+  const fromInp = $("sf-date-from");
+  const toInp = $("sf-date-to");
+  if (fromInp && fromInp.value !== f.dateFrom) fromInp.value = f.dateFrom;
+  if (toInp && toInp.value !== f.dateTo) toInp.value = f.dateTo;
+
+  const srcBox = $("sf-source-pills");
+  if (srcBox) {
+    srcBox.innerHTML = "";
+    const ag = _ag();
+    const importedAgents = (ag.agents || []).filter((a) => a.imported);
+    // Drop stale source selections if an agent was closed
+    const validIds = new Set(["blob", ...importedAgents.map((a) => a.id)]);
+    f.sources = f.sources.filter((id) => validIds.has(id));
+
+    const addPill = (id, label, iconHtml = "") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      const isActive = id === "all" ? f.sources.length === 0 : f.sources.includes(id);
+      b.className = `sf-pill ${isActive ? "active" : ""}`;
+      if (iconHtml) b.innerHTML = `${iconHtml}<span></span>`;
+      else b.innerHTML = "<span></span>";
+      b.querySelector("span:last-child").textContent = label;
+      b.onclick = () => {
+        if (id === "all") {
+          f.sources = [];
+        } else {
+          const i = f.sources.indexOf(id);
+          if (i >= 0) f.sources.splice(i, 1);
+          else f.sources.push(id);
+        }
+        applySidebarFilters();
+      };
+      srcBox.appendChild(b);
+    };
+    addPill("all", window.t("sf_source_all"));
+    addPill("blob", window.t("sf_source_blob"));
+    for (const a of importedAgents) {
+      addPill(a.id, a.label, `<span class="ag-icon ag-icon-${escapeHtml(a.id)}">${AG_ICON[a.id] || "◆"}</span>`);
+    }
+  }
+
+  document.querySelectorAll("#sf-status-pills [data-sf-flag]").forEach((el) => {
+    el.classList.toggle("active", !!f[el.dataset.sfFlag]);
+  });
+  document.querySelectorAll("#sf-sort-pills [data-sf-sort]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.sfSort === f.sort);
+  });
+  document.querySelectorAll("#sf-view-pills [data-sf-view]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.sfView === f.view);
+  });
+
+  if (strip) {
+    strip.innerHTML = "";
+    const chips = [];
+    if (_sfDateActive()) {
+      chips.push({ label: _sfDateLabel(), clear: () => { f.date = "all"; f.dateFrom = ""; f.dateTo = ""; } });
+    }
+    const agLabels = Object.fromEntries((_ag().agents || []).map((a) => [a.id, a.label]));
+    for (const sid of f.sources) {
+      const lbl = sid === "blob" ? window.t("sf_source_blob") : (agLabels[sid] || sid);
+      chips.push({ label: lbl, clear: () => { f.sources = f.sources.filter((x) => x !== sid); } });
+    }
+    if (f.pinned) chips.push({ label: window.t("sf_pinned"), clear: () => { f.pinned = false; } });
+    if (f.active) chips.push({ label: window.t("sf_active"), clear: () => { f.active = false; } });
+    if (f.archived) chips.push({ label: window.t("sf_archived"), clear: () => { f.archived = false; } });
+    if (f.existingFolder) chips.push({ label: window.t("sf_existing_folder"), clear: () => { f.existingFolder = false; } });
+    if (f.sort !== "newest") {
+      chips.push({ label: window.t(`sf_sort_${f.sort}`), clear: () => { f.sort = "newest"; } });
+    }
+    if (f.view !== "grouped") {
+      chips.push({ label: window.t("sf_view_flat"), clear: () => { f.view = "grouped"; } });
+    }
+    strip.classList.toggle("hidden", chips.length === 0);
+    for (const ch of chips) {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "sf-chip";
+      el.innerHTML = `<span class="sf-chip-lbl"></span><span class="sf-chip-x" aria-hidden="true">✕</span>`;
+      el.querySelector(".sf-chip-lbl").textContent = ch.label;
+      el.onclick = () => { ch.clear(); applySidebarFilters(); };
+      strip.appendChild(el);
+    }
+    if (chips.length > 1) {
+      const r = document.createElement("button");
+      r.type = "button";
+      r.className = "sf-chip-reset";
+      r.textContent = window.t("sf_reset");
+      r.onclick = () => resetSidebarFilters();
+      strip.appendChild(r);
+    }
+  }
+}
+
+function applySidebarFilters() {
+  state.sidebarFlatLimit = 60;
+  renderSidebarFilterUI();
+  renderProjectsTree();
+  renderAgentChats();
+  renderSidebarFlatResults();
+}
+
+function resetSidebarFilters() {
+  Object.assign(state.sidebarFilter, {
+    date: "all",
+    dateFrom: "",
+    dateTo: "",
+    sources: [],
+    pinned: false,
+    active: false,
+    archived: false,
+    existingFolder: false,
+    sort: "newest",
+    view: "grouped",
+  });
+  applySidebarFilters();
+}
+
 function setSidebarSearch(val) {
   state.sidebarSearch = String(val || "");
   const inp = $("sidebar-search-input");
   if (inp && inp.value !== state.sidebarSearch) inp.value = state.sidebarSearch;
   syncSidebarSearchChrome();
+  state.sidebarFlatLimit = 60;
   renderProjectsTree();
   renderAgentChats();
+  renderSidebarFlatResults();
+}
+
+function renderSidebarFlatResults() {
+  const box = $("sidebar-flat-results");
+  if (!box) return;
+  const f = _sf();
+  if (f.view !== "flat") {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const tokens = _sidebarSearchTokens();
+  const activeSid = state.activeView === "chat" && state.activePersonaId === "age" ? (getActiveSessionId("age") || "") : "";
+  const ag = _ag();
+  const projects = state.projects || [];
+  const projById = Object.fromEntries(projects.map((p) => [p.id, p]));
+  const items = [];
+
+  if (_sfAllowsSource("blob")) {
+    const allSess = state.sessionsByPersona.age || [];
+    for (const s of allSess) {
+      if (f.archived ? !s.archived : s.archived) continue;
+      if (f.pinned && !s.pinned) continue;
+      const act = getChatActivityState(s);
+      if (f.active && act.kind === "idle") continue;
+      const ts = _sfSessionTs(s);
+      if (!_sfMatchesDate(ts)) continue;
+      const proj = s.project_id ? projById[s.project_id] : null;
+      if (!_sidebarMatches(tokens, s.title, proj?.name, proj?.workspace_dir)) continue;
+      items.push({
+        kind: "blob",
+        id: s.id,
+        title: s.title || s.id.slice(0, 8),
+        folder: proj?.name || "",
+        tooltip: proj?.workspace_dir || s.title || "",
+        ts,
+        session: s,
+        projId: s.project_id || null,
+        act,
+      });
+    }
+  }
+
+  if (!f.pinned && !f.active && !f.archived) {
+    for (const a of (ag.agents || []).filter((x) => x.imported)) {
+      for (const it of (a.items || [])) {
+        if (!_sfAgentChatMatches(it, a, tokens)) continue;
+        const folder = it.folder_exists
+          ? ((it.base || "").split("/").filter(Boolean).pop() || it.base || "")
+          : window.t("ag_no_folder");
+        items.push({
+          kind: "agent",
+          agent: a.id,
+          agentLabel: a.label,
+          id: it.id,
+          title: it.title || it.id.slice(0, 8),
+          folder,
+          tooltip: `${a.label} · ${it.cwd || ""}`,
+          ts: (it.mtime || 0) * 1000,
+          item: it,
+        });
+      }
+    }
+  }
+
+  const sorted = _sfSortItems(items, (x) => x.ts, (x) => x.title);
+  state.sidebarSearchMatches.projects = sorted.length;
+  state.sidebarSearchMatches.agents = 0;
+  updateSidebarSearchEmpty();
+
+  box.innerHTML = "";
+  box.classList.toggle("hidden", sorted.length === 0);
+  if (!sorted.length) return;
+
+  const head = document.createElement("div");
+  head.className = "nav-label-row";
+  head.innerHTML = `<span class="nav-label"></span><span class="ag-count">${sorted.length}</span>`;
+  head.querySelector(".nav-label").textContent = window.t("sf_view_flat").toUpperCase();
+  box.appendChild(head);
+
+  const list = document.createElement("div");
+  list.className = "sf-flat-list";
+  const shown = sorted.slice(0, state.sidebarFlatLimit);
+  for (const entry of shown) {
+    const row = document.createElement("div");
+    const isAct = entry.kind === "blob"
+      ? entry.id === activeSid
+      : (state.activeView === "agentchat" && ag.active?.agent === entry.agent && ag.active?.id === entry.id);
+    row.className = `proj-chat-row sf-flat-row ${isAct ? "active" : ""}`;
+    row.title = entry.tooltip;
+    const iso = entry.ts ? new Date(entry.ts).toISOString() : "";
+    const rel = iso ? formatRelativeTime(iso, { compact: true }) : "";
+    const iconHtml = entry.kind === "agent"
+      ? `<span class="ag-icon ag-icon-${escapeHtml(entry.agent)}" title="${escapeHtml(entry.agentLabel)}">${AG_ICON[entry.agent] || "◆"}</span>`
+      : `<span class="pinned-chat-ico" aria-hidden="true">&lt;/&gt;</span>`;
+    row.innerHTML = `
+      <span class="proj-chat-left">
+        ${iconHtml}
+        <span class="proj-chat-title"></span>
+        ${entry.folder ? `<span class="pinned-proj-tag"></span>` : ""}
+      </span>
+      <span class="proj-chat-time"></span>
+    `;
+    _renderHighlightedText(row.querySelector(".proj-chat-title"), entry.title, tokens);
+    const ftag = row.querySelector(".pinned-proj-tag");
+    if (ftag) {
+      ftag.title = entry.folder;
+      _renderHighlightedText(ftag, entry.folder, tokens);
+    }
+    const tEl = row.querySelector(".proj-chat-time");
+    tEl.textContent = rel;
+    if (iso) tEl.title = formatFullTimestamp(iso);
+    row.onclick = () => {
+      if (entry.kind === "agent") {
+        openAgentChat(entry.agent, entry.id);
+      } else {
+        if (entry.session.unread || state.unseenErrorSessions.has(entry.id)) {
+          api(`/api/personas/age/sessions/${encodeURIComponent(entry.id)}`, { method: "PATCH", body: { unread: false } }).catch(() => {});
+          setSessionUnreadLocal(entry.id, false);
+          updateWindowTitleBadges();
+        }
+        openAgentProjectChat(entry.id, entry.projId);
+      }
+    };
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+
+  if (sorted.length > state.sidebarFlatLimit) {
+    const left = sorted.length - state.sidebarFlatLimit;
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "sf-flat-more";
+    more.textContent = window.t("sf_show_more").replace("{n}", left);
+    more.onclick = () => {
+      state.sidebarFlatLimit += 80;
+      renderSidebarFlatResults();
+    };
+    box.appendChild(more);
+  }
 }
 
 function renderAgentChats() {
   const root = $("agent-chats-root");
   if (!root) return;
   const ag = _ag();
+  const f = _sf();
   const tokens = _sidebarSearchTokens();
-  const searching = tokens.length > 0;
+  const narrowing = _sfHasNarrowing();
+  renderSidebarFilterUI();
   root.innerHTML = "";
+  if (f.view === "flat") {
+    renderSidebarFlatResults();
+    return;
+  }
   const shown = ag.agents.filter((a) => a.available || a.imported);
   if (!shown.length) {
     state.sidebarSearchMatches.agents = 0;
@@ -2438,20 +2885,25 @@ function renderAgentChats() {
     return;
   }
   const imported = shown.filter((a) => a.imported);
-  const filteredImported = searching
+  if (f.pinned || f.active || f.archived) {
+    state.sidebarSearchMatches.agents = 0;
+    updateSidebarSearchEmpty();
+    return;
+  }
+  const filteredImported = narrowing
     ? imported
         .map((a) => ({
           ...a,
-          items: (a.items || []).filter((it) => _sidebarMatches(tokens, it.title, it.cwd, it.base, a.label)),
+          items: (a.items || []).filter((it) => _sfAgentChatMatches(it, a, tokens)),
         }))
         .filter((a) => a.items.length > 0)
     : imported;
 
-  state.sidebarSearchMatches.agents = searching
+  state.sidebarSearchMatches.agents = narrowing
     ? filteredImported.reduce((sum, a) => sum + a.items.length, 0)
     : 0;
   updateSidebarSearchEmpty();
-  if (searching && !filteredImported.length) return;
+  if (narrowing && !filteredImported.length) return;
 
   const sec = document.createElement("div");
   sec.className = "sidebar-section ag-section";
@@ -2478,7 +2930,7 @@ function renderAgentChats() {
   sec.appendChild(head);
 
   for (const a of filteredImported) {
-    const open = searching ? true : ag.open[a.id] === true;
+    const open = narrowing ? true : ag.open[a.id] === true;
     const row = document.createElement("div");
     row.className = `ag-agent ${open ? "open" : ""}`;
     row.innerHTML = `
@@ -2490,7 +2942,7 @@ function renderAgentChats() {
       </button>`;
     _renderHighlightedText(row.querySelector(".ag-agent-name"), a.label, tokens);
     row.querySelector(".ag-agent-toggle").onclick = () => {
-      if (searching) return;
+      if (narrowing) return;
       ag.open[a.id] = !open;
       _agSaveOpen();
       renderAgentChats();
@@ -2501,25 +2953,27 @@ function renderAgentChats() {
     const list = document.createElement("div");
     list.className = "ag-folders";
     if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 22px;">${escapeHtml(window.t("ag_none"))}</div>`;
-    for (const f of _agFolders(a.items)) {
-      const fkey = `${a.id}|${f.key}`;
-      const fopen = searching ? true : !!ag.open[fkey];
+    const folders = _agFolders(a.items);
+    const autoExpandFolders = tokens.length > 0 || (narrowing && folders.length <= 10);
+    for (const fld of folders) {
+      const fkey = `${a.id}|${fld.key}`;
+      const fopen = autoExpandFolders ? true : !!ag.open[fkey];
       const fr = document.createElement("button");
       fr.type = "button";
       fr.className = `ag-folder ${fopen ? "open" : ""}`;
-      fr.title = f.path;
-      fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${f.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${f.items.length}</span>`;
-      _renderHighlightedText(fr.querySelector(".ag-folder-name"), f.name, tokens);
+      fr.title = fld.path;
+      fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${fld.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${fld.items.length}</span>`;
+      _renderHighlightedText(fr.querySelector(".ag-folder-name"), fld.name, tokens);
       fr.onclick = () => {
-        if (searching) return;
+        if (autoExpandFolders) return;
         ag.open[fkey] = !fopen;
         _agSaveOpen();
         renderAgentChats();
       };
       list.appendChild(fr);
       if (!fopen) continue;
-      const all = searching || !!ag.showAll[fkey];
-      for (const it of all ? f.items : f.items.slice(0, AG_SHOW)) {
+      const all = narrowing || !!ag.showAll[fkey];
+      for (const it of all ? fld.items : fld.items.slice(0, AG_SHOW)) {
         const r = document.createElement("div");
         const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
         r.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
@@ -2530,11 +2984,11 @@ function renderAgentChats() {
         r.onclick = () => openAgentChat(a.id, it.id);
         list.appendChild(r);
       }
-      if (!all && f.items.length > AG_SHOW) {
+      if (!all && fld.items.length > AG_SHOW) {
         const more = document.createElement("button");
         more.type = "button";
         more.className = "ag-more";
-        more.textContent = window.t("ag_show_more").replace("{n}", f.items.length);
+        more.textContent = window.t("ag_show_more").replace("{n}", fld.items.length);
         more.onclick = () => { ag.showAll[fkey] = true; renderAgentChats(); };
         list.appendChild(more);
       }
@@ -3063,8 +3517,42 @@ const PROJ_PIN_SVG = `<svg class="proj-pin-ico" width="11" height="11" viewBox="
 function renderProjectsTree() {
   const tree = $("projects-tree");
   if (!tree) return;
+  const f = _sf();
   const tokens = _sidebarSearchTokens();
-  const searching = tokens.length > 0;
+  const narrowing = _sfHasNarrowing();
+  const dateActive = _sfDateActive();
+  const pinnedSec = $("pinned-sidebar-section");
+  const pinnedList = $("pinned-chats-list");
+  const pinnedToggle = $("pinned-toggle-btn");
+  const projSec = $("projects-sidebar-section");
+  const newProjBtn = $("btn-new-project");
+  const stSec = $("standalone-chats-section");
+  const stList = $("standalone-chats-list");
+  const archSec = $("archived-sidebar-section");
+  const archList = $("archived-items-list");
+  const archToggle = $("archived-toggle-btn");
+  const archCount = $("archived-count-pill");
+
+  if (f.view === "flat") {
+    pinnedSec?.classList.add("hidden");
+    projSec?.classList.add("hidden");
+    stSec?.classList.add("hidden");
+    archSec?.classList.add("hidden");
+    renderSidebarFlatResults();
+    return;
+  }
+
+  $("sidebar-flat-results")?.classList.add("hidden");
+  if (!_sfAllowsSource("blob")) {
+    pinnedSec?.classList.add("hidden");
+    projSec?.classList.add("hidden");
+    stSec?.classList.add("hidden");
+    archSec?.classList.add("hidden");
+    state.sidebarSearchMatches.projects = 0;
+    updateSidebarSearchEmpty();
+    return;
+  }
+
   const activeSid = state.activeView === "chat" && state.activePersonaId === "age" ? (getActiveSessionId("age") || "") : "";
   const projects = state.projects || [];
   const activeProjects = projects.filter((p) => !p.archived);
@@ -3073,22 +3561,24 @@ function renderProjectsTree() {
   const projNameById = Object.fromEntries(projects.map((p) => [p.id, p.name]));
 
   // 1. Dedicated collapsible Pinned section at top of sidebar
-  const pinnedChatsAll = allAgentSessions.filter((s) => s.pinned && !s.archived);
-  const pinnedChats = searching
-    ? pinnedChatsAll.filter((s) => _sidebarMatches(tokens, s.title, projNameById[s.project_id]))
+  const pinnedChatsAll = f.archived ? [] : allAgentSessions.filter((s) => s.pinned && !s.archived);
+  const pinnedChatsFiltered = narrowing
+    ? pinnedChatsAll.filter((s) => {
+      if (f.active && getChatActivityState(s).kind === "idle") return false;
+      if (!_sfMatchesDate(_sfSessionTs(s))) return false;
+      return _sidebarMatches(tokens, s.title, projNameById[s.project_id]);
+    })
     : pinnedChatsAll;
-  const pinnedSec = $("pinned-sidebar-section");
-  const pinnedList = $("pinned-chats-list");
-  const pinnedToggle = $("pinned-toggle-btn");
+  const pinnedChats = _sfSortItems(pinnedChatsFiltered, (s) => _sfSessionTs(s), (s) => s.title);
   if (pinnedSec && pinnedList) {
     pinnedSec.classList.toggle("hidden", pinnedChats.length === 0);
-    const pinCol = !searching && state.pinnedCollapsed;
+    const pinCol = !narrowing && state.pinnedCollapsed;
     pinnedToggle?.classList.toggle("collapsed", pinCol);
     pinnedList.classList.toggle("collapsed", pinCol);
     pinnedList.innerHTML = "";
     for (const s of pinnedChats) {
       const row = buildPinnedChatRowElement(s, projNameById[s.project_id] || "", activeSid);
-      if (searching) {
+      if (tokens.length) {
         _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
         const tag = row.querySelector(".pinned-proj-tag");
         if (tag) _renderHighlightedText(tag, projNameById[s.project_id] || "", tokens);
@@ -3099,30 +3589,63 @@ function renderProjectsTree() {
 
   // 2. Active Projects Tree (hover shows ONLY '+' and '•••' — NO PROJECT.md or dangerous Delete!)
   const projEntries = [];
-  for (const proj of activeProjects) {
-    const allNonArch = (proj.sessions || []).filter((s) => !s.archived);
-    const unpinned = allNonArch.filter((s) => !s.pinned);
-    if (!searching) {
-      projEntries.push({ proj, allNonArch, chats: unpinned });
-      continue;
-    }
-    const projMatch = _sidebarMatches(tokens, proj.name, proj.workspace_dir);
-    const matchedChats = unpinned.filter((s) => _sidebarMatches(tokens, s.title, proj.name, proj.workspace_dir));
-    if (projMatch || matchedChats.length > 0) {
-      projEntries.push({ proj, allNonArch, chats: matchedChats });
+  if (!f.archived) {
+    for (const proj of activeProjects) {
+      const allNonArch = (proj.sessions || []).filter((s) => !s.archived);
+      const unpinned = allNonArch.filter((s) => !s.pinned);
+      const latestTs = Math.max(0, ...allNonArch.map(_sfSessionTs));
+      const earliestTs = allNonArch.length ? Math.min(...allNonArch.map((s) => _sfSessionTs(s) || Number.MAX_SAFE_INTEGER)) : 0;
+      if (!narrowing) {
+        const sortedChats = _sfSortItems(unpinned, (s) => _sfSessionTs(s), (s) => s.title);
+        projEntries.push({ proj, allNonArch, chats: sortedChats, latestTs, earliestTs });
+        continue;
+      }
+      if (f.pinned && !proj.pinned) continue;
+      const projMatch = _sidebarMatches(tokens, proj.name, proj.workspace_dir);
+      const matchedChatsRaw = unpinned.filter((s) => {
+        if (f.pinned && !proj.pinned) return false;
+        if (f.active && getChatActivityState(s).kind === "idle") return false;
+        if (!_sfMatchesDate(_sfSessionTs(s))) return false;
+        return _sidebarMatches(tokens, s.title, proj.name, proj.workspace_dir);
+      });
+      const matchedChats = _sfSortItems(matchedChatsRaw, (s) => _sfSessionTs(s), (s) => s.title);
+      const emptyProjAllowed = projMatch && !f.active && (!dateActive || _sfMatchesDate(latestTs));
+      if (matchedChats.length > 0 || emptyProjAllowed) {
+        const mTimes = matchedChats.map(_sfSessionTs);
+        projEntries.push({
+          proj,
+          allNonArch,
+          chats: matchedChats,
+          latestTs: mTimes.length ? Math.max(...mTimes) : latestTs,
+          earliestTs: mTimes.length ? Math.min(...mTimes) : earliestTs,
+        });
+      }
     }
   }
-  const projSec = $("projects-sidebar-section");
-  const newProjBtn = $("btn-new-project");
-  if (projSec) projSec.classList.toggle("hidden", searching && projEntries.length === 0);
-  if (newProjBtn) newProjBtn.classList.toggle("hidden", searching);
+  if (f.sort !== "newest") {
+    projEntries.sort((a, b) => {
+      if (f.sort === "oldest") {
+        return (a.earliestTs || Number.MAX_SAFE_INTEGER) - (b.earliestTs || Number.MAX_SAFE_INTEGER);
+      }
+      if (f.sort === "name") {
+        return String(a.proj.name || "").localeCompare(String(b.proj.name || ""), undefined, { sensitivity: "base" });
+      }
+      if (f.sort === "count") {
+        return (b.chats.length - a.chats.length) || (b.latestTs - a.latestTs);
+      }
+      return b.latestTs - a.latestTs;
+    });
+  }
+
+  if (projSec) projSec.classList.toggle("hidden", (narrowing || f.archived) && projEntries.length === 0);
+  if (newProjBtn) newProjBtn.classList.toggle("hidden", narrowing || f.archived);
 
   tree.innerHTML = "";
-  if (!searching && !activeProjects.length) {
+  if (!narrowing && !f.archived && !activeProjects.length) {
     tree.innerHTML = `<div class="muted small" style="padding:4px 8px;">${escapeHtml(window.t("no_projects_yet"))}</div>`;
   } else {
     for (const { proj, allNonArch, chats } of projEntries) {
-      const isExpanded = searching ? true : state.expandedProjects[proj.id] !== false;
+      const isExpanded = narrowing ? true : state.expandedProjects[proj.id] !== false;
       const isProjActive = state.activeView === "chat" && state.activePersonaId === "age" && proj.id === state.activeProjectId;
       const grp = document.createElement("div");
       grp.className = `proj-group ${isProjActive ? "active" : ""}`;
@@ -3162,13 +3685,13 @@ function renderProjectsTree() {
       `;
       head.onclick = (e) => {
         if (e.target.closest(".proj-actions, .inline-rename-input")) return;
-        if (searching) return;
+        if (narrowing) return;
         state.expandedProjects[proj.id] = !isExpanded;
         renderProjectsTree();
       };
       const pnameEl = head.querySelector(".proj-name-text");
       if (pnameEl) {
-        if (searching) _renderHighlightedText(pnameEl, proj.name || "", tokens);
+        if (tokens.length) _renderHighlightedText(pnameEl, proj.name || "", tokens);
         pnameEl.ondblclick = (e) => {
           e.stopPropagation();
           startInlineRename(pnameEl, proj.name || "", async (next) => {
@@ -3191,14 +3714,14 @@ function renderProjectsTree() {
         const list = document.createElement("div");
         list.className = "proj-chats";
         if (!chats.length) {
-          if (!searching) {
+          if (!narrowing) {
             const hint = allNonArch.length > 0 ? "Pinned above" : window.t("no_chats_yet");
             list.innerHTML = `<div class="muted small" style="padding:3px 6px;">${escapeHtml(hint)}</div>`;
           }
         } else {
           for (const s of chats) {
             const row = buildChatRowElement(s, proj.id, activeSid);
-            if (searching) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
+            if (tokens.length) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
             list.appendChild(row);
           }
         }
@@ -3209,39 +3732,60 @@ function renderProjectsTree() {
   }
 
   // 3. Dedicated Standalone Projectless CHATS section (Image #8 — populated by + New Chat)
-  const standaloneChatsAll = allAgentSessions.filter((s) => !s.project_id && !s.archived && !s.pinned);
-  const standaloneChats = searching
-    ? standaloneChatsAll.filter((s) => _sidebarMatches(tokens, s.title))
+  const standaloneChatsAll = (f.archived || f.pinned)
+    ? []
+    : allAgentSessions.filter((s) => !s.project_id && !s.archived && !s.pinned);
+  const standaloneChatsFiltered = narrowing
+    ? standaloneChatsAll.filter((s) => {
+      if (f.active && getChatActivityState(s).kind === "idle") return false;
+      if (!_sfMatchesDate(_sfSessionTs(s))) return false;
+      return _sidebarMatches(tokens, s.title);
+    })
     : standaloneChatsAll;
-  const stSec = $("standalone-chats-section");
-  const stList = $("standalone-chats-list");
+  const standaloneChats = _sfSortItems(standaloneChatsFiltered, (s) => _sfSessionTs(s), (s) => s.title);
   if (stSec && stList) {
     stSec.classList.toggle("hidden", standaloneChats.length === 0);
     stList.innerHTML = "";
     for (const s of standaloneChats) {
       const row = buildChatRowElement(s, null, activeSid);
-      if (searching) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
+      if (tokens.length) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
       stList.appendChild(row);
     }
   }
 
   // 4. Collapsible Archived Section (Archived Projects + Archived Chats with one-click Restore)
-  const archivedProjects = searching
-    ? archivedProjectsAll.filter((p) => _sidebarMatches(tokens, p.name, p.workspace_dir))
-    : archivedProjectsAll;
-  const archivedChatsAll = allAgentSessions.filter((s) => s.archived);
-  const archivedChats = searching
-    ? archivedChatsAll.filter((s) => _sidebarMatches(tokens, s.title))
+  const archivedProjectsFiltered = (f.active || (f.pinned && !f.archived))
+    ? []
+    : archivedProjectsAll.filter((p) => {
+      if (f.pinned && !p.pinned) return false;
+      if (dateActive) {
+        const latestArch = Math.max(0, ...(p.sessions || []).map(_sfSessionTs));
+        if (!_sfMatchesDate(latestArch)) return false;
+      }
+      return _sidebarMatches(tokens, p.name, p.workspace_dir);
+    });
+  const archivedProjects = _sfSortItems(
+    archivedProjectsFiltered,
+    (p) => Math.max(0, ...(p.sessions || []).map(_sfSessionTs)),
+    (p) => p.name,
+    (p) => (p.sessions || []).length,
+  );
+  const archivedChatsAll = (f.active || (f.pinned && !f.archived))
+    ? []
+    : allAgentSessions.filter((s) => s.archived);
+  const archivedChatsFiltered = narrowing
+    ? archivedChatsAll.filter((s) => {
+      if (f.pinned && !s.pinned) return false;
+      if (!_sfMatchesDate(_sfSessionTs(s))) return false;
+      return _sidebarMatches(tokens, s.title);
+    })
     : archivedChatsAll;
-  const archSec = $("archived-sidebar-section");
-  const archList = $("archived-items-list");
-  const archToggle = $("archived-toggle-btn");
-  const archCount = $("archived-count-pill");
+  const archivedChats = _sfSortItems(archivedChatsFiltered, (s) => _sfSessionTs(s), (s) => s.title);
   const totalArchived = archivedProjects.length + archivedChats.length;
   if (archSec && archList) {
     archSec.classList.toggle("hidden", totalArchived === 0);
     if (archCount) archCount.textContent = String(totalArchived);
-    const archCol = !searching && state.archivedCollapsed;
+    const archCol = !narrowing && !f.archived && state.archivedCollapsed;
     archToggle?.classList.toggle("collapsed", archCol);
     archList.classList.toggle("collapsed", archCol);
     archList.innerHTML = "";
@@ -3252,7 +3796,7 @@ function renderProjectsTree() {
         <span class="archived-row-label" title="${escapeHtml(p.workspace_dir)}">${SVG.folder}<span>${escapeHtml(p.name)}</span></span>
         <button class="restore-pill-btn" type="button">Restore</button>
       `;
-      if (searching) _renderHighlightedText(row.querySelector(".archived-row-label > span"), p.name, tokens);
+      if (tokens.length) _renderHighlightedText(row.querySelector(".archived-row-label > span"), p.name, tokens);
       row.querySelector(".restore-pill-btn").onclick = async (e) => {
         e.stopPropagation();
         await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: "PATCH", body: { archived: false } });
@@ -3268,7 +3812,7 @@ function renderProjectsTree() {
         <span class="archived-row-label" title="${escapeHtml(s.title)}">💬 <span>${escapeHtml(s.title)}</span></span>
         <button class="restore-pill-btn" type="button">Restore</button>
       `;
-      if (searching) _renderHighlightedText(row.querySelector(".archived-row-label > span"), s.title, tokens);
+      if (tokens.length) _renderHighlightedText(row.querySelector(".archived-row-label > span"), s.title, tokens);
       row.onclick = () => openAgentProjectChat(s.id, s.project_id || null);
       row.querySelector(".restore-pill-btn").onclick = async (e) => {
         e.stopPropagation();
@@ -3280,8 +3824,9 @@ function renderProjectsTree() {
     }
   }
 
-  state.sidebarSearchMatches.projects = searching
-    ? pinnedChats.length + projEntries.length + standaloneChats.length + totalArchived
+  const projChatCount = projEntries.reduce((sum, e) => sum + Math.max(e.chats.length, e.chats.length === 0 ? 1 : 0), 0);
+  state.sidebarSearchMatches.projects = narrowing
+    ? pinnedChats.length + projChatCount + standaloneChats.length + totalArchived
     : 0;
   updateSidebarSearchEmpty();
 }
@@ -9916,6 +10461,56 @@ function bindStaticEvents() {
       sbSearchInp?.focus();
     };
   }
+  const sbFilterBtn = $("sidebar-filter-btn");
+  if (sbFilterBtn) {
+    sbFilterBtn.onclick = () => {
+      state.sidebarFilterOpen = !state.sidebarFilterOpen;
+      renderSidebarFilterUI();
+    };
+  }
+  const sfResetBtn = $("sf-reset-btn");
+  if (sfResetBtn) sfResetBtn.onclick = () => resetSidebarFilters();
+  document.querySelectorAll("#sf-date-pills [data-sf-date]").forEach((el) => {
+    el.onclick = () => {
+      const f = _sf();
+      f.date = el.dataset.sfDate || "all";
+      f.dateFrom = "";
+      f.dateTo = "";
+      applySidebarFilters();
+    };
+  });
+  const sfFrom = $("sf-date-from");
+  const sfTo = $("sf-date-to");
+  const onCustomDate = () => {
+    const f = _sf();
+    f.dateFrom = sfFrom?.value || "";
+    f.dateTo = sfTo?.value || "";
+    f.date = (f.dateFrom || f.dateTo) ? "custom" : "all";
+    applySidebarFilters();
+  };
+  sfFrom?.addEventListener("change", onCustomDate);
+  sfTo?.addEventListener("change", onCustomDate);
+  document.querySelectorAll("#sf-status-pills [data-sf-flag]").forEach((el) => {
+    el.onclick = () => {
+      const key = el.dataset.sfFlag;
+      const f = _sf();
+      f[key] = !f[key];
+      applySidebarFilters();
+    };
+  });
+  document.querySelectorAll("#sf-sort-pills [data-sf-sort]").forEach((el) => {
+    el.onclick = () => {
+      _sf().sort = el.dataset.sfSort || "newest";
+      applySidebarFilters();
+    };
+  });
+  document.querySelectorAll("#sf-view-pills [data-sf-view]").forEach((el) => {
+    el.onclick = () => {
+      _sf().view = el.dataset.sfView || "grouped";
+      applySidebarFilters();
+    };
+  });
+  renderSidebarFilterUI();
   $("sidebar-toggle-btn").onclick = () => toggleSidebarCollapsed();
   $("pinned-toggle-btn").onclick = () => {
     state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -9940,6 +10535,9 @@ function bindStaticEvents() {
       if (state.sidebarCollapsed) toggleSidebarCollapsed(false);
       inp.focus();
       inp.select();
+    } else if (e.key === "Escape" && state.sidebarFilterOpen && !state.projCtxMenuProject && !state.ctxMenuSession) {
+      state.sidebarFilterOpen = false;
+      renderSidebarFilterUI();
     }
   });
 
@@ -10008,7 +10606,10 @@ function bindStaticEvents() {
   $("ui-language-select").onchange = () => {
     window.setUiLang($("ui-language-select").value);
     refreshActivePersonaHeader();
+    renderSidebarFilterUI();
     renderProjectsTree();
+    renderAgentChats();
+    renderSidebarFlatResults();
     renderSidebarContacts();
     syncEffortAndPermUI();
     updatePowerUI(state.aiPoweredOn);
