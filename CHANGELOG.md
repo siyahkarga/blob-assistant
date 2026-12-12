@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.19
+
+- **Zero-argument & small-model tool call recovery (`gemma3:4b`, etc.).** Fixed `parse_leaked_tool_calls()` rejecting
+  zero-argument tool calls such as `` ```tool_call\n{"name": "blender_open"}\n``` `` when the model omits the
+  `"arguments"` key, plus added recovery for flattened top-level arguments and zero-arg `` ```tool_code\nfn()\n``` ``
+  fences (strictly allowlisted to active tools). Also raised the text `<tool_call>` bridge tool cap from 18 to 40 and
+  preserved prior assistant tool calls in message history so small non-tool-calling models don't lose loaded Blender or
+  desktop tools.
+
 ## 1.3.18
 
 - **Centered, auto-hiding Jump-to-Top / Jump-to-Bottom buttons.** Moved the chat scroll navigation buttons (`↑` / `↓`)

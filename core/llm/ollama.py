@@ -132,13 +132,22 @@ def _parse_gemma_args(body: str) -> dict[str, Any]:
 
 
 _TC_LEFTOVER = re.compile(
-    r"```[ \t]*(?:tool_call|tool_code|json)?[ \t]*>?|<\|?/?tool_call\|?>|</?tool_code>|(?<![A-Za-z_<])/?tool_call>",
+    r"```[ \t]*(?:tool_call|tool_code|python|json)?[ \t]*>?|<\|?/?tool_call\|?>|</?tool_code>|(?<![A-Za-z_<])/?tool_call>",
+    re.I,
+)
+_PY_CALL_FENCE_RE = re.compile(
+    r"```[ \t]*(?:tool_code|tool_call)\s*\n([A-Za-z_][A-Za-z0-9_]*)\(\s*\)\s*\n?```",
     re.I,
 )
 
 
-def _scan_json_tool_calls(text: str, allowed_names: set[str] | None) -> tuple[list[ToolCall], list[tuple[int, int]]]:
-    """Every JSON object `{"name": ..., "arguments": {...}}` in the text, whatever wrapper the model used."""
+def _scan_json_tool_calls(
+    text: str,
+    allowed_names: set[str] | None,
+    *,
+    has_wrapper: bool = False,
+) -> tuple[list[ToolCall], list[tuple[int, int]]]:
+    """Every JSON tool call object in the text, including zero-arg `{"name": "blender_open"}`."""
     dec = json.JSONDecoder()
     found: list[ToolCall] = []
     spans: list[tuple[int, int]] = []
@@ -152,9 +161,23 @@ def _scan_json_tool_calls(text: str, allowed_names: set[str] | None) -> tuple[li
         except ValueError:
             i = j + 1
             continue
-        name = str(obj.get("name") or "").strip() if isinstance(obj, dict) else ""
-        if name and ("arguments" in obj or "parameters" in obj) and (allowed_names is None or name in allowed_names):
-            args = obj.get("arguments", obj.get("parameters")) or {}
+        if not isinstance(obj, dict):
+            i = j + 1
+            continue
+        name = str(obj.get("name") or obj.get("tool") or obj.get("function") or "").strip()
+        has_args_key = any(k in obj for k in ("arguments", "parameters", "args"))
+        in_allowed = bool(name and allowed_names is not None and name in allowed_names)
+        zero_arg_wrapped = bool(name and allowed_names is None and has_wrapper and set(obj.keys()) <= {"name", "tool", "function"})
+        if name and (
+            (has_args_key and (allowed_names is None or in_allowed))
+            or in_allowed
+            or zero_arg_wrapped
+        ):
+            if has_args_key:
+                args = obj.get("arguments", obj.get("parameters", obj.get("args"))) or {}
+            else:
+                # Some small models flatten arguments at top level: {"name": "load_tools", "groups": ["blender"]}
+                args = {k: v for k, v in obj.items() if k not in ("name", "tool", "function")}
             if isinstance(args, str):
                 try:
                     args = json.loads(args)
@@ -173,23 +196,40 @@ def parse_leaked_tool_calls(content: str, allowed_names: set[str] | None = None)
     Recover structured ToolCalls when a model writes its tool call as text instead of using native tool calling:
       - Gemma4: `call:launch_app{app:<|"|>blender<|"|>}<tool_call|><|tool_response>`
       - Qwen3 / the text bridge: `<tool_call>{"name": "write_file", "arguments": {...}}</tool_call>`
-      - Variants small models produce: ```tool_call>{...}</tool_call>, ```json {...}```, <|tool_call|>{...}, …
+      - Zero-arg small-model variants: ```tool_call\n{"name": "blender_open"}\n```, ```tool_code\nblender_open()\n```
     """
-    if not content or ("call:" not in content and "tool_call" not in content and '"arguments"' not in content
-                       and "tool_code" not in content):
+    has_wrapper = bool(content and ("tool_call" in content or "tool_code" in content))
+    if not content or (
+        "call:" not in content
+        and not has_wrapper
+        and '"arguments"' not in content
+        and not (allowed_names and ('"name"' in content or '"tool"' in content))
+    ):
         return [], content
     found: list[ToolCall] = []
     cleaned = content
 
-    # 1. JSON tool calls in any wrapper
-    if "{" in cleaned and ('"name"' in cleaned):
-        j_found, spans = _scan_json_tool_calls(cleaned, allowed_names)
+    # 1. JSON tool calls in any wrapper (including zero-arg `{"name": "blender_open"}`)
+    if "{" in cleaned and ('"name"' in cleaned or '"tool"' in cleaned or '"function"' in cleaned):
+        j_found, spans = _scan_json_tool_calls(cleaned, allowed_names, has_wrapper=has_wrapper)
         if j_found:
             found.extend(j_found)
             for a, b in reversed(spans):
                 cleaned = cleaned[:a] + cleaned[b:]
             cleaned = _TC_LEFTOVER.sub("", cleaned)
             cleaned = re.sub(r"```\s*```", "", cleaned).strip()
+
+    # 1b. Zero-arg Python call inside ```tool_code / ```tool_call fences (e.g. `blender_open()`)
+    if not found and has_wrapper:
+        p_found: list[ToolCall] = []
+        for idx, m in enumerate(_PY_CALL_FENCE_RE.finditer(cleaned)):
+            name = m.group(1).strip()
+            if allowed_names is not None and name not in allowed_names:
+                continue
+            p_found.append(ToolCall(name=name, arguments={}, call_id=f"py_tc_{idx}"))
+        if p_found:
+            found.extend(p_found)
+            cleaned = _PY_CALL_FENCE_RE.sub("", cleaned).strip()
 
     # 2. Gemma4 `call:tool_name{...}`
     if "call:" in cleaned:
@@ -453,7 +493,7 @@ class OllamaBackend(LLMBackend):
             _NO_TOOLS_MODELS.add(target_model)
             payload.pop("tools", None)
             tool_lines = []
-            for t in tools[:18]:
+            for t in tools[:40]:
                 fn = (t.get("function") or {}) if isinstance(t, dict) else {}
                 tname = fn.get("name") or ""
                 if not tname:
@@ -467,17 +507,33 @@ class OllamaBackend(LLMBackend):
                 "Answer greetings and simple questions directly, without tools. When the request needs a real action or "
                 "live data, call ONE tool by writing exactly this and nothing else:\n"
                 '<tool_call>{"name": "tool_name", "arguments": {"arg": "value"}}</tool_call>\n'
+                'For a tool with no arguments, pass empty arguments: <tool_call>{"name": "blender_open", "arguments": {}}</tool_call>\n'
                 "Then wait for the result. Never invent results.\n"
                 "Available tools:\n" + "\n".join(tool_lines)
             )
-            # Also flatten any prior `tool` role messages to `user` so non-tool models accept them cleanly
+            # Also flatten any prior `tool` role messages and serialize prior assistant `tool_calls` cleanly
             compat_msgs: list[dict[str, Any]] = []
             for m in payload.get("messages") or []:
                 mc = dict(m)
                 if mc.get("role") == "tool":
                     mc["role"] = "user"
                     mc["content"] = f"[TOOL RESULT: {mc.pop('name', 'tool')}]\n{mc.get('content', '')}"
-                mc.pop("tool_calls", None)
+                prior_tcs = mc.pop("tool_calls", None)
+                if prior_tcs and mc.get("role") == "assistant" and not (mc.get("content") or "").strip():
+                    parts = []
+                    for ptc in prior_tcs:
+                        fn_p = (ptc.get("function") or {}) if isinstance(ptc, dict) else {}
+                        pn = fn_p.get("name") or ""
+                        pa = fn_p.get("arguments") or {}
+                        if isinstance(pa, str):
+                            try:
+                                pa = json.loads(pa)
+                            except Exception:
+                                pa = {}
+                        if pn:
+                            parts.append(f"<tool_call>{json.dumps({'name': pn, 'arguments': pa}, ensure_ascii=False)}</tool_call>")
+                    if parts:
+                        mc["content"] = "\n".join(parts)
                 compat_msgs.append(mc)
             compat_msgs.insert(1 if compat_msgs and compat_msgs[0].get("role") == "system" else 0, {"role": "system", "content": bridge_sys})
             payload["messages"] = compat_msgs
@@ -575,9 +631,14 @@ class OllamaBackend(LLMBackend):
                 )
             )
 
-        # Recover tool calls written as text (Gemma4 `call:tool{...}`, `<tool_call>{...}</tool_call>`, variants)
-        if not tcs and content and ("call:" in content or "tool_call" in content or '"arguments"' in content
-                                    or "tool_code" in content):
+        # Recover tool calls written as text (Gemma4 `call:tool{...}`, `<tool_call>{...}</tool_call>`, zero-arg JSON, variants)
+        if not tcs and content and (
+            "call:" in content
+            or "tool_call" in content
+            or '"arguments"' in content
+            or "tool_code" in content
+            or (allowed_tool_names and ('"name"' in content or '"tool"' in content))
+        ):
             recovered, cleaned_content = parse_leaked_tool_calls(content, allowed_tool_names)
             if recovered:
                 log.info("Recovered %d leaked text tool call(s): %s", len(recovered), [tc.name for tc in recovered])

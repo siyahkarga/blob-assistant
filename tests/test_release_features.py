@@ -346,14 +346,27 @@ class ReleaseFeatureTests(unittest.TestCase):
     def test_42_text_tool_calls_are_recovered(self):
         from core.llm.ollama import parse_leaked_tool_calls
 
-        allowed = {"list_dir", "read_file"}
+        allowed = {"list_dir", "read_file", "blender_open", "load_tools"}
         raw = 'Let me look.\n```tool_call>{"name": "list_dir", "arguments": {"path": "C:\\\\Users"}}</tool_call>'
         tcs, rest = parse_leaked_tool_calls(raw, allowed)
         self.assertEqual([(t.name, t.arguments) for t in tcs], [("list_dir", {"path": "C:\\Users"})])
         self.assertEqual(rest, "Let me look.")
         tcs, _ = parse_leaked_tool_calls('```json\n{"name": "read_file", "arguments": {"path": "a"}}\n```', allowed)
         self.assertEqual(tcs[0].name, "read_file")
+        # Zero-argument tool call without "arguments" key (as emitted by gemma3:4b)
+        tcs, rest = parse_leaked_tool_calls('```tool_call\n{"name": "blender_open"}\n```', allowed)
+        self.assertEqual([(t.name, t.arguments) for t in tcs], [("blender_open", {})])
+        self.assertEqual(rest, "")
+        # Flattened arguments (top-level args without nested "arguments" dict)
+        tcs, rest = parse_leaked_tool_calls('```tool_call\n{"name": "load_tools", "groups": ["blender"]}\n```', allowed)
+        self.assertEqual([(t.name, t.arguments) for t in tcs], [("load_tools", {"groups": ["blender"]})])
+        # Zero-arg Python call inside tool_code fence
+        tcs, rest = parse_leaked_tool_calls("```tool_code\nblender_open()\n```", allowed)
+        self.assertEqual([(t.name, t.arguments) for t in tcs], [("blender_open", {})])
+        # Unknown names must NEVER be treated as tool calls
         tcs, rest = parse_leaked_tool_calls('{"name": "Bob", "arguments": {}}', allowed)
+        self.assertEqual(tcs, [])
+        tcs, rest = parse_leaked_tool_calls('{"name": "Earth", "radius": 6371}', allowed)
         self.assertEqual(tcs, [])
 
     def test_43_addons_api_and_hidden_browser_tools(self):
