@@ -21,7 +21,8 @@ from typing import Any
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 # Blocks Claude Code or the app adds to your message (not your words)
 _CONTEXT = re.compile(
-    r"<(system-reminder|artifact-view-context|preview-annotation-context|ide_selection|ide_opened_file|ide_diagnostics)"
+    r"<(system-reminder|artifact-view-context|preview-annotation-context|ide_selection|ide_opened_file|ide_diagnostics"
+    r"|in-app-browser-context)"
     r"\b[^>]*>.*?</\1>",
     re.S,
 )

@@ -2202,7 +2202,7 @@ async function loadPersonaSessions(pid = "age") {
    section (folders → chats), apart from your own projects; ✕ closes it again. The chats stay in the agent's own files:
    they are only read here, and "Continue in terminal" opens the agent itself. */
 const AG_SHOW = 6;
-const AG_ICON = { claude_code: "✳" };
+const AG_ICON = { claude_code: "✳", codex: "◎", antigravity: "▲", opencode: "◇" };
 function _ag() {
   if (!state.ag) state.ag = { agents: [], open: JSON.parse(localStorage.getItem("ag_open") || "{}"), showAll: {}, active: null };
   return state.ag;
@@ -2222,10 +2222,9 @@ async function importAgentChats(agents, btn) {
   if (btn) { btn.disabled = true; btn.classList.add("busy"); }
   try {
     const r = await api("/api/agent-chats/import", { method: "POST", body: agents ? { agents } : {} });
-    const n = Object.values(r.imported || {}).reduce((a, b) => a + b, 0);
-    for (const a of Object.keys(r.imported || {})) _ag().open[a] = true;
-    _agSaveOpen();
-    uiToast(window.t("ag_imported_toast").replace("{n}", n), "success", 3500);
+    const labels = Object.fromEntries(_ag().agents.map((a) => [a.id, a.label]));
+    const parts = Object.entries(r.imported || {}).map(([a, n]) => `${labels[a] || a} ${n}`);
+    uiToast(`${window.t("ag_imported_toast")}: ${parts.join(" · ")}`, "success", 5000);
     await loadAgentChats();
   } catch (err) {
     uiToast(err.message || String(err), "error");
@@ -2263,94 +2262,103 @@ function _agFolders(items) {
   return out;
 }
 
+function _agActBtn(text, title, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "ag-act";
+  b.title = title;
+  b.textContent = text;
+  b.onclick = (e) => { e.stopPropagation(); onClick(b); };
+  return b;
+}
+
 function renderAgentChats() {
   const root = $("agent-chats-root");
   if (!root) return;
   const ag = _ag();
   root.innerHTML = "";
-  for (const a of ag.agents) {
-    if (!a.available && !a.imported) continue;
-    const sec = document.createElement("div");
-    sec.className = `sidebar-section ag-section ${a.imported ? "imported" : ""}`;
-    const open = a.imported && ag.open[a.id] !== false;
-    const head = document.createElement("div");
-    head.className = "nav-label-row ag-head";
-    head.innerHTML = `
-      <button type="button" class="ag-toggle" ${a.imported ? "" : "disabled"}>
-        ${a.imported ? `<span class="ag-chev">${open ? "▾" : "▸"}</span>` : ""}
-        <span class="ag-icon ag-icon-${escapeHtml(a.id)}">${AG_ICON[a.id] || "◆"}</span>
-        <span class="nav-label"></span>
-        ${a.imported ? `<span class="ag-count">${a.items.length}</span>` : ""}
-      </button>
-      <span class="ag-actions"></span>`;
-    head.querySelector(".nav-label").textContent = a.label;
-    const acts = head.querySelector(".ag-actions");
-    if (a.imported) {
-      head.querySelector(".ag-toggle").onclick = () => { ag.open[a.id] = !open; _agSaveOpen(); renderAgentChats(); };
-      const re = document.createElement("button");
-      re.type = "button";
-      re.className = "ag-act";
-      re.title = window.t("ag_refresh");
-      re.textContent = "⟳";
-      re.onclick = (e) => { e.stopPropagation(); importAgentChats([a.id], re); };
-      const cl = document.createElement("button");
-      cl.type = "button";
-      cl.className = "ag-act";
-      cl.title = window.t("ag_close_title");
-      cl.textContent = "✕";
-      cl.onclick = (e) => { e.stopPropagation(); closeAgentChats(a.id); };
-      acts.append(re, cl);
-    } else {
-      const imp = document.createElement("button");
-      imp.type = "button";
-      imp.className = "ag-import-btn";
-      imp.title = window.t("ag_import_title").replace("{agent}", a.label);
-      imp.textContent = window.t("ag_import");
-      imp.onclick = () => importAgentChats([a.id], imp);
-      acts.appendChild(imp);
-    }
-    sec.appendChild(head);
-    if (open) {
-      const list = document.createElement("div");
-      list.className = "ag-folders";
-      if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 8px;">${escapeHtml(window.t("ag_none"))}</div>`;
-      for (const f of _agFolders(a.items)) {
-        const fkey = `${a.id}|${f.key}`;
-        const fopen = !!ag.open[fkey];
-        const fr = document.createElement("button");
-        fr.type = "button";
-        fr.className = `ag-folder ${fopen ? "open" : ""}`;
-        fr.title = f.path;
-        fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${f.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${f.items.length}</span>`;
-        fr.querySelector(".ag-folder-name").textContent = f.name;
-        fr.onclick = () => { ag.open[fkey] = !fopen; _agSaveOpen(); renderAgentChats(); };
-        list.appendChild(fr);
-        if (!fopen) continue;
-        const all = !!ag.showAll[fkey];
-        for (const it of all ? f.items : f.items.slice(0, AG_SHOW)) {
-          const row = document.createElement("div");
-          const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
-          row.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
-          row.title = it.cwd;
-          row.innerHTML = `<span class="proj-chat-title"></span><span class="proj-chat-time"></span>`;
-          row.querySelector(".proj-chat-title").textContent = it.title || it.id.slice(0, 8);
-          row.querySelector(".proj-chat-time").textContent = _agTime(it);
-          row.onclick = () => openAgentChat(a.id, it.id);
-          list.appendChild(row);
-        }
-        if (!all && f.items.length > AG_SHOW) {
-          const more = document.createElement("button");
-          more.type = "button";
-          more.className = "ag-more";
-          more.textContent = window.t("ag_show_more").replace("{n}", f.items.length);
-          more.onclick = () => { ag.showAll[fkey] = true; renderAgentChats(); };
-          list.appendChild(more);
-        }
-      }
-      sec.appendChild(list);
-    }
-    root.appendChild(sec);
+  const shown = ag.agents.filter((a) => a.available || a.imported);
+  if (!shown.length) return;
+  const imported = shown.filter((a) => a.imported);
+  const sec = document.createElement("div");
+  sec.className = "sidebar-section ag-section";
+  // one header for every agent: Import brings them all in, ⟳ again, ✕ closes them all
+  const head = document.createElement("div");
+  head.className = "nav-label-row ag-head";
+  head.innerHTML = `<span class="nav-label"></span><span class="ag-actions"></span>`;
+  head.querySelector(".nav-label").textContent = window.t("ag_section");
+  const acts = head.querySelector(".ag-actions");
+  if (imported.length) {
+    acts.append(
+      _agActBtn("⟳", window.t("ag_refresh"), (b) => importAgentChats(null, b)),
+      _agActBtn("✕", window.t("ag_close_title"), () => closeAgentChats(null)),
+    );
+  } else {
+    const imp = document.createElement("button");
+    imp.type = "button";
+    imp.className = "ag-import-btn";
+    imp.title = window.t("ag_import_title").replace("{agents}", shown.map((a) => a.label).join(", "));
+    imp.textContent = window.t("ag_import");
+    imp.onclick = () => importAgentChats(null, imp);
+    acts.appendChild(imp);
   }
+  sec.appendChild(head);
+
+  for (const a of imported) {
+    const open = ag.open[a.id] === true;
+    const row = document.createElement("div");
+    row.className = `ag-agent ${open ? "open" : ""}`;
+    row.innerHTML = `
+      <button type="button" class="ag-agent-toggle">
+        <span class="ag-chev">${open ? "▾" : "▸"}</span>
+        <span class="ag-icon ag-icon-${escapeHtml(a.id)}">${AG_ICON[a.id] || "◆"}</span>
+        <span class="ag-agent-name"></span>
+        <span class="ag-count">${a.items.length}</span>
+      </button>`;
+    row.querySelector(".ag-agent-name").textContent = a.label;
+    row.querySelector(".ag-agent-toggle").onclick = () => { ag.open[a.id] = !open; _agSaveOpen(); renderAgentChats(); };
+    row.appendChild(_agActBtn("✕", window.t("ag_close_one").replace("{agent}", a.label), () => closeAgentChats(a.id)));
+    sec.appendChild(row);
+    if (!open) continue;
+    const list = document.createElement("div");
+    list.className = "ag-folders";
+    if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 22px;">${escapeHtml(window.t("ag_none"))}</div>`;
+    for (const f of _agFolders(a.items)) {
+      const fkey = `${a.id}|${f.key}`;
+      const fopen = !!ag.open[fkey];
+      const fr = document.createElement("button");
+      fr.type = "button";
+      fr.className = `ag-folder ${fopen ? "open" : ""}`;
+      fr.title = f.path;
+      fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${f.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${f.items.length}</span>`;
+      fr.querySelector(".ag-folder-name").textContent = f.name;
+      fr.onclick = () => { ag.open[fkey] = !fopen; _agSaveOpen(); renderAgentChats(); };
+      list.appendChild(fr);
+      if (!fopen) continue;
+      const all = !!ag.showAll[fkey];
+      for (const it of all ? f.items : f.items.slice(0, AG_SHOW)) {
+        const r = document.createElement("div");
+        const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
+        r.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
+        r.title = it.cwd;
+        r.innerHTML = `<span class="proj-chat-title"></span><span class="proj-chat-time"></span>`;
+        r.querySelector(".proj-chat-title").textContent = it.title || it.id.slice(0, 8);
+        r.querySelector(".proj-chat-time").textContent = _agTime(it);
+        r.onclick = () => openAgentChat(a.id, it.id);
+        list.appendChild(r);
+      }
+      if (!all && f.items.length > AG_SHOW) {
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "ag-more";
+        more.textContent = window.t("ag_show_more").replace("{n}", f.items.length);
+        more.onclick = () => { ag.showAll[fkey] = true; renderAgentChats(); };
+        list.appendChild(more);
+      }
+    }
+    sec.appendChild(list);
+  }
+  root.appendChild(sec);
 }
 
 async function openAgentChat(agent, cid, limit = 300) {

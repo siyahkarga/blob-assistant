@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from core import agent_readers as rd
 from core import claude_code
 
 
@@ -31,6 +32,13 @@ AGENTS: dict[str, dict[str, Any]] = {
     "claude_code": {"label": "Claude Code", "exe": "claude", "args": lambda cid: ["--resume", cid],
                     "available": lambda: claude_code.projects_root().is_dir(), "list": _claude_list,
                     "transcript": claude_code.transcript},
+    "codex": {"label": "Codex", "exe": "codex", "args": lambda cid: ["resume", cid],
+              "available": rd.codex_available, "list": rd.codex_list, "transcript": rd.codex_transcript},
+    "antigravity": {"label": "Antigravity", "exe": "agy", "args": lambda cid: ["--conversation", cid],
+                    "available": rd.antigravity_available, "list": rd.antigravity_list,
+                    "transcript": rd.antigravity_transcript},
+    "opencode": {"label": "OpenCode", "exe": "opencode", "args": lambda cid: ["-s", cid],
+                 "available": rd.opencode_available, "list": rd.opencode_list, "transcript": rd.opencode_transcript},
 }
 
 

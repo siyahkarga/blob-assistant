@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.6
+
+- **Codex, Antigravity and OpenCode chats join Claude Code.** The sidebar's *Other agents* section has one *Import*
+  button that brings in the chats of every agent found on this computer; each agent is its own category (agent →
+  folder → chat), apart from your own projects. ⟳ imports them all again, ✕ in the header closes them all, and
+  each agent has its own ✕. Opening a chat shows the conversation, read only; *Continue in terminal* runs
+  `codex resume`, `agy --conversation` or `opencode -s` in the chat's folder. The agents' own files and databases
+  are only read (databases are opened read-only), never changed. Codex's file lists around your message become
+  one 📎 line, and the same "not your words" rule as for Claude Code applies.
+
 ## 1.3.5
 
 - **Claude Code chats show only your own messages as yours.** When Claude Code runs out of room it summarises the

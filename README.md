@@ -94,9 +94,10 @@ outside the program folder.
   screen works like a messenger (photos, pictures and files, most recent first) and has people groups, quick
   actions (a task about a person for your local Assistant, bulk messages) and timed messages that go out word for
   word with no AI in between.
-- **Claude Code chats (optional):** one *Import* button in the sidebar's *Claude Code* section brings in all your
-  Claude Code chats, grouped by folder, in their own section apart from your projects. Read them here and continue
-  one in Claude Code with one click; ✕ closes them all. Claude Code's own files are never changed.
+- **Other agents' chats (optional):** one *Import* button in the sidebar's *Other agents* section brings in your
+  Claude Code, Codex, Antigravity and OpenCode chats, each agent in its own category grouped by folder, apart from
+  your projects. Read them here and continue one in its agent with one click; ✕ closes them all. The agents' own
+  files are never changed.
 - **Contacts wall:** your contacts, their messages and photos are only given to models on this computer. The
   Assistant always runs on a local model, contact tools refuse online models, agent tools cannot read Blob
   Assistant's data or keys, and agent commands cannot reach Blob Assistant's address or Signal. While you have

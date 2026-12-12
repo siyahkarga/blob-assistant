@@ -3137,32 +3137,36 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .overlay.anchored .pro-dialog-icon { width: 30px; height: 30px; font-size: 15px; border-radius: 9px; }
 .overlay.anchored .pro-dialog-title-wrap h3 { font-size: .92rem; }
 
-/* Other agents' chats (Claude Code, …): their own sidebar sections */
+/* Other agents' chats (Claude Code, Codex, …): one section, each agent its own category */
 .ag-section { margin-top: 2px; }
 .ag-head { gap: 6px; }
-.ag-toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 2px 0; background: transparent; color: var(--muted); text-align: left; width: auto; }
-.ag-toggle:not(:disabled):hover .nav-label { color: #e5e7eb; }
-.ag-toggle:disabled { cursor: default; opacity: 1; }
 .ag-chev { width: 9px; font-size: .62rem; color: var(--muted); flex-shrink: 0; }
-.ag-icon { font-size: .8rem; line-height: 1; color: #9aa3b5; }
+.ag-icon { font-size: .8rem; line-height: 1; color: #9aa3b5; width: 13px; text-align: center; flex-shrink: 0; }
 .ag-icon-claude_code { color: #d97757; }
+.ag-icon-codex { color: #c8ccd6; }
+.ag-icon-antigravity { color: #6ea8fe; }
+.ag-icon-opencode { color: #9bd17a; }
 .ag-count { font-size: .66rem; color: var(--muted); font-weight: 500; }
 .ag-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.ag-act { width: 22px; height: 20px; padding: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .74rem; opacity: 0; transition: opacity .12s; }
-.ag-section:hover .ag-act, .ag-act:focus-visible { opacity: 1; }
+.ag-act { width: 22px; height: 20px; padding: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .74rem; opacity: 0; transition: opacity .12s; flex-shrink: 0; }
+.ag-head:hover .ag-act, .ag-agent:hover .ag-act, .ag-act:focus-visible { opacity: 1; }
 .ag-act:hover { background: rgba(255,255,255,.07); color: #fff; }
 .ag-act.busy { opacity: 1; animation: agSpin 0.9s linear infinite; }
 @keyframes agSpin { to { transform: rotate(360deg); } }
-.ag-import-btn { padding: 2px 8px; border-radius: 6px; background: rgba(217,119,87,.12); color: #e8b49a; font-size: .68rem; font-weight: 600; width: auto; border: 1px solid rgba(217,119,87,.25); }
-.ag-import-btn:hover { background: rgba(217,119,87,.22); color: #fff; }
+.ag-import-btn { padding: 2px 8px; border-radius: 6px; background: rgba(167,139,250,.12); color: #cdbcff; font-size: .68rem; font-weight: 600; width: auto; border: 1px solid rgba(167,139,250,.28); }
+.ag-import-btn:hover { background: rgba(167,139,250,.22); color: #fff; }
 .ag-import-btn.busy { opacity: .6; }
-.ag-folders { display: flex; flex-direction: column; gap: 1px; padding-top: 2px; }
-.ag-folder { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px 4px 8px; border-radius: 7px; background: transparent; color: #b6bdcc; font-size: .78rem; font-weight: 600; text-align: left; }
+.ag-agent { display: flex; align-items: center; gap: 2px; padding-right: 4px; border-radius: 7px; }
+.ag-agent:hover { background: rgba(255,255,255,.05); }
+.ag-agent-toggle { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; padding: 5px 6px; background: transparent; color: #d7dbe4; font-size: .8rem; font-weight: 600; text-align: left; width: auto; }
+.ag-agent-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-folders { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 3px; }
+.ag-folder { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px 4px 18px; border-radius: 7px; background: transparent; color: #b6bdcc; font-size: .77rem; font-weight: 500; text-align: left; }
 .ag-folder:hover { background: rgba(255,255,255,.05); color: #fff; }
 .ag-folder svg { width: 13px; height: 13px; flex-shrink: 0; color: #8f98ab; }
 .ag-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ag-row { margin-left: 14px; }
-.ag-more { margin-left: 22px; padding: 3px 6px; background: transparent; color: #8f98ab; font-size: .7rem; text-align: left; width: auto; }
+.ag-row { margin-left: 26px; }
+.ag-more { margin-left: 34px; padding: 3px 6px; background: transparent; color: #8f98ab; font-size: .7rem; text-align: left; width: auto; }
 .ag-more:hover { color: #fff; }
 #view-agentchat.active { display: flex; flex-direction: column; min-height: 0; height: 100%; }
 .ag-view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 22px 10px; border-bottom: 1px solid var(--border); }

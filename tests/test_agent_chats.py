@@ -12,6 +12,8 @@ _ROOT = _tempfile.mkdtemp(prefix="ma_ag_", dir=_TMP_ROOT)
 _os.environ["MY_ASSISTANT_DATA_DIR"] = str(_Path(_ROOT) / "data")  # never the real data folder
 _os.environ.setdefault("MY_ASSISTANT_USER_PERSONAS_DIR", str(_Path(_ROOT) / "personas"))
 _os.environ["CLAUDE_CONFIG_DIR"] = str(_Path(_ROOT) / "claude")  # never the real ~/.claude
+_os.environ["CODEX_HOME"] = str(_Path(_ROOT) / "codex")  # never the real ~/.codex
+_os.environ["XDG_DATA_HOME"] = str(_Path(_ROOT) / "xdg")  # OpenCode's database lives under it
 
 import yaml  # noqa: E402
 
@@ -37,7 +39,10 @@ from unittest import mock  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import sqlite3  # noqa: E402
+
 from core import agent_chats as ag  # noqa: E402
+from core import agent_readers as rd  # noqa: E402
 from core import claude_code as cc  # noqa: E402
 
 atexit.register(lambda: shutil.rmtree(_ROOT, ignore_errors=True))
@@ -58,9 +63,85 @@ def _write(folder: str, sid: str, lines: list[dict]) -> Path:
     return f
 
 
+def _db(path: Path, script: str, rows: dict[str, list[tuple]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    con.executescript(script)
+    for table, items in rows.items():
+        for r in items:
+            con.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(r))})", r)
+    con.commit()
+    con.close()
+
+
+def _make_other_agents(work: Path, addon: Path) -> None:
+    j = json.dumps
+    # Codex: thread list + message items
+    codex = Path(_os.environ["CODEX_HOME"])
+    _db(codex / "state_5.sqlite",
+        "CREATE TABLE threads (id TEXT, rollout_path TEXT, source TEXT, cwd TEXT, title TEXT, name TEXT, "
+        "archived INTEGER, updated_at INTEGER, updated_at_ms INTEGER, first_user_message TEXT);",
+        {"threads": [
+            ("cx-1", "", "vscode", str(work), "fix the jump please", "Fix the jump", 0, 1800000000, 1800000000000, ""),
+            ("cx-2", "", '{"subagent":{"other":"guardian"}}', str(work), "Guardian review", None, 0, 1800000001, 0, ""),
+            ("cx-3", "", "cli", str(work), "old", None, 1, 1700000000, 0, ""),
+        ]})
+    _db(codex / "thread_history_1.sqlite",
+        "CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER, "
+        "created_at_ms INTEGER, item_json TEXT, item_type TEXT);",
+        {"thread_items": [
+            ("cx-1", "t1", "a", 1, 1, j({"type": "userMessage", "content": [{"type": "text", "text":
+                "# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n\n## My request for Codex:\nFix the jump"}]}), "userMessage"),
+            ("cx-1", "t1", "b", 2, 2, j({"type": "reasoning"}), "reasoning"),
+            ("cx-1", "t1", "c", 3, 3, j({"type": "commandExecution", "command": "ls"}), "commandExecution"),
+            ("cx-1", "t1", "d", 4, 4, j({"type": "agentMessage", "text": "Fixed."}), "agentMessage"),
+        ]})
+    # OpenCode: a newer chat (replies in session_part), an older one, a sub-chat and an empty one
+    oc = Path(_os.environ["XDG_DATA_HOME"]) / "opencode" / "opencode.db"
+    _db(oc,
+        "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER);"
+        "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT);"
+        "CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, data TEXT);"
+        "CREATE TABLE session (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER);"
+        "CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);"
+        "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, data TEXT);",
+        {"session_v2": [("oc-new", None, str(work), None, 1800000005000, None),
+                        ("oc-child", "oc-new", str(work), "sub", 1800000006000, None),
+                        ("oc-empty", None, str(work), None, 1800000007000, None)],
+         "session_message": [("m1", "oc-new", "user", 1, j({"text": "find my project"})),
+                             ("m2", "oc-new", "assistant", 2, j({"content": []}))],
+         "session_part": [("m2", "oc-new", 0, "text", j({"type": "text", "text": "Searching."})),
+                          ("m2", "oc-new", 1, "tool", j({"type": "tool", "name": "shell"}))],
+         "session": [("oc-old", None, str(addon), "New session - 2026-01-01", 1790000000000, None)],
+         "message": [("u1", "oc-old", 1, j({"role": "user"})), ("a1", "oc-old", 2, j({"role": "assistant"}))],
+         "part": [("p1", "u1", "oc-old", j({"type": "text", "text": "sort words"})),
+                  ("p2", "u1", "oc-old", j({"type": "text", "text": "injected", "synthetic": True})),
+                  ("p3", "a1", "oc-old", j({"type": "tool", "tool": "write"})),
+                  ("p4", "a1", "oc-old", j({"type": "text", "text": "Done."}))]})
+    # Antigravity: summaries + the search index that holds the text (byte offsets per step)
+    user_body, agent_body = "kırılsıntamam", "Building it.Done ✓"
+    uri = "file://" + str(addon).replace(" ", "%20")
+    _db(Path(_ROOT) / "gemini" / "antigravity" / "conversation_summaries.db",
+        "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, last_modified_time TEXT, "
+        "workspace_uris TEXT, parent_conversation_id TEXT);"
+        "CREATE TABLE conversations_fts (conversation_id TEXT, chunk_index TEXT, user_step_byte_offsets TEXT, "
+        "agent_step_byte_offsets TEXT, user_body TEXT, agent_body TEXT);",
+        {"conversation_summaries": [
+            ("ag-1", "", "Fracture addon", "2027-01-15 10:00:00.123456789+00:00", j([uri]), ""),
+            ("ag-sub", "", "research", "2027-01-15 10:00:00+00:00", j([uri]), "ag-1")],
+         "conversations_fts": [
+            ("ag-1", "-1", "", "", "", ""),
+            ("ag-1", "0", j([[0, 0], [5, len("kırılsın".encode())]]), j([[2, 0], [7, len("Building it.".encode())]]),
+             user_body, agent_body)]})
+
+
 class ClaudeCodeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        cls.addon = Path(_ROOT) / "work" / "blender addon"
+        cls.addon.mkdir(parents=True)
+        cls.gemini = mock.patch.object(rd, "gemini_dir", return_value=Path(_ROOT) / "gemini")
+        cls.gemini.start()
         cls.proj_a = Path(_ROOT) / "work" / "game"
         cls.proj_a.mkdir(parents=True)
         cls.worktree = cls.proj_a / ".claude" / "worktrees" / "fix-x"
@@ -89,6 +170,7 @@ class ClaudeCodeTests(unittest.TestCase):
             {"type": "relocated", "relocatedCwd": a, "sessionId": SID_D},
         ])
         (Path(_os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "-work-game" / "notes.jsonl").write_text("{}\n")
+        _make_other_agents(cls.proj_a, cls.addon)
 
         from core.daemon import AssistantRuntime, create_app
 
@@ -103,6 +185,37 @@ class ClaudeCodeTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         cls.client_cm.__exit__(None, None, None)
+        cls.gemini.stop()
+
+    def test_codex_opencode_antigravity(self):
+        cx = {x["id"]: x for x in ag.list_chats("codex")}
+        self.assertEqual(set(cx), {"cx-1"})  # helper reviews and archived chats are left out
+        self.assertEqual(cx["cx-1"]["title"], "Fix the jump")
+        tr = ag.transcript("codex", "cx-1")
+        self.assertEqual([(m["role"], m["text"]) for m in tr["messages"]],
+                         [("user", "📎 shot.png\n\nFix the jump"), ("assistant", "Fixed.")])
+        self.assertEqual(tr["messages"][1]["tools"], ["Bash"])
+
+        oc = {x["id"]: x for x in ag.list_chats("opencode")}
+        self.assertEqual(set(oc), {"oc-new", "oc-old"})  # sub-chats and empty chats are left out
+        self.assertEqual(oc["oc-new"]["title"], "find my project")  # untitled: the first thing you wrote
+        self.assertEqual(oc["oc-old"]["title"], "sort words")
+        new = ag.transcript("opencode", "oc-new")["messages"]
+        self.assertEqual([(m["role"], m["text"], m.get("tools")) for m in new],
+                         [("user", "find my project", None), ("assistant", "Searching.", ["shell"])])
+        old = ag.transcript("opencode", "oc-old")["messages"]
+        self.assertEqual([(m["role"], m["text"]) for m in old], [("user", "sort words"), ("assistant", "Done.")])
+
+        agv = ag.list_chats("antigravity")
+        self.assertEqual([(x["id"], x["title"], x["cwd"]) for x in agv], [("ag-1", "Fracture addon", str(self.addon))])
+        msgs = ag.transcript("antigravity", "ag-1")["messages"]
+        self.assertEqual([(m["role"], m["text"]) for m in msgs],
+                         [("user", "kırılsın"), ("assistant", "Building it."), ("user", "tamam"), ("assistant", "Done ✓")])
+
+        self.assertEqual(ag.resume_args("codex", "cx-1"), ["resume", "cx-1"])
+        self.assertEqual(ag.resume_args("antigravity", "ag-1"), ["--conversation", "ag-1"])
+        self.assertEqual(ag.resume_args("opencode", "oc-new"), ["-s", "oc-new"])
+        self.assertTrue(all(ag.available(a) for a in ag.AGENTS))
 
     def test_titles_folders_and_order(self):
         items = {x["id"]: x for x in cc.list_sessions()}
@@ -133,7 +246,7 @@ class ClaudeCodeTests(unittest.TestCase):
         self.assertEqual(cc_row["items"], [])
 
         r = c.post("/api/agent-chats/import", headers=ORIGIN).json()  # one press: every agent found
-        self.assertEqual(r["imported"], {"claude_code": 4})
+        self.assertEqual(r["imported"], {"claude_code": 4, "codex": 1, "antigravity": 1, "opencode": 2})
         self.assertEqual(len(self.rt.db.list_projects()), projects_before)  # Blob's own projects are untouched
         self.assertFalse((self.proj_a / "PROJECT.md").exists())
         self.assertEqual(self.file_a.read_bytes(), before)  # Claude Code's file is unchanged
@@ -148,9 +261,12 @@ class ClaudeCodeTests(unittest.TestCase):
         c.post("/api/agent-chats/import", json={"agents": ["claude_code"]}, headers=ORIGIN)
         self.assertIn(SID_E, {x["id"] for x in c.get("/api/agent-chats").json()["agents"][0]["items"]})
 
-        # close all: the list goes, nothing else
+        # close one agent, then all: the lists go, nothing else
+        self.assertTrue(c.delete("/api/agent-chats/codex", headers=ORIGIN).json()["ok"])
+        state = {a["id"]: a["imported"] for a in c.get("/api/agent-chats").json()["agents"]}
+        self.assertEqual(state, {"claude_code": True, "codex": False, "antigravity": True, "opencode": True})
         self.assertTrue(c.delete("/api/agent-chats", headers=ORIGIN).json()["ok"])
-        self.assertFalse(c.get("/api/agent-chats").json()["agents"][0]["imported"])
+        self.assertFalse(any(a["imported"] for a in c.get("/api/agent-chats").json()["agents"]))
         self.assertEqual(self.file_a.read_bytes(), before)
         self.assertEqual(c.post("/api/agent-chats/import", json={"agents": ["nope"]}, headers=ORIGIN).status_code, 404)
 
