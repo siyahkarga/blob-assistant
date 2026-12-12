@@ -7616,11 +7616,73 @@ function updateScrollBottomBtn() {
   _updateScrollNavPair($("chat-messages"), $("scroll-top-btn"), $("scroll-bottom-btn"));
 }
 
-function _bindScrollNav(box, topBtn, bottomBtn) {
+function _bindScrollNav(box, topBtn, bottomBtn, { onBottomClick = null } = {}) {
   if (!box) return;
-  const sync = () => _updateScrollNavPair(box, topBtn, bottomBtn);
-  if (topBtn) topBtn.onclick = () => { box.scrollTo({ top: 0, behavior: "smooth" }); };
-  if (bottomBtn) bottomBtn.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }); };
+  const stack = topBtn?.closest(".scroll-nav-stack") || bottomBtn?.closest(".scroll-nav-stack") || null;
+  const host = stack?.parentElement || box;
+  let hideTimer = null;
+  let hoveringStack = false;
+
+  const hasAnyBtn = () => (topBtn && !topBtn.classList.contains("hidden")) || (bottomBtn && !bottomBtn.classList.contains("hidden"));
+  const hideNow = () => {
+    clearTimeout(hideTimer);
+    if (stack) stack.classList.remove("visible");
+  };
+  const scheduleHide = () => {
+    clearTimeout(hideTimer);
+    if (!stack || hoveringStack) return;
+    hideTimer = setTimeout(() => {
+      if (!hoveringStack) stack.classList.remove("visible");
+    }, 1000);
+  };
+  const reveal = () => {
+    if (!stack) return;
+    if (!hasAnyBtn()) {
+      hideNow();
+      return;
+    }
+    stack.classList.add("visible");
+    scheduleHide();
+  };
+  const sync = () => {
+    _updateScrollNavPair(box, topBtn, bottomBtn);
+    if (!hasAnyBtn()) hideNow();
+  };
+
+  if (topBtn) topBtn.onclick = () => { box.scrollTo({ top: 0, behavior: "smooth" }); scheduleHide(); };
+  if (bottomBtn) bottomBtn.onclick = () => {
+    if (typeof onBottomClick === "function") onBottomClick();
+    else box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+    scheduleHide();
+  };
+
+  if (stack) {
+    stack.addEventListener("mouseenter", () => {
+      hoveringStack = true;
+      clearTimeout(hideTimer);
+      if (hasAnyBtn()) stack.classList.add("visible");
+    });
+    stack.addEventListener("mouseleave", () => {
+      hoveringStack = false;
+      scheduleHide();
+    });
+  }
+
+  host.addEventListener("mousemove", (e) => {
+    if (!stack || !hasAnyBtn()) return;
+    const r = host.getBoundingClientRect();
+    const nearBottom = e.clientY >= r.bottom - 120 && e.clientY <= r.bottom + 8;
+    const centerX = r.left + r.width / 2;
+    const nearCenter = Math.abs(e.clientX - centerX) <= Math.max(150, r.width * 0.22);
+    if (nearBottom && nearCenter) reveal();
+  }, { passive: true });
+  host.addEventListener("mouseleave", () => {
+    hoveringStack = false;
+    scheduleHide();
+  });
+
+  box.addEventListener("wheel", () => { sync(); if (hasAnyBtn()) reveal(); }, { passive: true });
+  box.addEventListener("touchmove", () => { sync(); if (hasAnyBtn()) reveal(); }, { passive: true });
   box.addEventListener("scroll", sync, { passive: true });
   sync();
   return sync;
@@ -11722,11 +11784,9 @@ function bindStaticEvents() {
     }
   });
 
-  // Scroll-to-top / Scroll-to-bottom buttons & Minimap scroll sync
-  if ($("scroll-top-btn")) $("scroll-top-btn").onclick = () => $("chat-messages")?.scrollTo({ top: 0, behavior: "smooth" });
-  $("scroll-bottom-btn").onclick = () => scrollChatBottom(false);
+  // Scroll-to-top / Scroll-to-bottom buttons (centered, proximity reveal + 1s auto-hide) & Minimap scroll sync
+  _bindScrollNav($("chat-messages"), $("scroll-top-btn"), $("scroll-bottom-btn"), { onBottomClick: () => scrollChatBottom(false) });
   $("chat-messages").addEventListener("scroll", () => {
-    updateScrollBottomBtn();
     if (!state.minimapRaf) {
       state.minimapRaf = requestAnimationFrame(() => {
         state.minimapRaf = null;

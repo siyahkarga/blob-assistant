@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.18
+
+- **Centered, auto-hiding Jump-to-Top / Jump-to-Bottom buttons.** Moved the chat scroll navigation buttons (`↑` / `↓`)
+  from the bottom-right corner (where they overlapped right-aligned messages and timestamps) to the **bottom center** in
+  a horizontal pill pair. They stay hidden by default so nothing is obscured, smoothly appear when the cursor approaches
+  the bottom-center zone or while scrolling, and automatically fade out after **1 second**.
+
 ## 1.3.17
 
 - **GPU / Wayland compositor stability under heavy VRAM load.** Removed GPU-heavy `backdrop-filter: blur(...)` passes
