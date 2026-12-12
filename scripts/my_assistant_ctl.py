@@ -178,9 +178,15 @@ def _app_window_cmd() -> list[str] | None:
     elif "chromium" in default:
         candidates.append("chromium")
     candidates += ["brave-browser", "google-chrome", "chromium", "microsoft-edge"]
+    sw_gpu = bool(settings.get("app.launcher_software_gpu", False))
     for c in candidates:
         if c and shutil.which(c):
-            return [c, f"--app={URL}"]
+            cmd = [c, f"--app={URL}"]
+            if sw_gpu:
+                prof = Path(settings.data_path("ui_browser_profile"))
+                prof.mkdir(parents=True, exist_ok=True)
+                cmd += [f"--user-data-dir={prof}", "--disable-gpu", "--disable-gpu-compositing"]
+            return cmd
     return None
 
 

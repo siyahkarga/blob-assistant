@@ -9996,7 +9996,7 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     findBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`;
     findBtn.title = window.t("chat_find_btn");
     findBtn.setAttribute("aria-label", window.t("chat_find_btn"));
-    findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.toggle(); };
+    findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.setTrigger(findBtn); state._inboxFinder?.toggle(); };
     right.appendChild(findBtn);
     right.appendChild(_ctModeControl(contact));
     const more = document.createElement("button");
@@ -10059,7 +10059,7 @@ async function renderContactDetail(contact, fetchMsgs = true) {
       </div>`;
     box.appendChild(streamWrap);
     const msgs = $("inbox-msgs");
-    state._inboxFinder = createChatFinder($("ib-find-bar"), msgs, ".ib-text", box.querySelector(".cd-find"));
+    state._inboxFinder = createChatFinder($("ib-find-bar"), msgs, ".ib-text", document.querySelector("#contact-detail .cd-find"));
     state._syncInboxScrollNav = _bindScrollNav(msgs, $("ib-scroll-top-btn"), $("ib-scroll-bottom-btn"));
     const comp = document.createElement("div");
     comp.className = "ib-composer";
@@ -11192,13 +11192,19 @@ function updateGpuDisplay(gpu, loadedDetails = []) {
       ? `Active in VRAM: ${loadedDetails.map((d) => `${d.name} (${d.vram_gb} GB VRAM)`).join(", ")}`
       : `${gpu.gpu_name || "GPU"}: ${gpu.used_mb} / ${gpu.total_mb} MB (Util ${gpu.util_pct || 0}%)`;
   }
-  if ($("mini-vram-bar")) $("mini-vram-bar").style.width = `${pct}%`;
+  const setVramBar = (el) => {
+    if (!el) return;
+    el.style.width = `${pct}%`;
+    el.classList.toggle("high", pct >= 82 && pct < 92);
+    el.classList.toggle("critical", pct >= 92);
+  };
+  setVramBar($("mini-vram-bar"));
   if ($("vram-detail")) {
     $("vram-detail").textContent = gpu.available
       ? `${gpu.gpu_name}: ${gpu.used_mb} / ${gpu.total_mb} MB (${pct}%) • Util ${gpu.util_pct}% • ${gpu.temp_c}°C`
       : "nvidia-smi unavailable";
   }
-  if ($("vram-bar")) $("vram-bar").style.width = `${pct}%`;
+  setVramBar($("vram-bar"));
 }
 
 async function runBenchmark() {

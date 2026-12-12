@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.17
+
+- **GPU / Wayland compositor stability under heavy VRAM load.** Removed GPU-heavy `backdrop-filter: blur(...)` passes
+  over scrolling chat streams (`.scroll-nav-btn`, `.chat-find-bar`, `#auth-overlay`) so Chromium/Brave on Linux
+  Wayland + NVIDIA won't lose compositor tiles into black/transparent patches when VRAM is saturated by local models or
+  3D apps. Added amber/red VRAM pressure color warnings (`≥82%` / `≥92%`) on the sidebar GPU bar and an optional
+  `app.launcher_software_gpu: true` mode for a completely VRAM-free UI window.
+- **No stray empty project folders for scheduled contact messages.** Scheduled AI contact tasks now pass
+  `auto_workspace=False` so they never spawn empty `2026-12-12_scheduled_ai_message_to_*` folders in the `PROJECTS` list.
+- **Contact chat search active indicator.** Fixed `.cd-find` button highlight when the contact search bar is open.
+
 ## 1.3.16
 
 - **Recipient-language-first cadence & stop footers.** Fixed false-positive Turkish detection on English messages

@@ -683,14 +683,16 @@ class Scheduler:
         sid = task.get("session_id") or ""
         if sid and db.get_session(sid):
             return sid
+        pid = "ass" if is_contact_task(task) else (task.get("persona_id") or "age")
+        no_auto_ws = bool(task.get("workspace_dir")) or is_contact_task(task) or pid == "ass"
         sess = db.create_session(
-            task.get("persona_id") or "age",
+            pid,
             title=f"⏰ {task['name']}"[:60],
             workspace_dir=task.get("workspace_dir") or "",
-            auto_workspace=False if task.get("workspace_dir") else None,
+            auto_workspace=False if no_auto_ws else None,
         )
         db.update_scheduled_task(task["id"], session_id=sess["id"])
-        await self.rt.bus.publish("session_updated", {"persona_id": task.get("persona_id") or "age", "session": sess})
+        await self.rt.bus.publish("session_updated", {"persona_id": pid, "session": sess})
         return sess["id"]
 
     async def _run(self, task_id: str) -> None:
