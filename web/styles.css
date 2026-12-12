@@ -65,9 +65,21 @@ html, body {
 /* Overlay & Modals */
 .overlay {
   position: fixed; inset: 0; z-index: 120;
-  background: rgba(5, 7, 12, 0.78); backdrop-filter: blur(10px);
+  background: rgba(6, 8, 13, 0.28);
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
+/* Opened by a click: the popup sits next to that spot and the app stays fully visible behind it */
+.overlay.anchored { background: transparent; display: block; padding: 0; }
+.overlay.anchored > :not(.hidden) {
+  position: fixed; margin: 0; max-height: calc(100vh - 24px); overflow: auto;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  animation: popupNear 0.12s ease-out;
+}
+.overlay.light { background: rgba(6, 8, 13, 0.28); }
+@keyframes popupNear { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+/* The lock screen and the "Blob Assistant stopped" screen cover the app on purpose */
+#auth-overlay, #shutdown-done { background: rgba(5, 7, 12, 0.9); backdrop-filter: blur(10px); }
+#lightbox-modal { background: rgba(5, 7, 12, 0.86); }
 .auth-card {
   width: 100%; max-width: 390px; background: var(--surface);
   border: 1px solid var(--border-strong); border-radius: 18px; padding: 24px;
@@ -243,11 +255,9 @@ body.resizing-col, body.resizing-col * {
   font-size: 0.82rem; font-weight: 600; color: #d6dbe5;
 }
 .proj-head:hover { background: rgba(255, 255, 255, 0.05); color: #fff; }
-.proj-group.active > .proj-head {
-  color: #fff; background: rgba(167, 139, 250, 0.13);
-  box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.22);
-}
-.proj-group.active > .proj-head:hover { background: rgba(167, 139, 250, 0.18); }
+/* The open project is shown by its white name and coloured folder only: a frame around it as well as around the
+   open chat looked heavy */
+.proj-group.active > .proj-head { color: #fff; }
 .proj-name {
   display: inline-flex; align-items: center; gap: 6px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
@@ -284,11 +294,16 @@ body.resizing-col, body.resizing-col * {
   padding: 5px 6px 5px 8px; border-radius: 7px; font-size: 0.78rem; color: var(--muted); cursor: pointer;
 }
 .proj-chat-row:hover { background: rgba(255, 255, 255, 0.055); color: var(--text); }
+/* The open chat: a soft highlight that fades out from left to right, no box around it */
 .proj-chat-row.active {
-  background: rgba(167, 139, 250, 0.22); color: #fff; font-weight: 600;
+  background: linear-gradient(90deg, rgba(167, 139, 250, 0.26) 0%, rgba(167, 139, 250, 0.11) 55%, rgba(167, 139, 250, 0) 100%);
+  color: #fff; font-weight: 600;
   box-shadow: inset 2px 0 0 #a78bfa;
+  border-radius: 3px 7px 7px 3px;
 }
-.proj-chat-row.active:hover { background: rgba(167, 139, 250, 0.27); }
+.proj-chat-row.active:hover {
+  background: linear-gradient(90deg, rgba(167, 139, 250, 0.32) 0%, rgba(167, 139, 250, 0.15) 55%, rgba(167, 139, 250, 0.02) 100%);
+}
 .proj-chat-row.unread .proj-chat-title { color: #f8fafc; font-weight: 600; }
 .proj-chat-row.status-coding .proj-chat-title,
 .proj-chat-row.status-working .proj-chat-title { color: #e2e8f0; }
@@ -2942,11 +2957,11 @@ body.hide-thinking .work-thinking-box { display: none !important; }
   position: relative;
 }
 .ct-row:hover { background: rgba(255,255,255,.045); }
-.ct-row.active { background: rgba(167,139,250,.16); box-shadow: inset 2px 0 0 #a78bfa; }
+.ct-row.active { background: linear-gradient(90deg, rgba(167,139,250,.22) 0%, rgba(167,139,250,.09) 55%, rgba(167,139,250,0) 100%); box-shadow: inset 2px 0 0 #a78bfa; border-radius: 3px 10px 10px 3px; }
 .ct-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ct-top, .ct-bottom { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ct-name { flex: 1; min-width: 0; font-weight: 600; font-size: .88rem; color: #edf0f7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ct-time { flex-shrink: 0; font-size: .7rem; color: #7d859a; }
+.ct-name { flex: 0 1 auto; min-width: 0; font-weight: 600; font-size: .88rem; color: #edf0f7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-time { flex-shrink: 0; margin-left: auto; font-size: .7rem; color: #7d859a; }
 .ct-preview { flex: 1; min-width: 0; font-size: .78rem; color: #8d95a8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct-mode { flex-shrink: 0; font-size: .74rem; }
 .ct-more {
@@ -3103,7 +3118,10 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .ct-avatar { position: relative; overflow: hidden; }
 .ct-avatar-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; opacity: 0; transition: opacity .15s; }
 .ct-avatar-img.ready { opacity: 1; }
-.ct-plat { flex-shrink: 0; font-size: .64rem; font-weight: 600; letter-spacing: .02em; color: #8d95a8; border: 1px solid #2e3448; border-radius: 5px; padding: 0 5px; line-height: 15px; }
+.ch-glyphs { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; color: #747d92; }
+.ch-glyph { display: inline-flex; width: 12px; height: 12px; }
+.ch-glyph svg { width: 100%; height: 100%; display: block; }
+.ct-row:hover .ch-glyphs, .ct-row.active .ch-glyphs, .grp-row:hover .ch-glyphs { color: #a3abbd; }
 .grp-card { max-width: 480px; }
 .grp-search { width: 100%; box-sizing: border-box; }
 .grp-list { display: flex; flex-direction: column; gap: 2px; max-height: min(420px, 55vh); overflow: auto; margin: 0 -6px; }
@@ -3111,5 +3129,54 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .grp-row:hover { background: rgba(255,255,255,.04); }
 .grp-row.on { background: rgba(167,139,250,.1); }
 .grp-row input { width: auto; flex-shrink: 0; }
-.grp-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-row-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ib-msg.pending { opacity: .62; }
+.grp-row .ch-glyphs { margin-right: auto; }
+/* A confirm that opens beside the button is a compact popover, not a big window */
+.overlay.anchored .pro-dialog-card { max-width: 340px; padding: 14px 16px 12px; gap: 10px; border-radius: 13px; }
+.overlay.anchored .pro-dialog-icon { width: 30px; height: 30px; font-size: 15px; border-radius: 9px; }
+.overlay.anchored .pro-dialog-title-wrap h3 { font-size: .92rem; }
+
+/* Other agents' chats (Claude Code, …): their own sidebar sections */
+.ag-section { margin-top: 2px; }
+.ag-head { gap: 6px; }
+.ag-toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 2px 0; background: transparent; color: var(--muted); text-align: left; width: auto; }
+.ag-toggle:not(:disabled):hover .nav-label { color: #e5e7eb; }
+.ag-toggle:disabled { cursor: default; opacity: 1; }
+.ag-chev { width: 9px; font-size: .62rem; color: var(--muted); flex-shrink: 0; }
+.ag-icon { font-size: .8rem; line-height: 1; color: #9aa3b5; }
+.ag-icon-claude_code { color: #d97757; }
+.ag-count { font-size: .66rem; color: var(--muted); font-weight: 500; }
+.ag-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.ag-act { width: 22px; height: 20px; padding: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: .74rem; opacity: 0; transition: opacity .12s; }
+.ag-section:hover .ag-act, .ag-act:focus-visible { opacity: 1; }
+.ag-act:hover { background: rgba(255,255,255,.07); color: #fff; }
+.ag-act.busy { opacity: 1; animation: agSpin 0.9s linear infinite; }
+@keyframes agSpin { to { transform: rotate(360deg); } }
+.ag-import-btn { padding: 2px 8px; border-radius: 6px; background: rgba(217,119,87,.12); color: #e8b49a; font-size: .68rem; font-weight: 600; width: auto; border: 1px solid rgba(217,119,87,.25); }
+.ag-import-btn:hover { background: rgba(217,119,87,.22); color: #fff; }
+.ag-import-btn.busy { opacity: .6; }
+.ag-folders { display: flex; flex-direction: column; gap: 1px; padding-top: 2px; }
+.ag-folder { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 6px 4px 8px; border-radius: 7px; background: transparent; color: #b6bdcc; font-size: .78rem; font-weight: 600; text-align: left; }
+.ag-folder:hover { background: rgba(255,255,255,.05); color: #fff; }
+.ag-folder svg { width: 13px; height: 13px; flex-shrink: 0; color: #8f98ab; }
+.ag-folder-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-row { margin-left: 14px; }
+.ag-more { margin-left: 22px; padding: 3px 6px; background: transparent; color: #8f98ab; font-size: .7rem; text-align: left; width: auto; }
+.ag-more:hover { color: #fff; }
+#view-agentchat.active { display: flex; flex-direction: column; min-height: 0; height: 100%; }
+.ag-view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 22px 10px; border-bottom: 1px solid var(--border); }
+.ag-view-titles { min-width: 0; }
+.ag-view-kicker { font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #c99a84; }
+.ag-view-titles h2 { margin: 4px 0 2px; font-size: 1.08rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-view-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.ag-view-note { padding: 8px 22px 0; }
+.ag-view-msgs { flex: 1; min-height: 0; overflow: auto; padding: 14px 22px 26px; display: flex; flex-direction: column; gap: 10px; }
+.ag-msg { max-width: min(78%, 760px); padding: 9px 13px; border-radius: 14px; font-size: .86rem; line-height: 1.5; }
+.ag-msg.user { align-self: flex-end; background: #2f2a52; white-space: pre-wrap; word-break: break-word; }
+.ag-msg.assistant { align-self: flex-start; background: #1b1f2a; border: 1px solid #262b38; }
+.ag-msg .ag-text.md > :first-child { margin-top: 0; }
+.ag-msg .ag-text.md > :last-child { margin-bottom: 0; }
+.ag-tools { margin-top: 4px; font-size: .72rem; color: #8b93a6; }
+.ag-omitted { align-self: center; font-size: .76rem; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.ag-loading { padding: 20px; }

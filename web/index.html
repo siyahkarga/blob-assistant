@@ -541,6 +541,9 @@
           <div id="standalone-chats-list" class="standalone-chats-list"></div>
         </div>
 
+        <!-- Other agents' chats (Claude Code, …): each in its own section, only after you import them -->
+        <div id="agent-chats-root"></div>
+
         <!-- Section 1.8: Collapsible Archived Projects & Chats -->
         <div id="archived-sidebar-section" class="sidebar-section hidden">
           <button id="archived-toggle-btn" class="pinned-section-head" type="button">
@@ -1177,6 +1180,22 @@
       </section>
 
       <!-- VIEW 2: Unified Live Inbox (Signal + WhatsApp + Telegram) -->
+      <section id="view-agentchat" class="view">
+        <div class="ag-view-head">
+          <div class="ag-view-titles">
+            <div class="ag-view-kicker"><span id="ag-view-icon" class="ag-icon"></span> <span id="ag-view-kicker"></span></div>
+            <h2 id="ag-view-title"></h2>
+            <div id="ag-view-path" class="muted small mono"></div>
+          </div>
+          <div class="ag-view-actions">
+            <button id="ag-copy-btn" class="btn-ghost small" type="button" data-i18n="ag_copy">Copy command</button>
+            <button id="ag-resume-btn" class="btn-primary small" type="button" data-i18n="ag_resume">Continue in terminal</button>
+          </div>
+        </div>
+        <div id="ag-view-note" class="ag-view-note muted small"></div>
+        <div id="ag-view-msgs" class="ag-view-msgs"></div>
+      </section>
+
       <section id="view-inbox" class="view">
         <header class="view-header">
           <div>

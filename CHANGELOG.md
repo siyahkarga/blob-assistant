@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.4
+
+- **Your Claude Code chats, in their own section.** If Claude Code is on this computer, a *Claude Code* section
+  appears in the sidebar with one *Import* button: it brings in all your Claude Code chats, grouped by the folder
+  they ran in (chats in a worktree count as their project's), newest first, with the names Claude Code gave them.
+  Your own projects and chats are not touched. Clicking a chat shows the conversation, read only; *Continue in
+  terminal* opens it in Claude Code (`claude --resume`), or *Copy command* gives you the line to run. ⟳ imports
+  again (new chats come in only then) and ✕ closes them all; nothing is deleted. Claude Code's files are only read,
+  never changed. Other agents (Codex, Antigravity, OpenCode) will join the same way.
+- **Popups stay in place.** Confirmations and small windows open centred on the button you pressed (a menu's
+  *Delete* too), over the app as it is, instead of a dark, blurred cover over the whole program (which looked as if
+  it had closed or broken).
+  Windows that open by themselves sit in the middle with only a light shade. A click beside a popup closes it like
+  Cancel; an agent's approval request, a password or a PIN still wait for your answer. The lock screen keeps its
+  full cover.
+- **Platform logos done right.** Contact rows show the bare Signal, WhatsApp and Telegram logo shapes in grey right
+  after the name (short even for someone on all three), instead of coloured circles that looked like "online".
+- **A calmer sidebar.** The open project no longer gets a frame; the open chat has a soft highlight that fades out
+  from left to right (the open contact too).
+- The default confirmation title is translated, and log lines no longer repeat their level and name.
+
 ## 1.3.3
 
 - **Contacts wall: online models never reach your contacts.** Your contacts, their messages and photos are only

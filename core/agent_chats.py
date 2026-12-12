@@ -1,0 +1,139 @@
+"""
+Blob Assistant — other coding agents' chats in their own sidebar section, imported only when you ask.
+
+Each agent keeps its chats in its own files. Importing reads the list once (title, folder, time) and keeps it in
+Blob Assistant; the chats themselves stay where they are and are never changed, copied or moved. Opening one reads
+it from the agent's files at that moment; continuing one opens the agent itself in a terminal.
+
+Only Claude Code for now; another agent is one more entry in AGENTS with its own list/transcript readers.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shlex
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from core import claude_code
+
+AGENTS: dict[str, dict[str, Any]] = {
+    "claude_code": {"label": "Claude Code", "exe": "claude"},
+}
+
+
+def available(agent: str) -> bool:
+    if agent == "claude_code":
+        return claude_code.projects_root().is_dir()
+    return False
+
+
+def list_chats(agent: str) -> list[dict[str, Any]]:
+    """[{id, title, cwd, mtime}], newest first."""
+    if agent == "claude_code":
+        items = claude_code.list_sessions()
+        return [{"id": x["id"], "title": x["title"], "cwd": x["cwd"], "mtime": x["mtime"]} for x in items]
+    return []
+
+
+def transcript(agent: str, cid: str, limit: int = 300) -> dict[str, Any] | None:
+    if agent == "claude_code":
+        return claude_code.transcript(cid, limit)
+    return None
+
+
+def resume_args(agent: str, cid: str) -> list[str]:
+    if agent == "claude_code":
+        return ["--resume", cid]
+    return []
+
+
+def base_folder(cwd: str) -> str:
+    """The project folder a chat belongs to (a chat in one of its worktrees counts as the project's)."""
+    c = (cwd or "").rstrip("/")
+    for marker in ("/.claude/worktrees/", "/.git/worktrees/"):
+        if marker in c + "/":
+            c = (c + "/").split(marker, 1)[0]
+    return c
+
+
+def snapshot(agent: str) -> dict[str, Any]:
+    """What importing keeps: every chat with its folder, and whether that folder is still there."""
+    items = []
+    exists: dict[str, bool] = {}
+    for it in list_chats(agent):
+        base = base_folder(it["cwd"])
+        if base not in exists:
+            exists[base] = bool(base) and Path(base).is_dir()
+        items.append({**it, "base": base, "folder_exists": exists[base]})
+    return {"imported_at": datetime.now(timezone.utc).isoformat(), "items": items}
+
+
+def find_exe(name: str) -> str:
+    """An agent's command: on PATH, or where its installers put it (the app may start with a short PATH)."""
+    exe = shutil.which(name)
+    if exe:
+        return exe
+    home = Path.home()
+    cands = [home / f".{name}/local/{name}", home / f".claude/local/{name}", home / f".local/bin/{name}",
+             Path(f"/usr/local/bin/{name}"), Path(f"/opt/homebrew/bin/{name}"), home / f".npm-global/bin/{name}",
+             home / f".bun/bin/{name}", home / f".{name}/bin/{name}", home / f"AppData/Roaming/npm/{name}.cmd"]
+    cands += sorted(home.glob(f".nvm/versions/node/*/bin/{name}"), reverse=True)
+    for c in cands:
+        if c.exists():
+            return str(c)
+    return ""
+
+
+def resume_command(agent: str, item: dict[str, Any]) -> str:
+    """The line to run yourself to continue the chat."""
+    args = " ".join(shlex.quote(a) for a in resume_args(agent, item["id"]))
+    cmd = f"{AGENTS[agent]['exe']} {args}"
+    cwd = item.get("cwd") or ""
+    return f"cd {shlex.quote(cwd)} && {cmd}" if cwd else cmd
+
+
+def open_in_terminal(agent: str, item: dict[str, Any]) -> str:
+    """Open this computer's terminal app in the chat's folder, continuing the chat in the agent; "" when started,
+    else why not (the command can still be copied)."""
+    cwd = item.get("cwd") or ""
+    if not cwd or not Path(cwd).is_dir():
+        return "the chat's folder no longer exists"
+    exe = find_exe(AGENTS[agent]["exe"])
+    if not exe:
+        return f"{AGENTS[agent]['label']} (the `{AGENTS[agent]['exe']}` command) was not found on this computer"
+    args = resume_args(agent, item["id"])
+    system = platform.system()
+    # a command installed with npm needs `node` from the same folder
+    path_env = f"PATH={Path(exe).parent}{os.pathsep}{os.environ.get('PATH', '')}"
+    try:
+        if system == "Darwin":
+            line = f"cd {shlex.quote(cwd)} && {shlex.quote(exe)} {' '.join(shlex.quote(a) for a in args)}"
+            line = line.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.Popen(["osascript", "-e", f'tell application "Terminal" to do script "{line}"',
+                              "-e", 'tell application "Terminal" to activate'])
+            return ""
+        if system == "Windows":
+            subprocess.Popen(["cmd", "/c", "start", "", "cmd", "/k", exe, *args], cwd=cwd)  # "" = window title
+            return ""
+        run = ["env", path_env, exe, *args]
+        for term, targs in (
+            ("gnome-terminal", ["--working-directory", cwd, "--", *run]),
+            ("konsole", ["--workdir", cwd, "-e", *run]),
+            ("xfce4-terminal", ["--working-directory", cwd, "-x", *run]),
+            ("kitty", ["--directory", cwd, *run]),
+            ("alacritty", ["--working-directory", cwd, "-e", *run]),
+            ("x-terminal-emulator", ["-e", *run]),
+        ):
+            term_exe = shutil.which(term)
+            if term_exe:
+                subprocess.Popen([term_exe, *targs], cwd=cwd, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return ""
+        return "no terminal app was found"
+    except OSError as exc:
+        return str(exc)

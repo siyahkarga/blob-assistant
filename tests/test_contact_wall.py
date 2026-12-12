@@ -12,6 +12,19 @@ _os.environ["MY_ASSISTANT_DATA_DIR"] = _DATA  # never the real data folder
 _os.environ.setdefault("MY_ASSISTANT_USER_PERSONAS_DIR", _tempfile.mkdtemp(prefix="ma_wall_personas_", dir=_TMP_ROOT))
 _CFG = _tempfile.mkdtemp(prefix="ma_wall_cfg_", dir=_TMP_ROOT)
 
+
+def _cleanup_tmp() -> None:
+    import shutil as _sh
+
+    for d in (_DATA, _CFG, _os.environ.get("MY_ASSISTANT_USER_PERSONAS_DIR", "")):
+        if d and _os.path.basename(d).startswith("ma_wall_"):
+            _sh.rmtree(d, ignore_errors=True)
+
+
+import atexit as _atexit  # noqa: E402
+
+_atexit.register(_cleanup_tmp)
+
 import yaml  # noqa: E402
 
 import config.settings as _cs  # noqa: E402

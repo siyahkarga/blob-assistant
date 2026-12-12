@@ -998,6 +998,11 @@ class MemoryDB:
         except Exception:
             return default
 
+    def delete_kv(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM kv_state WHERE key=?", (key,))
+            self._conn.commit()
+
     # ── Encrypted Remote LLM Provider API Key Vault (Fernet AES+HMAC) ─
 
     def _read_provider_vault(self) -> dict[str, dict[str, Any]]:

@@ -1844,6 +1844,97 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             "default_projects_dir": str(rt.db.default_projects_root()),
         }
 
+    # ── Other agents' chats (Claude Code, …): imported only when you ask, in their own sidebar section ──────
+
+    def _ag_check(agent: str) -> None:
+        from core import agent_chats
+
+        if agent not in agent_chats.AGENTS:
+            raise HTTPException(status_code=404, detail="Unknown agent.")
+
+    def _ag_item(agent: str, cid: str) -> dict[str, Any]:
+        """Only chats in your imported list can be opened or continued."""
+        _ag_check(agent)
+        snap = rt.db.get_kv(f"agent_chats.{agent}", None) or {}
+        for it in snap.get("items") or []:
+            if it.get("id") == cid:
+                return it
+        raise HTTPException(status_code=404, detail="This chat is not in your imported list.")
+
+    @app.get("/api/agent-chats")
+    async def api_agent_chats(_sess=Depends(_require_auth)):
+        from core import agent_chats
+
+        out = []
+        for agent, info in agent_chats.AGENTS.items():
+            snap = rt.db.get_kv(f"agent_chats.{agent}", None)
+            out.append({
+                "id": agent,
+                "label": info["label"],
+                "available": await asyncio.to_thread(agent_chats.available, agent),
+                "imported": bool(snap),
+                "imported_at": (snap or {}).get("imported_at", ""),
+                "items": (snap or {}).get("items", []),
+            })
+        return {"agents": out}
+
+    @app.post("/api/agent-chats/import")
+    async def api_agent_chats_import(request: Request, _sess=Depends(_require_auth)):
+        """Read the agents' chat lists now and keep them (titles, folders, times; the chats stay in the agents' own
+        files). No body = every agent found on this computer."""
+        from core import agent_chats
+
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        wanted = (body or {}).get("agents") or [a for a in agent_chats.AGENTS if agent_chats.available(a)]
+        result: dict[str, int] = {}
+        for agent in wanted:
+            _ag_check(agent)
+            snap = await asyncio.to_thread(agent_chats.snapshot, agent)
+            rt.db.set_kv(f"agent_chats.{agent}", snap, encrypt=True)
+            result[agent] = len(snap["items"])
+        await rt.bus.publish("agent_chats_updated", {})
+        return {"ok": True, "imported": result}
+
+    @app.delete("/api/agent-chats")
+    async def api_agent_chats_close_all(_sess=Depends(_require_auth)):
+        """Close every imported list (the agents' chats themselves are not touched)."""
+        from core import agent_chats
+
+        for agent in agent_chats.AGENTS:
+            rt.db.delete_kv(f"agent_chats.{agent}")
+        await rt.bus.publish("agent_chats_updated", {})
+        return {"ok": True}
+
+    @app.delete("/api/agent-chats/{agent}")
+    async def api_agent_chats_close(agent: str, _sess=Depends(_require_auth)):
+        _ag_check(agent)
+        rt.db.delete_kv(f"agent_chats.{agent}")
+        await rt.bus.publish("agent_chats_updated", {})
+        return {"ok": True}
+
+    @app.get("/api/agent-chats/{agent}/{cid}")
+    async def api_agent_chat_read(agent: str, cid: str, limit: int = 300, _sess=Depends(_require_auth)):
+        from core import agent_chats
+
+        it = _ag_item(agent, cid)
+        tr = await asyncio.to_thread(agent_chats.transcript, agent, cid, limit)
+        if not tr:
+            raise HTTPException(status_code=404, detail="This chat is no longer there.")
+        tr["command"] = agent_chats.resume_command(agent, it)
+        tr["label"] = agent_chats.AGENTS[agent]["label"]
+        return tr
+
+    @app.post("/api/agent-chats/{agent}/{cid}/resume")
+    async def api_agent_chat_resume(agent: str, cid: str, _sess=Depends(_require_auth)):
+        from core import agent_chats
+
+        it = _ag_item(agent, cid)
+        why = await asyncio.to_thread(agent_chats.open_in_terminal, agent, it)
+        return {"ok": not why, "error": why, "command": agent_chats.resume_command(agent, it)}
+
     @app.post("/api/projects")
     async def create_project(payload: ProjectCreatePayload, _sess=Depends(_require_auth)):
         proj = rt.db.create_project(

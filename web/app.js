@@ -187,6 +187,108 @@ function uiToast(message, type = "info", durationMs = 3600) {
   setTimeout(dismiss, durationMs);
 }
 
+/* Popups open where you clicked, on top of the app as it is: no dark, blurred veil over everything (that looked as if
+   the program had closed or broken). A popup opened by a click sits next to that spot; one that opens by itself
+   (an approval, a sign-in) sits in the middle with only a light shade behind it. The lock screen and the "stopped"
+   screen keep their full cover on purpose. */
+const _lastPoint = { x: 0, y: 0, t: 0 };
+// The popup appears on top of the button you pressed (a menu's Delete too), centred on it
+const _MENU_SEL = ".ctx-menu, .ct-menu, .popover-panel, .np-crumb-menu, [role='menu']";
+const _menuOpen = () => [...document.querySelectorAll(_MENU_SEL)].some((m) => m.offsetParent !== null);
+document.addEventListener("pointerdown", (e) => {
+  _lastPoint.x = e.clientX; _lastPoint.y = e.clientY; _lastPoint.t = Date.now();
+}, true);
+document.addEventListener("keydown", (e) => {
+  if (_menuOpen()) { _lastPoint.t = Date.now(); return; } // a menu's letter shortcut (D = delete …): where the menu was opened
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const el = document.activeElement;
+  if (!el || el === document.body) return;
+  const r = el.getBoundingClientRect();
+  _lastPoint.x = r.left + r.width / 2; _lastPoint.y = r.bottom - 4; _lastPoint.t = Date.now();
+}, true);
+const _FULL_COVER = new Set(["auth-overlay", "shutdown-done", "lightbox-modal"]);
+const _popupResize = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => {
+  for (const en of entries) {
+    const ov = en.target.parentElement;
+    if (ov && ov.classList.contains("anchored") && !ov.classList.contains("hidden") && ov.isConnected) _clampPopup(ov);
+  }
+}) : null;
+
+function _popupCard(ov) {
+  return [...ov.children].find((c) => !c.classList.contains("hidden")) || null;
+}
+function _clampPopup(ov) {
+  const card = _popupCard(ov);
+  if (!card) return;
+  const ax = Number(ov.dataset.ax), ay = Number(ov.dataset.ay);
+  const vw = window.innerWidth, vh = window.innerHeight, m = 12;
+  const r = card.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  if (r.width > vw - 2 * m || r.height > vh - 2 * m) {
+    // Too big to sit beside the button: keep it in the middle (still without the dark veil)
+    ov.classList.remove("anchored");
+    ov.classList.add("light");
+    card.style.left = card.style.top = "";
+    return;
+  }
+  // Centred on the spot you pressed, so it sits right where the button was (the confirm button itself lands
+  // away from the pointer, so a double click cannot confirm by accident)
+  let left = ax - r.width / 2;
+  let top = ay - r.height / 2;
+  left = Math.max(m, Math.min(left, vw - r.width - m));
+  top = Math.max(m, Math.min(top, vh - r.height - m));
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+  card.style.transformOrigin = `${Math.round(ax - left)}px ${Math.round(ay - top)}px`;
+}
+function _placePopup(ov) {
+  if (_FULL_COVER.has(ov.id)) return;
+  const card = _popupCard(ov);
+  ov.classList.remove("anchored", "light");
+  if (card) { card.style.left = card.style.top = ""; }
+  if (!card) return;
+  const fromClick = Date.now() - _lastPoint.t < 1500;
+  if (!fromClick) { ov.classList.add("light"); return; }
+  ov.dataset.ax = String(_lastPoint.x);
+  ov.dataset.ay = String(_lastPoint.y);
+  ov.classList.add("anchored");
+  _clampPopup(ov);
+  if (_popupResize) _popupResize.observe(card);
+}
+// Popups that must be answered (an agent asking for approval, a password or PIN) do not close on a click beside them
+const _NO_DISMISS = new Set(["auth-overlay", "shutdown-done", "approval-modal", "secret-prompt-modal", "pin-modal"]);
+const _CLOSE_BTN = "#new-proj-close-btn, #project-md-close, #shutdown-cancel-x, #sig-close, .qa-x, .grp-cancel, .cp-close, .sub-cancel, #lightbox-close, [data-popup-close], button[id$='-close'], button[id$='-cancel']";
+function _watchPopup(ov) {
+  if (ov.__popupWatched) return;
+  ov.__popupWatched = true;
+  // The app stays visible behind a popup, so a click beside it closes it (like Cancel) instead of doing nothing
+  ov.addEventListener("click", (e) => {
+    if (e.target !== ov || _NO_DISMISS.has(ov.id) || ov.onclick) return;
+    const btn = ov.querySelector(_CLOSE_BTN);
+    if (btn) btn.click();
+  });
+  new MutationObserver((muts) => {
+    for (const m of muts) {
+      const was = (m.oldValue || "").split(/\s+/).includes("hidden");
+      if (was && !ov.classList.contains("hidden")) _placePopup(ov);
+    }
+  }).observe(ov, { attributes: true, attributeFilter: ["class"], attributeOldValue: true });
+  if (!ov.classList.contains("hidden")) _placePopup(ov);
+}
+function _initPopups() {
+  document.querySelectorAll("body > .overlay").forEach(_watchPopup);
+  new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) {
+      if (n.nodeType === 1 && n.classList.contains("overlay")) _watchPopup(n);
+    }
+  }).observe(document.body, { childList: true });
+  window.addEventListener("resize", () => {
+    document.querySelectorAll("body > .overlay.anchored:not(.hidden)").forEach(_clampPopup);
+  });
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", _initPopups);
+else _initPopups();
+
 function uiDialog({ title = "", message = "", icon = "ℹ️", danger = false, confirmText = null, cancelText = null, fields = null }) {
   return new Promise((resolve) => {
     const modal = $("ui-dialog-modal");
@@ -272,11 +374,11 @@ function uiDialog({ title = "", message = "", icon = "ℹ️", danger = false, c
 
 async function uiConfirm(message, { title = "", danger = false, confirmText = null, icon = null } = {}) {
   const res = await uiDialog({
-    title: title || (danger ? window.t("delete") : "Confirm"),
+    title: title || (danger ? window.t("delete") : window.t("confirm")),
     message,
     icon: icon || (danger ? "🗑️" : "❓"),
     danger,
-    confirmText: confirmText || (danger ? window.t("delete") : "OK"),
+    confirmText: confirmText || (danger ? window.t("delete") : window.t("confirm")),
   });
   return Boolean(res);
 }
@@ -2092,6 +2194,235 @@ async function loadPersonaSessions(pid = "age") {
     refreshActivePersonaHeader();
     syncEffortAndPermUI();
   }
+  if (pid === "age" && !state.ag) loadAgentChats();
+}
+
+/* ── Other agents' chats (Claude Code, …) in their own sidebar section ────────────────────────────────────────
+   Nothing is shown until you press Import: that reads the agent's chat list once and keeps it. Each agent has its own
+   section (folders → chats), apart from your own projects; ✕ closes it again. The chats stay in the agent's own files:
+   they are only read here, and "Continue in terminal" opens the agent itself. */
+const AG_SHOW = 6;
+const AG_ICON = { claude_code: "✳" };
+function _ag() {
+  if (!state.ag) state.ag = { agents: [], open: JSON.parse(localStorage.getItem("ag_open") || "{}"), showAll: {}, active: null };
+  return state.ag;
+}
+async function loadAgentChats() {
+  try {
+    const r = await api("/api/agent-chats");
+    _ag().agents = r.agents || [];
+  } catch (_) {
+    _ag().agents = [];
+  }
+  renderAgentChats();
+}
+function _agSaveOpen() { localStorage.setItem("ag_open", JSON.stringify(_ag().open)); }
+
+async function importAgentChats(agents, btn) {
+  if (btn) { btn.disabled = true; btn.classList.add("busy"); }
+  try {
+    const r = await api("/api/agent-chats/import", { method: "POST", body: agents ? { agents } : {} });
+    const n = Object.values(r.imported || {}).reduce((a, b) => a + b, 0);
+    for (const a of Object.keys(r.imported || {})) _ag().open[a] = true;
+    _agSaveOpen();
+    uiToast(window.t("ag_imported_toast").replace("{n}", n), "success", 3500);
+    await loadAgentChats();
+  } catch (err) {
+    uiToast(err.message || String(err), "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.classList.remove("busy"); }
+  }
+}
+
+async function closeAgentChats(agent) {
+  await api(agent ? `/api/agent-chats/${encodeURIComponent(agent)}` : "/api/agent-chats", { method: "DELETE" });
+  if (state.activeView === "agentchat" && (!agent || _ag().active?.agent === agent)) switchView("chat");
+  uiToast(window.t("ag_closed_toast"), "info", 3000);
+  await loadAgentChats();
+}
+
+function _agTime(it) {
+  return formatRelativeTime(new Date((it.mtime || 0) * 1000).toISOString(), { compact: true });
+}
+
+function _agFolders(items) {
+  const groups = new Map();
+  for (const it of items) {
+    const key = it.folder_exists ? it.base : "__gone";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(it);
+  }
+  const out = [...groups.entries()].map(([key, list]) => ({
+    key,
+    name: key === "__gone" ? window.t("ag_no_folder") : (key.split("/").filter(Boolean).pop() || key),
+    path: key === "__gone" ? "" : key,
+    items: list.sort((a, b) => b.mtime - a.mtime),
+    latest: Math.max(...list.map((x) => x.mtime || 0)),
+  }));
+  out.sort((a, b) => (a.key === "__gone") - (b.key === "__gone") || b.latest - a.latest);
+  return out;
+}
+
+function renderAgentChats() {
+  const root = $("agent-chats-root");
+  if (!root) return;
+  const ag = _ag();
+  root.innerHTML = "";
+  for (const a of ag.agents) {
+    if (!a.available && !a.imported) continue;
+    const sec = document.createElement("div");
+    sec.className = `sidebar-section ag-section ${a.imported ? "imported" : ""}`;
+    const open = a.imported && ag.open[a.id] !== false;
+    const head = document.createElement("div");
+    head.className = "nav-label-row ag-head";
+    head.innerHTML = `
+      <button type="button" class="ag-toggle" ${a.imported ? "" : "disabled"}>
+        ${a.imported ? `<span class="ag-chev">${open ? "▾" : "▸"}</span>` : ""}
+        <span class="ag-icon ag-icon-${escapeHtml(a.id)}">${AG_ICON[a.id] || "◆"}</span>
+        <span class="nav-label"></span>
+        ${a.imported ? `<span class="ag-count">${a.items.length}</span>` : ""}
+      </button>
+      <span class="ag-actions"></span>`;
+    head.querySelector(".nav-label").textContent = a.label;
+    const acts = head.querySelector(".ag-actions");
+    if (a.imported) {
+      head.querySelector(".ag-toggle").onclick = () => { ag.open[a.id] = !open; _agSaveOpen(); renderAgentChats(); };
+      const re = document.createElement("button");
+      re.type = "button";
+      re.className = "ag-act";
+      re.title = window.t("ag_refresh");
+      re.textContent = "⟳";
+      re.onclick = (e) => { e.stopPropagation(); importAgentChats([a.id], re); };
+      const cl = document.createElement("button");
+      cl.type = "button";
+      cl.className = "ag-act";
+      cl.title = window.t("ag_close_title");
+      cl.textContent = "✕";
+      cl.onclick = (e) => { e.stopPropagation(); closeAgentChats(a.id); };
+      acts.append(re, cl);
+    } else {
+      const imp = document.createElement("button");
+      imp.type = "button";
+      imp.className = "ag-import-btn";
+      imp.title = window.t("ag_import_title").replace("{agent}", a.label);
+      imp.textContent = window.t("ag_import");
+      imp.onclick = () => importAgentChats([a.id], imp);
+      acts.appendChild(imp);
+    }
+    sec.appendChild(head);
+    if (open) {
+      const list = document.createElement("div");
+      list.className = "ag-folders";
+      if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 8px;">${escapeHtml(window.t("ag_none"))}</div>`;
+      for (const f of _agFolders(a.items)) {
+        const fkey = `${a.id}|${f.key}`;
+        const fopen = !!ag.open[fkey];
+        const fr = document.createElement("button");
+        fr.type = "button";
+        fr.className = `ag-folder ${fopen ? "open" : ""}`;
+        fr.title = f.path;
+        fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${f.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${f.items.length}</span>`;
+        fr.querySelector(".ag-folder-name").textContent = f.name;
+        fr.onclick = () => { ag.open[fkey] = !fopen; _agSaveOpen(); renderAgentChats(); };
+        list.appendChild(fr);
+        if (!fopen) continue;
+        const all = !!ag.showAll[fkey];
+        for (const it of all ? f.items : f.items.slice(0, AG_SHOW)) {
+          const row = document.createElement("div");
+          const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
+          row.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
+          row.title = it.cwd;
+          row.innerHTML = `<span class="proj-chat-title"></span><span class="proj-chat-time"></span>`;
+          row.querySelector(".proj-chat-title").textContent = it.title || it.id.slice(0, 8);
+          row.querySelector(".proj-chat-time").textContent = _agTime(it);
+          row.onclick = () => openAgentChat(a.id, it.id);
+          list.appendChild(row);
+        }
+        if (!all && f.items.length > AG_SHOW) {
+          const more = document.createElement("button");
+          more.type = "button";
+          more.className = "ag-more";
+          more.textContent = window.t("ag_show_more").replace("{n}", f.items.length);
+          more.onclick = () => { ag.showAll[fkey] = true; renderAgentChats(); };
+          list.appendChild(more);
+        }
+      }
+      sec.appendChild(list);
+    }
+    root.appendChild(sec);
+  }
+}
+
+async function openAgentChat(agent, cid, limit = 300) {
+  const ag = _ag();
+  ag.active = { agent, id: cid };
+  const a = ag.agents.find((x) => x.id === agent);
+  const it = a?.items.find((x) => x.id === cid);
+  switchView("agentchat");
+  renderAgentChats();
+  $("ag-view-kicker").textContent = a?.label || "";
+  $("ag-view-icon").textContent = AG_ICON[agent] || "◆";
+  $("ag-view-title").textContent = it?.title || "";
+  $("ag-view-path").textContent = it?.cwd || "";
+  $("ag-view-note").textContent = window.t("ag_readonly").replace("{agent}", a?.label || "");
+  const box = $("ag-view-msgs");
+  box.innerHTML = `<div class="muted small ag-loading">${escapeHtml(window.t("ag_loading"))}</div>`;
+  let tr;
+  try {
+    tr = await api(`/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}?limit=${limit}`);
+  } catch (err) {
+    box.innerHTML = "";
+    uiToast(err.message || String(err), "error");
+    return;
+  }
+  if (ag.active?.id !== cid) return;
+  if (tr.title) $("ag-view-title").textContent = tr.title;
+  box.innerHTML = "";
+  if (tr.omitted) {
+    const om = document.createElement("div");
+    om.className = "ag-omitted";
+    om.innerHTML = `<span></span> <button type="button" class="btn-ghost small"></button>`;
+    om.querySelector("span").textContent = window.t("ag_omitted").replace("{n}", tr.omitted);
+    const b = om.querySelector("button");
+    b.textContent = window.t("ag_load_all");
+    b.onclick = () => openAgentChat(agent, cid, 2000);
+    box.appendChild(om);
+  }
+  for (const m of tr.messages || []) {
+    const div = document.createElement("div");
+    div.className = `ag-msg ${m.role}`;
+    if (m.role === "user") {
+      const t = document.createElement("div");
+      t.className = "ag-text";
+      t.textContent = m.text;
+      div.appendChild(t);
+    } else {
+      if (m.text) {
+        const t = document.createElement("div");
+        t.className = "ag-text md";
+        t.innerHTML = renderMarkdown(m.text);
+        div.appendChild(t);
+      }
+      if ((m.tools || []).length) {
+        const counts = {};
+        for (const name of m.tools) counts[name] = (counts[name] || 0) + 1;
+        const tl = document.createElement("div");
+        tl.className = "ag-tools";
+        tl.textContent = `🔧 ${Object.entries(counts).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(" · ")}`;
+        div.appendChild(tl);
+      }
+    }
+    box.appendChild(div);
+  }
+  box.scrollTop = box.scrollHeight;
+  $("ag-copy-btn").onclick = async () => { await copyText(tr.command); uiToast(window.t("ag_copied"), "success", 2200); };
+  $("ag-resume-btn").onclick = async () => {
+    try {
+      const r = await api(`/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}/resume`, { method: "POST" });
+      if (r.ok) uiToast(window.t("ag_terminal_opened"), "success", 3000);
+      else { await copyText(r.command); uiToast(`${r.error} — ${window.t("ag_copied")}`, "warn", 6000); }
+    } catch (err) { uiToast(err.message || String(err), "error"); }
+  };
 }
 
 function startInlineRename(titleEl, currentValue, onCommit) {
@@ -4670,6 +5001,8 @@ function handleLiveEvent(evt) {
     loadPersonas();
   } else if (type === "schedule_updated") {
     if (state.activeSettingsTab === "schedules" && $("stab-schedules")?.classList.contains("active")) loadSchedules();
+  } else if (type === "agent_chats_updated") {
+    loadAgentChats();
   } else if (type === "session_updated") {
     if (data.persona_id === "age") loadPersonaSessions("age");
     else if (data.persona_id && data.session) loadPersonaSessions(data.persona_id).catch(() => {});
@@ -7074,6 +7407,25 @@ function chIcon(ch, size = 14) {
   el.innerHTML = CT_CHANNEL_SVG[ch] || "";
   return el;
 }
+// The bare logo shapes in one quiet colour, for rows: a filled coloured circle at this size read as an "online" dot
+const CT_CHANNEL_GLYPH = {
+  signal: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3.2c-4.9 0-8.8 3.5-8.8 7.9 0 1.75.62 3.37 1.68 4.68L3.8 20.3l4.55-1.5c1.08.5 2.3.78 3.65.78 4.9 0 8.8-3.6 8.8-8.4 0-4.4-3.9-7.98-8.8-7.98z"/></svg>',
+  whatsapp: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M12 3.4a8.6 8.6 0 0 0-7.4 13l-1.1 4.2 4.3-1.1A8.6 8.6 0 1 0 12 3.4z"/><path fill="currentColor" d="M9.5 7.9c-.17-.38-.35-.39-.52-.4h-.44c-.15 0-.4.06-.61.29-.21.23-.8.78-.8 1.9s.82 2.2.93 2.36c.12.15 1.58 2.53 3.9 3.44 1.93.76 2.32.61 2.74.57.42-.04 1.36-.56 1.55-1.1.19-.53.19-.99.13-1.09-.06-.1-.21-.15-.44-.27l-1.5-.74c-.21-.08-.36-.11-.51.12l-.71.88c-.13.15-.26.17-.49.06-.23-.12-.96-.35-1.83-1.13-.68-.6-1.13-1.35-1.27-1.58-.13-.23 0-.35.1-.46l.35-.4c.11-.14.15-.23.23-.39.07-.15.04-.29-.02-.4l-.69-1.66z"/></svg>',
+  telegram: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3.4 11.3l15.9-6.2c.74-.28 1.38.17 1.14 1.3l-2.7 12.8c-.2.9-.74 1.12-1.5.7l-4.1-3.03-1.98 1.9c-.22.22-.4.4-.83.4l.3-4.2 7.62-6.9c.33-.3-.07-.46-.51-.17l-9.42 5.93-4.06-1.27c-.88-.27-.9-.88.18-1.3z"/></svg>',
+};
+function chGlyphs(c) {
+  const wrap = document.createElement("span");
+  wrap.className = "ch-glyphs";
+  const chans = _ctChannels(c);
+  wrap.title = chans.map((ch) => CT_CHANNEL_LABEL[ch] || ch).join(" · ");
+  for (const ch of chans) {
+    const g = document.createElement("span");
+    g.className = `ch-glyph ch-glyph-${ch}`;
+    g.innerHTML = CT_CHANNEL_GLYPH[ch] || "";
+    wrap.appendChild(g);
+  }
+  return wrap;
+}
 function chIcons(c, size = 14) {
   const wrap = document.createElement("span");
   wrap.className = "ch-icons";
@@ -7328,13 +7680,10 @@ function renderContactsList() {
     main.className = "ct-main";
     main.innerHTML = `<div class="ct-top"><span class="ct-name"></span><span class="ct-time"></span></div><div class="ct-bottom"><span class="ct-preview"></span>${ctModeBadge(c)}<button class="ct-more" title=""></button></div>`;
     main.querySelector(".ct-name").textContent = c.name;
-    // Which app(s) the person is on, as a quiet text tag (a coloured dot looked like "online"); not repeated when
-    // the list is already filtered to one app
-    if (!CT_CHANNELS.includes(f)) {
-      const tag = document.createElement("span");
-      tag.className = "ct-plat";
-      tag.textContent = _ctChannels(c).map((ch) => CT_CHANNEL_LABEL[ch] || ch).join(" · ");
-      if (tag.textContent) main.querySelector(".ct-top").insertBefore(tag, main.querySelector(".ct-time"));
+    // Which app(s) the person is on: the bare logo shapes in grey right after the name (a coloured circle at the
+    // row's end looked like "online"); not repeated when the list is already filtered to one app
+    if (!CT_CHANNELS.includes(f) && _ctChannels(c).length) {
+      main.querySelector(".ct-name").after(chGlyphs(c));
     }
     main.querySelector(".ct-time").textContent = ctTime((c.last && c.last.ts) || c.last_message_at);
     main.querySelector(".ct-preview").textContent = ctPreview(c);
@@ -7418,10 +7767,7 @@ function openGroupMembers(group) {
       nm.className = "grp-row-name";
       nm.textContent = c.name;
       row.appendChild(nm);
-      const tag = document.createElement("span");
-      tag.className = "ct-plat";
-      tag.textContent = _ctChannels(c).map((ch) => CT_CHANNEL_LABEL[ch] || ch).join(" · ");
-      row.appendChild(tag);
+      row.appendChild(chGlyphs(c));
       listEl.appendChild(row);
     }
   };

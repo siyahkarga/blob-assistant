@@ -38,7 +38,9 @@ def configure_logging() -> None:
     listener = logging.handlers.QueueListener(q, *sinks, respect_handler_level=True)
     listener.start()
     atexit.register(listener.stop)
-    logging.basicConfig(level=logging.INFO, handlers=[logging.handlers.QueueHandler(q)])
+    qh = logging.handlers.QueueHandler(q)
+    qh.setFormatter(logging.Formatter("%(message)s"))  # the sinks add time, level and name (once)
+    logging.basicConfig(level=logging.INFO, handlers=[qh])
     # One line per Ollama status poll (every few seconds) is noise, and every line is a disk write
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
