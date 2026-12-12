@@ -16,6 +16,7 @@ import re
 import base64
 import threading
 from collections import OrderedDict, deque
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +38,13 @@ _NOT_YOURS = ("<task-notification", "<local-command", "Caveat:", "<bash-stdout",
               "<user-prompt-submit-hook", "[Request interrupted", "<cross-session-message", "<side-sessions-event",
               "<ci-monitor-event", "<teammate-message", "<agent-notification", "<scheduled-task", "<channel-message")
 _HEAD_BYTES = 512 * 1024
+_HEAD_SCAN_BYTES = 16 * 1024 * 1024
+_HEAD_SCAN_LINES = 200
+_MAX_META_LINE = 8 * 1024 * 1024
 _TAIL_BYTES = 4 * 1024 * 1024
+_CWD_RE = re.compile(rb'"cwd"\s*:\s*("(?:\\.|[^"\\])*")')
+_TS_RE = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+_FRAC_RE = re.compile(r"(\.\d{6})\d+")
 _cache: dict[str, dict[str, Any]] = {}
 _lock = threading.Lock()
 
@@ -76,11 +83,28 @@ def _user_text(msg: dict[str, Any]) -> str:
     return ""
 
 
-def _line_at(mm: mmap.mmap, pos: int) -> dict[str, Any] | None:
+def _parse_iso_ts(raw: str) -> float:
+    s = _FRAC_RE.sub(r"\1", (raw or "").strip())
+    if not s:
+        return 0.0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _line_bounds(mm: mmap.mmap, pos: int) -> tuple[int, int]:
     start = mm.rfind(b"\n", 0, pos) + 1
     end = mm.find(b"\n", pos)
     if end < 0:
         end = len(mm)
+    return start, end
+
+
+def _line_at(mm: mmap.mmap, pos: int) -> dict[str, Any] | None:
+    start, end = _line_bounds(mm, pos)
     try:
         return json.loads(mm[start:end])
     except ValueError:
@@ -88,27 +112,105 @@ def _line_at(mm: mmap.mmap, pos: int) -> dict[str, Any] | None:
 
 
 def _latest_in(mm: mmap.mmap, key: bytes, typ: str, field: str, lo: int, hi: int) -> str:
-    while True:
+    while hi > lo:
         pos = mm.rfind(key, lo, hi)
         if pos < 0:
             return ""
-        obj = _line_at(mm, pos)
+        start, end = _line_bounds(mm, pos)
+        try:
+            obj = json.loads(mm[start:end])
+        except ValueError:
+            obj = None
         if obj and obj.get("type") == typ and isinstance(obj.get(field), str):
             return obj[field].strip()
-        hi = pos
+        if start <= lo:
+            break
+        hi = start - 1
+    return ""
 
 
 def _latest(mm: mmap.mmap, key: bytes, typ: str, field: str, lo: int = 0) -> tuple[str, int]:
     """The value of the last `typ` line after byte `lo` (searching back from the end); ("", -1) when there is none."""
     hi = len(mm)
-    while True:
+    while hi > lo:
         pos = mm.rfind(key, lo, hi)
         if pos < 0:
             return "", -1
-        obj = _line_at(mm, pos)
+        start, end = _line_bounds(mm, pos)
+        try:
+            obj = json.loads(mm[start:end])
+        except ValueError:
+            obj = None
         if obj and obj.get("type") == typ and isinstance(obj.get(field), str):
             return obj[field].strip(), pos
-        hi = pos
+        if start <= lo:
+            break
+        hi = start - 1
+    return "", -1
+
+
+def _latest_cwd(mm: mmap.mmap, lo: int = 0) -> str:
+    """Fallback when the chat starts with oversized lines: find the last line carrying a string `cwd`."""
+    hi = len(mm)
+    while hi > lo:
+        pos = mm.rfind(b'"cwd"', lo, hi)
+        if pos < 0:
+            return ""
+        start, end = _line_bounds(mm, pos)
+        raw = mm[start:end]
+        if len(raw) <= _MAX_META_LINE:
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                obj = None
+            if obj and isinstance(obj.get("cwd"), str) and obj["cwd"].strip():
+                return obj["cwd"].strip()
+        else:
+            m = _CWD_RE.search(raw)
+            if m:
+                try:
+                    val = json.loads(m.group(1))
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+                except ValueError:
+                    pass
+        if start <= lo:
+            break
+        hi = start - 1
+    return ""
+
+
+def _latest_activity(mm: mmap.mmap, lo: int = 0) -> float:
+    """Timestamp of the last actual user/assistant message after byte `lo` (ignores background metadata touches)."""
+    hi = len(mm)
+    while hi > lo:
+        pos = mm.rfind(b'"timestamp"', lo, hi)
+        if pos < 0:
+            return 0.0
+        start, end = _line_bounds(mm, pos)
+        raw = mm[start:end]
+        if len(raw) <= _MAX_META_LINE:
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                obj = None
+            if (obj and obj.get("type") in ("user", "assistant")
+                    and not obj.get("isSidechain") and not obj.get("isMeta")
+                    and isinstance(obj.get("timestamp"), str)):
+                ts = _parse_iso_ts(obj["timestamp"])
+                if ts > 0:
+                    return ts
+        elif ((b'"type":"user"' in raw or b'"type":"assistant"' in raw)
+              and b'"isSidechain":true' not in raw and b'"isMeta":true' not in raw):
+            m = _TS_RE.search(raw)
+            if m:
+                ts = _parse_iso_ts(m.group(1).decode("ascii", "ignore"))
+                if ts > 0:
+                    return ts
+        if start <= lo:
+            break
+        hi = start - 1
+    return 0.0
 
 
 def _read_meta(path: Path) -> dict[str, Any]:
@@ -117,6 +219,7 @@ def _read_meta(path: Path) -> dict[str, Any]:
         "id": path.stem,
         "file": str(path),
         "size": st.st_size,
+        "file_mtime": st.st_mtime,
         "mtime": st.st_mtime,
         "cwd": "",
         "title": "",
@@ -125,41 +228,71 @@ def _read_meta(path: Path) -> dict[str, Any]:
     }
     if st.st_size == 0:
         return meta
+    # Read full lines from the start rather than a fixed byte slice: a chat whose first message carries a pasted
+    # screenshot can easily exceed 512 KiB on one line and used to lose its `cwd` (dropping the whole chat).
+    read_bytes = 0
     with open(path, "rb") as fh:
-        head = fh.read(_HEAD_BYTES)
-    lines = head.split(b"\n")
-    if len(head) == _HEAD_BYTES:
-        lines = lines[:-1]  # the last one is cut off
-    for raw in lines:
-        if not raw.strip():
-            continue
-        try:
-            obj = json.loads(raw)
-        except ValueError:
-            continue
-        typ = obj.get("type")
-        if not meta["cwd"] and isinstance(obj.get("cwd"), str):
-            meta["cwd"] = obj["cwd"]
-        if not meta["started"] and isinstance(obj.get("timestamp"), str):
-            meta["started"] = obj["timestamp"]
-        if (typ == "user" and not meta["first_prompt"] and not obj.get("isMeta") and not obj.get("isSidechain")
-                and not obj.get("isCompactSummary")):
-            meta["first_prompt"] = _user_text(obj)[:300]
-        if meta["cwd"] and meta["first_prompt"] and meta["started"]:
-            break
+        for _ in range(_HEAD_SCAN_LINES):
+            raw = fh.readline()
+            if not raw:
+                break
+            read_bytes += len(raw)
+            if not raw.strip():
+                continue
+            if len(raw) > _MAX_META_LINE:
+                if not meta["cwd"]:
+                    m = _CWD_RE.search(raw)
+                    if m:
+                        try:
+                            val = json.loads(m.group(1))
+                            if isinstance(val, str):
+                                meta["cwd"] = val
+                        except ValueError:
+                            pass
+                if not meta["started"]:
+                    m = _TS_RE.search(raw)
+                    if m:
+                        meta["started"] = m.group(1).decode("ascii", "ignore")
+                if read_bytes >= _HEAD_SCAN_BYTES:
+                    break
+                continue
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                continue
+            typ = obj.get("type")
+            if not meta["cwd"] and isinstance(obj.get("cwd"), str):
+                meta["cwd"] = obj["cwd"]
+            if not meta["started"] and isinstance(obj.get("timestamp"), str):
+                meta["started"] = obj["timestamp"]
+            if (typ == "user" and not meta["first_prompt"] and not obj.get("isMeta") and not obj.get("isSidechain")
+                    and not obj.get("isCompactSummary")):
+                meta["first_prompt"] = _user_text(obj)[:300]
+            if meta["cwd"] and meta["first_prompt"] and meta["started"]:
+                break
+            if read_bytes >= _HEAD_SCAN_BYTES:
+                break
     with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
         # Claude Code writes the title (and a moved folder) again near the end of the file whenever the chat is
-        # used, so the last few MB are enough; the start covers a chat that was titled once and never reopened
+        # used, so the last few MB are enough; the start covers a chat that was titled once and never reopened.
+        # Claude Code also appends metadata (cost-state, last-prompt, etc.) to old chats in the background, so
+        # the chat's "last used" time comes from its last real message rather than the file's mtime.
         tail = max(0, len(mm) - _TAIL_BYTES)
         custom, _ = _latest(mm, b'"customTitle"', "custom-title", "customTitle", tail)
         ai = "" if custom else _latest(mm, b'"aiTitle"', "ai-title", "aiTitle", tail)[0]
         moved, _ = _latest(mm, b'"relocatedCwd"', "relocated", "relocatedCwd", tail)
         if tail and not custom and not ai:
-            head_end = min(len(mm), _HEAD_BYTES)
+            head_end = min(len(mm), max(_HEAD_BYTES, read_bytes))
             custom = _latest_in(mm, b'"customTitle"', "custom-title", "customTitle", 0, head_end)
             ai = "" if custom else _latest_in(mm, b'"aiTitle"', "ai-title", "aiTitle", 0, head_end)
+        if not moved and not meta["cwd"]:
+            meta["cwd"] = _latest_cwd(mm, tail) or (tail and _latest_cwd(mm, 0) or "")
+        last_ts = _latest_activity(mm, tail)
+        if not last_ts and tail:
+            last_ts = _latest_activity(mm, max(0, len(mm) - _HEAD_SCAN_BYTES))
     if moved:
         meta["cwd"] = moved
+    meta["mtime"] = last_ts or _parse_iso_ts(meta["started"]) or st.st_mtime
     meta["title"] = custom or ai or (meta["first_prompt"].splitlines()[0][:90] if meta["first_prompt"] else "")
     return meta
 
@@ -182,7 +315,7 @@ def list_sessions() -> list[dict[str, Any]]:
         seen.add(key)
         with _lock:
             hit = _cache.get(key)
-        if not hit or hit["size"] != st.st_size or hit["mtime"] != st.st_mtime:
+        if not hit or hit["size"] != st.st_size or hit.get("file_mtime") != st.st_mtime:
             try:
                 hit = _read_meta(f)
             except (OSError, ValueError):
@@ -195,7 +328,7 @@ def list_sessions() -> list[dict[str, Any]]:
         for k in [k for k in _cache if k not in seen]:
             _cache.pop(k, None)
     out.sort(key=lambda m: m["mtime"], reverse=True)
-    return [{k: v for k, v in m.items() if k != "file"} for m in out]
+    return [{k: v for k, v in m.items() if k not in ("file", "file_mtime")} for m in out]
 
 
 def find_session(sid: str) -> dict[str, Any] | None:

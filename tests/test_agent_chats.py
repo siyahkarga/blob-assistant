@@ -54,6 +54,8 @@ SID_D = "44444444-4444-4444-8444-444444444444"
 SID_E = "55555555-5555-4555-8555-555555555555"
 SID_F = "66666666-6666-4666-8666-666666666666"
 SID_G = "77777777-7777-4777-8777-777777777777"
+SID_H = "88888888-8888-4888-8888-888888888888"
+SID_I = "99999999-9999-4999-8999-999999999999"
 U1 = "aaaaaaaa-0000-4000-8000-000000000001"
 U2 = "aaaaaaaa-0000-4000-8000-000000000002"
 # the smallest PNG there is (1×1), as Claude Code stores a pasted picture
@@ -374,6 +376,43 @@ class ClaudeCodeTests(unittest.TestCase):
         self.assertTrue(argv[5].startswith("PATH=/opt/node/bin"))  # node next to an npm-installed claude is found
         with mock.patch.object(ag, "find_exe", return_value=""):
             self.assertIn("not found", ag.open_in_terminal("claude_code", item))
+
+    def test_large_first_message_and_real_activity_order(self):
+        a = str(self.proj_a)
+        # First user line > 512 KiB (e.g. a pasted screenshot): must keep cwd, title and still be listed
+        big_img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A" * 700_000}}
+        f_old_touched = _write("-work-game", SID_H, [
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-08-01T10:00:00Z"},
+            {"type": "user", "cwd": a, "timestamp": "2026-08-01T10:00:01Z",
+             "message": {"role": "user", "content": [{"type": "text", "text": "Fix the huge screenshot chat"}, big_img]}},
+            {"type": "assistant", "cwd": a, "timestamp": "2026-08-01T10:00:05Z",
+             "message": {"id": "h1", "content": [{"type": "text", "text": "Sure."}]}},
+            # Background metadata appended months later bumps the file's mtime without any real conversation
+            {"type": "cost-state", "sessionId": SID_H},
+        ])
+        f_recent = _write("-work-game", SID_I, [
+            {"type": "user", "cwd": a, "timestamp": "2026-12-12T15:00:00Z",
+             "message": {"role": "user", "content": "Brand new chat"}},
+            {"type": "assistant", "cwd": a, "timestamp": "2026-12-12T15:05:00Z",
+             "message": {"id": "i1", "content": [{"type": "text", "text": "Working on it."}]}},
+        ])
+        # Make the older chat have a newer filesystem mtime than the genuinely newer chat
+        _os.utime(f_recent, (1797080000, 1797080000))
+        _os.utime(f_old_touched, (1797100000, 1797100000))
+        try:
+            listed = cc.list_sessions()
+            by_id = {x["id"]: x for x in listed}
+            self.assertIn(SID_H, by_id)
+            self.assertEqual(by_id[SID_H]["cwd"], a)
+            self.assertEqual(by_id[SID_H]["title"], "Fix the huge screenshot chat")
+            self.assertIn(SID_I, by_id)
+            # Newer real conversation sorts ahead of old chat whose mtime was bumped by background metadata
+            order = [x["id"] for x in listed]
+            self.assertLess(order.index(SID_I), order.index(SID_H))
+            self.assertGreater(by_id[SID_I]["mtime"], by_id[SID_H]["mtime"])
+        finally:
+            f_old_touched.unlink(missing_ok=True)
+            f_recent.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.9
+
+- **Search projects, chats and other agents from the sidebar.** A search box under *New Chat* (`⌘K` / `Ctrl+K`, `Esc` to
+  clear) filters pinned chats, projects and their chats, standalone chats, archived items and imported chats from Claude
+  Code, Codex, Antigravity and OpenCode together — accent-insensitive, multi-word, auto-expanding matching folders and
+  highlighting matches (without the 6-chat fold limit while searching).
+- **All Claude Code chats appear in their real order.** Claude Code chats whose first message starts with a large pasted
+  screenshot (>512 KiB) are no longer dropped when reading their folder and title. Sorting now uses the timestamp of the
+  last actual message rather than the file's modification time, so background metadata writes from Claude Code no longer
+  push months-old chats ahead of recent ones.
+
 ## 1.3.8
 
 - **Imported chats look like the agent's own app.** Replies are plain text, not boxes; only your messages sit in

@@ -539,6 +539,14 @@
           </span>
           <span class="kbd-badge">⌘N</span>
         </button>
+
+        <!-- Sidebar Search: filters Projects, Chats, Pinned, Archived & Other Agents -->
+        <div id="sidebar-search-wrap" class="sidebar-search-wrap">
+          <svg class="sidebar-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="sidebar-search-input" class="sidebar-search-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="sidebar_search" placeholder="Search chats &amp; projects…" aria-label="Search chats and projects" />
+          <button id="sidebar-search-clear" class="sidebar-search-clear hidden" type="button" data-i18n-title="sidebar_search_clear" title="Clear search" aria-label="Clear search">✕</button>
+          <span id="sidebar-search-kbd" class="kbd-badge">⌘K</span>
+        </div>
       </div>
 
       <div class="sidebar-scroll">
@@ -583,6 +591,8 @@
           </button>
           <div id="archived-items-list" class="pinned-chats-list"></div>
         </div>
+
+        <div id="sidebar-search-empty" class="sidebar-search-empty muted small hidden" data-i18n="sidebar_search_empty">No matching chats or projects.</div>
 
         <!-- Section 2: Contacts & Inbox (Live Contacts List) -->
         <div id="sidebar-contacts-section" class="sidebar-section">

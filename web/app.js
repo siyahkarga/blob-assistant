@@ -83,6 +83,8 @@ const state = {
   npCrumbMenuOpen: false,
   projAutoNamed: true,
   sidebarCollapsed: localStorage.getItem("my_assistant_sidebar_collapsed") === "1",
+  sidebarSearch: "",
+  sidebarSearchMatches: { projects: 0, agents: 0 },
   pinnedCollapsed: localStorage.getItem("my_assistant_pinned_collapsed") === "1",
   archivedCollapsed: localStorage.getItem("my_assistant_archived_collapsed") !== "0",
   termInfo: { user: "user", host: "localhost", os: "linux", home: "", cwd: "~" },
@@ -2325,14 +2327,132 @@ function _agActBtn(text, title, onClick) {
   return b;
 }
 
+function _sidebarNorm(s) {
+  return String(s || "")
+    .toLocaleLowerCase()
+    .replace(/ı/g, "i")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function _sidebarSearchTokens() {
+  const q = _sidebarNorm(state.sidebarSearch || "").trim();
+  return q ? q.split(/\s+/).filter(Boolean) : [];
+}
+
+function _sidebarMatches(tokens, ...fields) {
+  if (!tokens.length) return true;
+  const hay = _sidebarNorm(fields.filter(Boolean).join(" "));
+  return tokens.every((tk) => hay.includes(tk));
+}
+
+function _renderHighlightedText(el, text, tokens) {
+  if (!el) return;
+  const str = String(text || "");
+  el.textContent = "";
+  if (!tokens || !tokens.length || !str) {
+    el.textContent = str;
+    return;
+  }
+  const chars = Array.from(str);
+  let norm = "";
+  const map = [];
+  for (let i = 0; i < chars.length; i++) {
+    const piece = _sidebarNorm(chars[i]);
+    for (let k = 0; k < piece.length; k++) {
+      norm += piece[k];
+      map.push(i);
+    }
+  }
+  const ranges = [];
+  for (const tk of tokens) {
+    let from = 0;
+    while (from < norm.length) {
+      const idx = norm.indexOf(tk, from);
+      if (idx < 0) break;
+      ranges.push([map[idx], map[idx + tk.length - 1] + 1]);
+      from = idx + tk.length;
+    }
+  }
+  if (!ranges.length) {
+    el.textContent = str;
+    return;
+  }
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = merged[merged.length - 1];
+    if (ranges[i][0] <= prev[1]) prev[1] = Math.max(prev[1], ranges[i][1]);
+    else merged.push(ranges[i]);
+  }
+  let cur = 0;
+  for (const [s, e] of merged) {
+    if (s > cur) el.appendChild(document.createTextNode(chars.slice(cur, s).join("")));
+    const mk = document.createElement("mark");
+    mk.className = "sb-hl";
+    mk.textContent = chars.slice(s, e).join("");
+    el.appendChild(mk);
+    cur = e;
+  }
+  if (cur < chars.length) el.appendChild(document.createTextNode(chars.slice(cur).join("")));
+}
+
+function updateSidebarSearchEmpty() {
+  const empty = $("sidebar-search-empty");
+  if (!empty) return;
+  const searching = _sidebarSearchTokens().length > 0;
+  const total = (state.sidebarSearchMatches?.projects || 0) + (state.sidebarSearchMatches?.agents || 0);
+  empty.classList.toggle("hidden", !searching || total > 0);
+}
+
+function syncSidebarSearchChrome() {
+  const inp = $("sidebar-search-input");
+  const clr = $("sidebar-search-clear");
+  const kbd = $("sidebar-search-kbd");
+  const hasVal = !!(state.sidebarSearch && state.sidebarSearch.length > 0);
+  const focused = inp && document.activeElement === inp;
+  clr?.classList.toggle("hidden", !hasVal);
+  kbd?.classList.toggle("hidden", hasVal || focused);
+}
+
+function setSidebarSearch(val) {
+  state.sidebarSearch = String(val || "");
+  const inp = $("sidebar-search-input");
+  if (inp && inp.value !== state.sidebarSearch) inp.value = state.sidebarSearch;
+  syncSidebarSearchChrome();
+  renderProjectsTree();
+  renderAgentChats();
+}
+
 function renderAgentChats() {
   const root = $("agent-chats-root");
   if (!root) return;
   const ag = _ag();
+  const tokens = _sidebarSearchTokens();
+  const searching = tokens.length > 0;
   root.innerHTML = "";
   const shown = ag.agents.filter((a) => a.available || a.imported);
-  if (!shown.length) return;
+  if (!shown.length) {
+    state.sidebarSearchMatches.agents = 0;
+    updateSidebarSearchEmpty();
+    return;
+  }
   const imported = shown.filter((a) => a.imported);
+  const filteredImported = searching
+    ? imported
+        .map((a) => ({
+          ...a,
+          items: (a.items || []).filter((it) => _sidebarMatches(tokens, it.title, it.cwd, it.base, a.label)),
+        }))
+        .filter((a) => a.items.length > 0)
+    : imported;
+
+  state.sidebarSearchMatches.agents = searching
+    ? filteredImported.reduce((sum, a) => sum + a.items.length, 0)
+    : 0;
+  updateSidebarSearchEmpty();
+  if (searching && !filteredImported.length) return;
+
   const sec = document.createElement("div");
   sec.className = "sidebar-section ag-section";
   // one header for every agent: Import brings them all in, ⟳ again, ✕ closes them all
@@ -2357,8 +2477,8 @@ function renderAgentChats() {
   }
   sec.appendChild(head);
 
-  for (const a of imported) {
-    const open = ag.open[a.id] === true;
+  for (const a of filteredImported) {
+    const open = searching ? true : ag.open[a.id] === true;
     const row = document.createElement("div");
     row.className = `ag-agent ${open ? "open" : ""}`;
     row.innerHTML = `
@@ -2368,8 +2488,13 @@ function renderAgentChats() {
         <span class="ag-agent-name"></span>
         <span class="ag-count">${a.items.length}</span>
       </button>`;
-    row.querySelector(".ag-agent-name").textContent = a.label;
-    row.querySelector(".ag-agent-toggle").onclick = () => { ag.open[a.id] = !open; _agSaveOpen(); renderAgentChats(); };
+    _renderHighlightedText(row.querySelector(".ag-agent-name"), a.label, tokens);
+    row.querySelector(".ag-agent-toggle").onclick = () => {
+      if (searching) return;
+      ag.open[a.id] = !open;
+      _agSaveOpen();
+      renderAgentChats();
+    };
     row.appendChild(_agActBtn("✕", window.t("ag_close_one").replace("{agent}", a.label), () => closeAgentChats(a.id)));
     sec.appendChild(row);
     if (!open) continue;
@@ -2378,24 +2503,29 @@ function renderAgentChats() {
     if (!a.items.length) list.innerHTML = `<div class="muted small" style="padding:3px 22px;">${escapeHtml(window.t("ag_none"))}</div>`;
     for (const f of _agFolders(a.items)) {
       const fkey = `${a.id}|${f.key}`;
-      const fopen = !!ag.open[fkey];
+      const fopen = searching ? true : !!ag.open[fkey];
       const fr = document.createElement("button");
       fr.type = "button";
       fr.className = `ag-folder ${fopen ? "open" : ""}`;
       fr.title = f.path;
       fr.innerHTML = `<span class="ag-chev">${fopen ? "▾" : "▸"}</span>${f.key === "__gone" ? "" : SVG.folder}<span class="ag-folder-name"></span><span class="ag-count">${f.items.length}</span>`;
-      fr.querySelector(".ag-folder-name").textContent = f.name;
-      fr.onclick = () => { ag.open[fkey] = !fopen; _agSaveOpen(); renderAgentChats(); };
+      _renderHighlightedText(fr.querySelector(".ag-folder-name"), f.name, tokens);
+      fr.onclick = () => {
+        if (searching) return;
+        ag.open[fkey] = !fopen;
+        _agSaveOpen();
+        renderAgentChats();
+      };
       list.appendChild(fr);
       if (!fopen) continue;
-      const all = !!ag.showAll[fkey];
+      const all = searching || !!ag.showAll[fkey];
       for (const it of all ? f.items : f.items.slice(0, AG_SHOW)) {
         const r = document.createElement("div");
         const isActive = state.activeView === "agentchat" && ag.active?.agent === a.id && ag.active?.id === it.id;
         r.className = `proj-chat-row ag-row ${isActive ? "active" : ""}`;
         r.title = it.cwd;
         r.innerHTML = `<span class="proj-chat-title"></span><span class="proj-chat-time"></span>`;
-        r.querySelector(".proj-chat-title").textContent = it.title || it.id.slice(0, 8);
+        _renderHighlightedText(r.querySelector(".proj-chat-title"), it.title || it.id.slice(0, 8), tokens);
         r.querySelector(".proj-chat-time").textContent = _agTime(it);
         r.onclick = () => openAgentChat(a.id, it.id);
         list.appendChild(r);
@@ -2933,35 +3063,66 @@ const PROJ_PIN_SVG = `<svg class="proj-pin-ico" width="11" height="11" viewBox="
 function renderProjectsTree() {
   const tree = $("projects-tree");
   if (!tree) return;
+  const tokens = _sidebarSearchTokens();
+  const searching = tokens.length > 0;
   const activeSid = state.activeView === "chat" && state.activePersonaId === "age" ? (getActiveSessionId("age") || "") : "";
   const projects = state.projects || [];
   const activeProjects = projects.filter((p) => !p.archived);
-  const archivedProjects = projects.filter((p) => p.archived);
+  const archivedProjectsAll = projects.filter((p) => p.archived);
   const allAgentSessions = state.sessionsByPersona.age || [];
   const projNameById = Object.fromEntries(projects.map((p) => [p.id, p.name]));
 
   // 1. Dedicated collapsible Pinned section at top of sidebar
-  const pinnedChats = allAgentSessions.filter((s) => s.pinned && !s.archived);
+  const pinnedChatsAll = allAgentSessions.filter((s) => s.pinned && !s.archived);
+  const pinnedChats = searching
+    ? pinnedChatsAll.filter((s) => _sidebarMatches(tokens, s.title, projNameById[s.project_id]))
+    : pinnedChatsAll;
   const pinnedSec = $("pinned-sidebar-section");
   const pinnedList = $("pinned-chats-list");
   const pinnedToggle = $("pinned-toggle-btn");
   if (pinnedSec && pinnedList) {
     pinnedSec.classList.toggle("hidden", pinnedChats.length === 0);
-    pinnedToggle?.classList.toggle("collapsed", state.pinnedCollapsed);
-    pinnedList.classList.toggle("collapsed", state.pinnedCollapsed);
+    const pinCol = !searching && state.pinnedCollapsed;
+    pinnedToggle?.classList.toggle("collapsed", pinCol);
+    pinnedList.classList.toggle("collapsed", pinCol);
     pinnedList.innerHTML = "";
     for (const s of pinnedChats) {
-      pinnedList.appendChild(buildPinnedChatRowElement(s, projNameById[s.project_id] || "", activeSid));
+      const row = buildPinnedChatRowElement(s, projNameById[s.project_id] || "", activeSid);
+      if (searching) {
+        _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
+        const tag = row.querySelector(".pinned-proj-tag");
+        if (tag) _renderHighlightedText(tag, projNameById[s.project_id] || "", tokens);
+      }
+      pinnedList.appendChild(row);
     }
   }
 
   // 2. Active Projects Tree (hover shows ONLY '+' and '•••' — NO PROJECT.md or dangerous Delete!)
+  const projEntries = [];
+  for (const proj of activeProjects) {
+    const allNonArch = (proj.sessions || []).filter((s) => !s.archived);
+    const unpinned = allNonArch.filter((s) => !s.pinned);
+    if (!searching) {
+      projEntries.push({ proj, allNonArch, chats: unpinned });
+      continue;
+    }
+    const projMatch = _sidebarMatches(tokens, proj.name, proj.workspace_dir);
+    const matchedChats = unpinned.filter((s) => _sidebarMatches(tokens, s.title, proj.name, proj.workspace_dir));
+    if (projMatch || matchedChats.length > 0) {
+      projEntries.push({ proj, allNonArch, chats: matchedChats });
+    }
+  }
+  const projSec = $("projects-sidebar-section");
+  const newProjBtn = $("btn-new-project");
+  if (projSec) projSec.classList.toggle("hidden", searching && projEntries.length === 0);
+  if (newProjBtn) newProjBtn.classList.toggle("hidden", searching);
+
   tree.innerHTML = "";
-  if (!activeProjects.length) {
+  if (!searching && !activeProjects.length) {
     tree.innerHTML = `<div class="muted small" style="padding:4px 8px;">${escapeHtml(window.t("no_projects_yet"))}</div>`;
   } else {
-    for (const proj of activeProjects) {
-      const isExpanded = state.expandedProjects[proj.id] !== false;
+    for (const { proj, allNonArch, chats } of projEntries) {
+      const isExpanded = searching ? true : state.expandedProjects[proj.id] !== false;
       const isProjActive = state.activeView === "chat" && state.activePersonaId === "age" && proj.id === state.activeProjectId;
       const grp = document.createElement("div");
       grp.className = `proj-group ${isProjActive ? "active" : ""}`;
@@ -3001,11 +3162,13 @@ function renderProjectsTree() {
       `;
       head.onclick = (e) => {
         if (e.target.closest(".proj-actions, .inline-rename-input")) return;
+        if (searching) return;
         state.expandedProjects[proj.id] = !isExpanded;
         renderProjectsTree();
       };
       const pnameEl = head.querySelector(".proj-name-text");
       if (pnameEl) {
+        if (searching) _renderHighlightedText(pnameEl, proj.name || "", tokens);
         pnameEl.ondblclick = (e) => {
           e.stopPropagation();
           startInlineRename(pnameEl, proj.name || "", async (next) => {
@@ -3027,36 +3190,49 @@ function renderProjectsTree() {
       if (isExpanded) {
         const list = document.createElement("div");
         list.className = "proj-chats";
-        const allNonArch = (proj.sessions || []).filter((s) => !s.archived);
-        const chats = allNonArch.filter((s) => !s.pinned);
         if (!chats.length) {
-          const hint = allNonArch.length > 0 ? "Pinned above" : window.t("no_chats_yet");
-          list.innerHTML = `<div class="muted small" style="padding:3px 6px;">${escapeHtml(hint)}</div>`;
+          if (!searching) {
+            const hint = allNonArch.length > 0 ? "Pinned above" : window.t("no_chats_yet");
+            list.innerHTML = `<div class="muted small" style="padding:3px 6px;">${escapeHtml(hint)}</div>`;
+          }
         } else {
           for (const s of chats) {
-            list.appendChild(buildChatRowElement(s, proj.id, activeSid));
+            const row = buildChatRowElement(s, proj.id, activeSid);
+            if (searching) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
+            list.appendChild(row);
           }
         }
-        grp.appendChild(list);
+        if (list.childNodes.length) grp.appendChild(list);
       }
       tree.appendChild(grp);
     }
   }
 
   // 3. Dedicated Standalone Projectless CHATS section (Image #8 — populated by + New Chat)
-  const standaloneChats = allAgentSessions.filter((s) => !s.project_id && !s.archived && !s.pinned);
+  const standaloneChatsAll = allAgentSessions.filter((s) => !s.project_id && !s.archived && !s.pinned);
+  const standaloneChats = searching
+    ? standaloneChatsAll.filter((s) => _sidebarMatches(tokens, s.title))
+    : standaloneChatsAll;
   const stSec = $("standalone-chats-section");
   const stList = $("standalone-chats-list");
   if (stSec && stList) {
     stSec.classList.toggle("hidden", standaloneChats.length === 0);
     stList.innerHTML = "";
     for (const s of standaloneChats) {
-      stList.appendChild(buildChatRowElement(s, null, activeSid));
+      const row = buildChatRowElement(s, null, activeSid);
+      if (searching) _renderHighlightedText(row.querySelector(".proj-chat-title"), s.title, tokens);
+      stList.appendChild(row);
     }
   }
 
   // 4. Collapsible Archived Section (Archived Projects + Archived Chats with one-click Restore)
-  const archivedChats = allAgentSessions.filter((s) => s.archived);
+  const archivedProjects = searching
+    ? archivedProjectsAll.filter((p) => _sidebarMatches(tokens, p.name, p.workspace_dir))
+    : archivedProjectsAll;
+  const archivedChatsAll = allAgentSessions.filter((s) => s.archived);
+  const archivedChats = searching
+    ? archivedChatsAll.filter((s) => _sidebarMatches(tokens, s.title))
+    : archivedChatsAll;
   const archSec = $("archived-sidebar-section");
   const archList = $("archived-items-list");
   const archToggle = $("archived-toggle-btn");
@@ -3065,8 +3241,9 @@ function renderProjectsTree() {
   if (archSec && archList) {
     archSec.classList.toggle("hidden", totalArchived === 0);
     if (archCount) archCount.textContent = String(totalArchived);
-    archToggle?.classList.toggle("collapsed", state.archivedCollapsed);
-    archList.classList.toggle("collapsed", state.archivedCollapsed);
+    const archCol = !searching && state.archivedCollapsed;
+    archToggle?.classList.toggle("collapsed", archCol);
+    archList.classList.toggle("collapsed", archCol);
     archList.innerHTML = "";
     for (const p of archivedProjects) {
       const row = document.createElement("div");
@@ -3075,6 +3252,7 @@ function renderProjectsTree() {
         <span class="archived-row-label" title="${escapeHtml(p.workspace_dir)}">${SVG.folder}<span>${escapeHtml(p.name)}</span></span>
         <button class="restore-pill-btn" type="button">Restore</button>
       `;
+      if (searching) _renderHighlightedText(row.querySelector(".archived-row-label > span"), p.name, tokens);
       row.querySelector(".restore-pill-btn").onclick = async (e) => {
         e.stopPropagation();
         await api(`/api/projects/${encodeURIComponent(p.id)}`, { method: "PATCH", body: { archived: false } });
@@ -3090,6 +3268,7 @@ function renderProjectsTree() {
         <span class="archived-row-label" title="${escapeHtml(s.title)}">💬 <span>${escapeHtml(s.title)}</span></span>
         <button class="restore-pill-btn" type="button">Restore</button>
       `;
+      if (searching) _renderHighlightedText(row.querySelector(".archived-row-label > span"), s.title, tokens);
       row.onclick = () => openAgentProjectChat(s.id, s.project_id || null);
       row.querySelector(".restore-pill-btn").onclick = async (e) => {
         e.stopPropagation();
@@ -3100,6 +3279,11 @@ function renderProjectsTree() {
       archList.appendChild(row);
     }
   }
+
+  state.sidebarSearchMatches.projects = searching
+    ? pinnedChats.length + projEntries.length + standaloneChats.length + totalArchived
+    : 0;
+  updateSidebarSearchEmpty();
 }
 
 /* ── Floating Project Context Menu + Open In Submenu (Images #6 & #7) ── */
@@ -9709,8 +9893,29 @@ function bindStaticEvents() {
     location.reload();
   };
 
-  // Sidebar Top Action (+ New Chat -> Standalone CHATS!), Collapse Toggle, Pinned & Archived Sections
+  // Sidebar Top Action (+ New Chat -> Standalone CHATS!), Search, Collapse Toggle, Pinned & Archived Sections
   $("footer-new-chat-btn").onclick = () => createStandaloneChat();
+  const sbSearchInp = $("sidebar-search-input");
+  const sbSearchClr = $("sidebar-search-clear");
+  if (sbSearchInp) {
+    sbSearchInp.addEventListener("input", () => setSidebarSearch(sbSearchInp.value));
+    sbSearchInp.addEventListener("focus", () => syncSidebarSearchChrome());
+    sbSearchInp.addEventListener("blur", () => syncSidebarSearchChrome());
+    sbSearchInp.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (state.sidebarSearch) setSidebarSearch("");
+        sbSearchInp.blur();
+      }
+    });
+  }
+  if (sbSearchClr) {
+    sbSearchClr.onclick = () => {
+      setSidebarSearch("");
+      sbSearchInp?.focus();
+    };
+  }
   $("sidebar-toggle-btn").onclick = () => toggleSidebarCollapsed();
   $("pinned-toggle-btn").onclick = () => {
     state.pinnedCollapsed = !state.pinnedCollapsed;
@@ -9728,6 +9933,13 @@ function bindStaticEvents() {
     if ((e.metaKey || (e.ctrlKey && e.altKey)) && e.key.toLowerCase() === "n") {
       e.preventDefault();
       createStandaloneChat();
+    } else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+      const inp = $("sidebar-search-input");
+      if (!inp) return;
+      e.preventDefault();
+      if (state.sidebarCollapsed) toggleSidebarCollapsed(false);
+      inp.focus();
+      inp.select();
     }
   });
 

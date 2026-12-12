@@ -1987,6 +1987,36 @@ body.hide-thinking .work-thinking-box { display: none !important; }
   color: #5d6478; background: rgba(255, 255, 255, 0.04); border: 1px solid #232736;
   padding: 1px 5px; border-radius: 4px;
 }
+.sidebar-search-wrap {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%; height: 32px; padding: 0 8px 0 10px; border-radius: 8px;
+  background: #11141c; border: 1px solid #252a3b;
+  transition: border-color 0.12s, background 0.12s;
+}
+.sidebar-search-wrap:hover { border-color: #343b52; }
+.sidebar-search-wrap:focus-within {
+  background: #141824; border-color: rgba(167, 139, 250, 0.55);
+}
+.sidebar-search-ico { color: #6c748a; flex-shrink: 0; pointer-events: none; }
+.sidebar-search-wrap:focus-within .sidebar-search-ico { color: #b69cff; }
+.sidebar-search-input {
+  flex: 1; min-width: 0; width: 100%; height: 100%;
+  padding: 0; margin: 0; border: none !important; background: transparent !important;
+  color: #edf0f7; font-size: 12px; line-height: 1; box-shadow: none;
+}
+.sidebar-search-input::placeholder { color: #666e85; }
+.sidebar-search-input:focus { outline: none; border: none !important; }
+.sidebar-search-clear {
+  width: 18px; height: 18px; padding: 0; border-radius: 5px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 255, 255, 0.06); color: #9aa3b8; font-size: 10px; line-height: 1;
+}
+.sidebar-search-clear:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.sidebar-search-empty { padding: 10px 8px; text-align: center; }
+.sb-hl {
+  background: rgba(167, 139, 250, 0.28); color: #f5f3ff;
+  border-radius: 3px; padding: 0 1px;
+}
 
 /* Collapsible Pinned Section (Screenshot #3 style) */
 .pinned-section-head {
