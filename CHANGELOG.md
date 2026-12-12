@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.11
+
+- **Fix Other Agents section missing after startup.** The new sidebar filter bar initialized the agent-chats cache
+  object before the initial fetch ran, which caused the sidebar to skip loading *Other agents* (Claude Code, Codex,
+  Antigravity, OpenCode) on boot.
+
 ## 1.3.10
 
 - **Advanced sidebar filters & timeline view.** Click the filter button inside the sidebar search bar to narrow projects,

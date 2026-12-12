@@ -2263,7 +2263,7 @@ async function loadPersonaSessions(pid = "age") {
     refreshActivePersonaHeader();
     syncEffortAndPermUI();
   }
-  if (pid === "age" && !state.ag) loadAgentChats();
+  if (pid === "age" && !state.ag?.loaded) loadAgentChats();
 }
 
 /* ── Other agents' chats (Claude Code, …) in their own sidebar section ────────────────────────────────────────
@@ -2273,15 +2273,17 @@ async function loadPersonaSessions(pid = "age") {
 const AG_SHOW = 6;
 const AG_ICON = { claude_code: "✳", codex: "◎", antigravity: "▲", opencode: "◇" };
 function _ag() {
-  if (!state.ag) state.ag = { agents: [], open: JSON.parse(localStorage.getItem("ag_open") || "{}"), showAll: {}, active: null };
+  if (!state.ag) state.ag = { agents: [], loaded: false, open: JSON.parse(localStorage.getItem("ag_open") || "{}"), showAll: {}, active: null };
   return state.ag;
 }
 async function loadAgentChats() {
+  const ag = _ag();
   try {
     const r = await api("/api/agent-chats");
-    _ag().agents = r.agents || [];
+    ag.agents = r.agents || [];
+    ag.loaded = true;
   } catch (_) {
-    _ag().agents = [];
+    ag.agents = [];
   }
   renderAgentChats();
 }
@@ -2605,11 +2607,12 @@ function renderSidebarFilterUI() {
   const srcBox = $("sf-source-pills");
   if (srcBox) {
     srcBox.innerHTML = "";
-    const ag = _ag();
-    const importedAgents = (ag.agents || []).filter((a) => a.imported);
-    // Drop stale source selections if an agent was closed
-    const validIds = new Set(["blob", ...importedAgents.map((a) => a.id)]);
-    f.sources = f.sources.filter((id) => validIds.has(id));
+    const importedAgents = (state.ag?.agents || []).filter((a) => a.imported);
+    // Drop stale source selections only after agent chats have loaded
+    if (state.ag?.loaded) {
+      const validIds = new Set(["blob", ...importedAgents.map((a) => a.id)]);
+      f.sources = f.sources.filter((id) => validIds.has(id));
+    }
 
     const addPill = (id, label, iconHtml = "") => {
       const b = document.createElement("button");
@@ -2654,7 +2657,7 @@ function renderSidebarFilterUI() {
     if (_sfDateActive()) {
       chips.push({ label: _sfDateLabel(), clear: () => { f.date = "all"; f.dateFrom = ""; f.dateTo = ""; } });
     }
-    const agLabels = Object.fromEntries((_ag().agents || []).map((a) => [a.id, a.label]));
+    const agLabels = Object.fromEntries((state.ag?.agents || []).map((a) => [a.id, a.label]));
     for (const sid of f.sources) {
       const lbl = sid === "blob" ? window.t("sf_source_blob") : (agLabels[sid] || sid);
       chips.push({ label: lbl, clear: () => { f.sources = f.sources.filter((x) => x !== sid); } });
