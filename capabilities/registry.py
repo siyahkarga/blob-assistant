@@ -120,8 +120,9 @@ def tool_requires_approval(
     if tool_name == "schedule_contact_message" and sub_act in ("create", "resume"):
         if sub_act == "resume":
             return True, f"Resume timed message `{a.get('task_id', '')}`"
+        kind = "AI-generated timed message" if str(a.get("mode") or "").lower() == "ai" else "Fixed timed message"
         return True, (
-            f"Send timed message to `{a.get('name') or ''}` ({a.get('schedule', '')}): "
+            f"{kind} to `{a.get('name') or ''}` ({a.get('schedule', '')}): "
             f"{str(a.get('text', ''))[:160]}"
         )
 

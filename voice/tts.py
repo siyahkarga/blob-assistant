@@ -460,6 +460,7 @@ class TTSEngine:
         explicit = bool(engine and engine != "auto")
         candidates = await self._pick_engine_order(detected_lang, engine)
         ts = int(time.time() * 1000)
+        last_exc: Exception | None = None
 
         for eng in candidates:
             try:
@@ -469,21 +470,32 @@ class TTSEngine:
                     return final, eng
             except Exception as exc:
                 log.warning("TTS engine '%s' failed: %s", eng, exc)
-                if explicit:
-                    raise RuntimeError(f"{eng} hatası: {exc}") from exc
+                last_exc = exc
                 continue
 
+        if explicit and last_exc is not None:
+            raise RuntimeError(f"{candidates[-1]} error: {last_exc}") from last_exc
         return None, "failed"
 
     async def _pick_engine_order(self, lang: str, requested: str) -> list[str]:
-        if requested and requested != "auto":
-            # Backwards-compatible aliases (edge_tts removed -> local chatterbox)
-            if requested == "edge_tts":
-                return ["chatterbox"]
-            if requested == "fish_speech":
-                return ["fish_s1"] if _find_fish_s1_checkpoint() else ["fish_15"]
-            return [requested]
         probes = await self.probe_engines()
+        if requested and requested != "auto":
+            req = requested
+            if req == "edge_tts":
+                req = "chatterbox"
+            elif req == "fish_speech":
+                req = "fish_s1" if _find_fish_s1_checkpoint() else "fish_15"
+            if probes.get(req, {}).get("available"):
+                return [req]
+            # Requested engine is not installed in this environment: fall back cleanly to an installed local engine
+            fallbacks = [
+                n for n in ("piper", "chatterbox", "qwen3_tts", "fish_s1", "fish_15")
+                if n != req and probes.get(n, {}).get("available")
+            ]
+            if fallbacks:
+                log.info("TTS engine '%s' is not installed; falling back to '%s'", req, fallbacks[0])
+                return fallbacks
+            return [req]
         pref = settings.get("voice.tts_turkish_engine" if lang == "tr" else "voice.tts_multilingual_engine", "auto")
         if pref == "fish_speech":
             pref = "fish_s1"
@@ -493,7 +505,7 @@ class TTSEngine:
         if pref != "auto" and pref in base_list:
             base_list.remove(pref)
             base_list.insert(0, pref)
-        return [n for n in base_list if probes.get(n, {}).get("available")] or ["chatterbox"]
+        return [n for n in base_list if probes.get(n, {}).get("available")] or ["piper"]
 
     async def _run_engine(
         self, engine: str, text: str, lang: str, voice: str | None, ts: int

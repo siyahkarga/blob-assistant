@@ -536,6 +536,155 @@ class AppTests(unittest.TestCase):
         self.assertIn("schedule_contact_message", names)
         self.assertIn("schedule_task", names)
 
+    def test_21c_ai_contact_timed_message_and_signal_receipts(self):
+        from capabilities.contact_tools import schedule_contact_message
+        from capabilities.registry import tool_requires_approval
+        from channels.signal_adapter import SignalAdapter
+
+        rt, c = self.rt, self.client
+        person = c.post(
+            "/api/contacts",
+            json={"name": "Haber Kişisi", "channel": "signal", "external_id": "+491700000088"},
+            headers=ORIGIN,
+        ).json()
+        cid = person["id"]
+
+        # 1. Approval distinguishes AI vs Fixed
+        need, why = tool_requires_approval(
+            "schedule_contact_message",
+            {"action": "create", "name": "Haber Kişisi", "text": "Yeni Zelanda haberleri", "schedule": "every 15s", "mode": "ai"},
+            "auto",
+        )
+        self.assertTrue(need)
+        self.assertIn("AI-generated", why)
+
+        # 2. Create AI contact timed message at 15s via tool and run it through Scheduler
+        ctx = SimpleNamespace(db=rt.db, bus=rt.bus, persona_id="ass")
+        out = asyncio.run(
+            schedule_contact_message(
+                action="create",
+                name="Haber Kişisi",
+                text="Yeni Zelanda ile ilgili son önemli haberi özetle.",
+                schedule="every 15s",
+                mode="ai",
+                ctx=ctx,
+            )
+        )
+        self.assertIn("✅", out)
+        task = next(t for t in rt.db.list_scheduled_tasks() if t.get("deliver") == f"contacts:{cid}")
+        self.assertEqual(task["persona_id"], "ass")
+
+        # HTTP /api/schedules exposes mode="ai" and target_ids, and PATCH toggles mode cleanly
+        pub = next(x for x in c.get("/api/schedules").json()["tasks"] if x["id"] == task["id"])
+        self.assertEqual(pub["mode"], "ai")
+        self.assertEqual(pub["target_ids"], [cid])
+        sw = c.patch(f"/api/schedules/{task['id']}", json={"mode": "static"}, headers=ORIGIN).json()
+        self.assertEqual(sw["mode"], "static")
+        self.assertEqual(sw["persona_id"], "msg")
+        sw2 = c.patch(f"/api/schedules/{task['id']}", json={"mode": "ai"}, headers=ORIGIN).json()
+        self.assertEqual(sw2["mode"], "ai")
+        self.assertEqual(sw2["persona_id"], "ass")
+
+        # Run AI contact task via Scheduler: Assistant generates fresh reply and Scheduler delivers it to contact!
+        delivered = []
+
+        async def fake_send_outbound(msg, *, contact_id=None, sender_role="agent"):
+            delivered.append((contact_id, sender_role, msg.text))
+            return True
+
+        async def fake_start_chat_run(*, persona, text, session_id, **kw):
+            self.assertEqual(persona.id, "ass")
+            self.assertIn("SCHEDULED AI MESSAGE", text)
+            rid = "run_ai_contact"
+            rt._live_runs[rid] = {"persona_id": persona.id, "session_id": session_id}
+
+            async def done():
+                await asyncio.sleep(0.1)
+                rt.db.add_message(
+                    scope=rt.db.persona_scope(persona.id, session_id),
+                    channel="web",
+                    sender_role="assistant",
+                    content="Yeni Zelanda'da bugün yenilenebilir enerji rekoru kırıldı.",
+                )
+                rt._live_runs.pop(rid, None)
+
+            asyncio.get_running_loop().create_task(done())
+            return rid
+
+        orig_start, orig_send, orig_prob = rt.start_chat_run, rt.channels.send_outbound, rt.channels.send_problem
+        rt.start_chat_run = fake_start_chat_run
+        rt.channels.send_outbound = fake_send_outbound
+        rt.channels.send_problem = lambda _ch: ""
+        try:
+            async def run_it():
+                rt.scheduler.run_now(task["id"])
+                for _ in range(80):
+                    await asyncio.sleep(0.1)
+                    if not rt.scheduler.is_running(task["id"]):
+                        break
+
+            asyncio.run(run_it())
+            self.assertEqual(len(delivered), 1)
+            self.assertEqual(delivered[0][0], cid)
+            self.assertEqual(delivered[0][1], "agent")
+            self.assertIn("yenilenebilir enerji", delivered[0][2])
+        finally:
+            rt.start_chat_run, rt.channels.send_outbound, rt.channels.send_problem = orig_start, orig_send, orig_prob
+
+        # 3. Signal receipts (sent -> delivered -> read) and typing events
+        ad = SignalAdapter()
+        rcpt_ev = ad._parse_event({
+            "method": "receive",
+            "params": {"envelope": {
+                "sourceNumber": "+491700000088",
+                "receiptMessage": {"isDelivery": True, "isRead": False, "timestamps": [1797111000000]},
+            }},
+        })
+        self.assertEqual(rcpt_ev, {
+            "channel": "signal", "kind": "receipt", "external_id": "+491700000088",
+            "status": "delivered", "timestamps": [1797111000000],
+        })
+        read_ev = ad._parse_event({
+            "method": "receive",
+            "params": {"envelope": {
+                "sourceNumber": "+491700000088",
+                "receiptMessage": {"isDelivery": False, "isRead": True, "timestamps": [1797111000000]},
+            }},
+        })
+        self.assertEqual(read_ev["status"], "read")
+        typing_ev = ad._parse_event({
+            "method": "receive",
+            "params": {"envelope": {
+                "sourceNumber": "+491700000088",
+                "typingMessage": {"action": "STARTED", "timestamp": 1797111001000},
+            }},
+        })
+        self.assertEqual(typing_ev, {
+            "channel": "signal", "kind": "typing", "external_id": "+491700000088", "typing": True,
+        })
+
+        saved = rt.db.add_message(
+            scope=rt.db.contact_scope(cid),
+            channel="signal",
+            sender_role="owner",
+            content="Selam",
+            meta={"signal_ts": 1797111000000, "status": "sent"},
+        )
+        asyncio.run(rt.channels.handle_channel_event(rcpt_ev))
+        m1 = rt.db.get_recent_messages(rt.db.contact_scope(cid), limit=5)[-1]
+        self.assertEqual(m1["meta"]["status"], "delivered")
+        asyncio.run(rt.channels.handle_channel_event(read_ev))
+        m2 = rt.db.get_recent_messages(rt.db.contact_scope(cid), limit=5)[-1]
+        self.assertEqual(m2["meta"]["status"], "read")
+        # Never downgrades read -> delivered
+        asyncio.run(rt.channels.handle_channel_event(rcpt_ev))
+        m3 = rt.db.get_recent_messages(rt.db.contact_scope(cid), limit=5)[-1]
+        self.assertEqual(m3["meta"]["status"], "read")
+        self.assertEqual(m3["id"], saved["id"])
+
+        c.delete(f"/api/schedules/{task['id']}", headers=ORIGIN)
+        c.delete(f"/api/contacts/{cid}", headers=ORIGIN)
+
     def test_22_scheduled_run_and_delivery(self):
         rt = self.rt
         sent: list = []

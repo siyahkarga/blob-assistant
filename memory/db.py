@@ -1510,6 +1510,59 @@ class MemoryDB:
         rows.reverse()
         return [self._hydrate_message(r) for r in rows]
 
+    def find_contact_id_by_identity(self, channel: str, external_id: str) -> str | None:
+        ext = (external_id or "").strip()
+        if not ext:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT contact_id FROM contact_identities WHERE channel=? AND external_id=? LIMIT 1",
+                (channel, ext),
+            ).fetchone()
+            if not row:
+                row = self._conn.execute(
+                    "SELECT contact_id FROM contact_identities WHERE external_id=? LIMIT 1",
+                    (ext,),
+                ).fetchone()
+        return str(row["contact_id"]) if row else None
+
+    def update_contact_message_receipts(
+        self, contact_id: str, signal_timestamps: list[int], status: str
+    ) -> list[str]:
+        """Upgrade outbound message receipt status (`sent` -> `delivered` -> `read`) by Signal timestamp."""
+        rank = {"": 0, "sent": 1, "delivered": 2, "read": 3}
+        target_rank = rank.get(status, 0)
+        ts_set = {int(t) for t in signal_timestamps if t}
+        if not target_rank or not ts_set:
+            return []
+        scope = self.contact_scope(contact_id)
+        updated_ids: list[str] = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, meta_json FROM messages WHERE scope=? AND sender_role != 'contact' "
+                "ORDER BY created_ts DESC LIMIT 200",
+                (scope,),
+            ).fetchall()
+            for r in rows:
+                try:
+                    meta = json.loads(r["meta_json"] or "{}")
+                except Exception:
+                    meta = {}
+                mts = int(meta.get("signal_ts") or 0)
+                if mts not in ts_set:
+                    continue
+                cur_rank = rank.get(str(meta.get("status") or ""), 0)
+                if target_rank > cur_rank:
+                    meta["status"] = status
+                    self._conn.execute(
+                        "UPDATE messages SET meta_json=? WHERE id=?",
+                        (json.dumps(meta, ensure_ascii=False), r["id"]),
+                    )
+                    updated_ids.append(r["id"])
+            if updated_ids:
+                self._conn.commit()
+        return updated_ids
+
     def clear_scope_messages(self, scope: str) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM messages WHERE scope=?", (scope,))

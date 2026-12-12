@@ -239,8 +239,11 @@ function _clampPopup(ov) {
   const ax = Number(ov.dataset.ax), ay = Number(ov.dataset.ay);
   const vw = window.innerWidth, vh = window.innerHeight, m = 12;
   const r = card.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  if (r.width > vw - 2 * m || r.height > vh - 2 * m) {
+  // Use unscaled offset dimensions so popupNear's initial scale(0.96) cannot under-measure and clip the right edge!
+  const w = Math.max(card.offsetWidth || 0, Math.ceil(r.width || 0));
+  const h = Math.max(card.offsetHeight || 0, Math.ceil(r.height || 0));
+  if (!w || !h) return;
+  if (w > vw - 2 * m || h > vh - 2 * m) {
     // Too big to sit beside the button: keep it in the middle (still without the dark veil)
     ov.classList.remove("anchored");
     ov.classList.add("light");
@@ -249,10 +252,10 @@ function _clampPopup(ov) {
   }
   // Centred on the spot you pressed, so it sits right where the button was (the confirm button itself lands
   // away from the pointer, so a double click cannot confirm by accident)
-  let left = ax - r.width / 2;
-  let top = ay - r.height / 2;
-  left = Math.max(m, Math.min(left, vw - r.width - m));
-  top = Math.max(m, Math.min(top, vh - r.height - m));
+  let left = ax - w / 2;
+  let top = ay - h / 2;
+  left = Math.max(m, Math.min(left, vw - w - m));
+  top = Math.max(m, Math.min(top, vh - h - m));
   card.style.left = `${Math.round(left)}px`;
   card.style.top = `${Math.round(top)}px`;
   card.style.transformOrigin = `${Math.round(ax - left)}px ${Math.round(ay - top)}px`;
@@ -269,6 +272,7 @@ function _placePopup(ov) {
   ov.dataset.ay = String(_lastPoint.y);
   ov.classList.add("anchored");
   _clampPopup(ov);
+  requestAnimationFrame(() => { if (ov.isConnected && ov.classList.contains("anchored")) _clampPopup(ov); });
   if (_popupResize) _popupResize.observe(card);
 }
 // Popups that must be answered (an agent asking for approval, a password or PIN) do not close on a click beside them
@@ -3268,6 +3272,7 @@ function _agRenderMessages(box, messages, agent, cid, label) {
       if (t.scrollHeight > t.clientHeight + 4) t.parentElement.querySelector(".ag-more")?.classList.remove("hidden");
     });
     box.scrollTop = box.scrollHeight;
+    _updateScrollNavPair(box, $("ag-scroll-top-btn"), $("ag-scroll-bottom-btn"));
   });
 }
 
@@ -6055,6 +6060,10 @@ function handleLiveEvent(evt) {
   } else if (type === "schedule_updated") {
     refreshScheduledTasksCache();
     if (state.activeSettingsTab === "schedules" && $("stab-schedules")?.classList.contains("active")) loadSchedules();
+  } else if (type === "contact_receipt") {
+    applyContactReceiptEvent(data);
+  } else if (type === "contact_typing") {
+    applyContactTypingEvent(data);
   } else if (type === "agent_chats_updated") {
     loadAgentChats();
   } else if (type === "session_updated") {
@@ -7595,12 +7604,155 @@ function scrollChatBottom(instant = false) {
   updateScrollBottomBtn();
 }
 
+function _updateScrollNavPair(box, topBtn, bottomBtn) {
+  if (!box) return;
+  const distBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+  if (topBtn) topBtn.classList.toggle("hidden", box.scrollTop <= 140);
+  if (bottomBtn) bottomBtn.classList.toggle("hidden", distBottom <= 140);
+}
+
 function updateScrollBottomBtn() {
-  const box = $("chat-messages");
-  const btn = $("scroll-bottom-btn");
-  if (!box || !btn) return;
-  const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-  btn.classList.toggle("hidden", dist <= 130);
+  _updateScrollNavPair($("chat-messages"), $("scroll-top-btn"), $("scroll-bottom-btn"));
+}
+
+function _bindScrollNav(box, topBtn, bottomBtn) {
+  if (!box) return;
+  const sync = () => _updateScrollNavPair(box, topBtn, bottomBtn);
+  if (topBtn) topBtn.onclick = () => { box.scrollTo({ top: 0, behavior: "smooth" }); };
+  if (bottomBtn) bottomBtn.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }); };
+  box.addEventListener("scroll", sync, { passive: true });
+  sync();
+  return sync;
+}
+
+/* ── Universal In-Chat Search (Project/Standalone Chats, Contact Chats, Imported Agent Chats) ─ */
+
+function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-text, .ag-msg-body, .msg-text") {
+  if (!barEl || !containerEl) return null;
+  let marks = [];
+  let idx = -1;
+
+  const clearMarks = () => {
+    for (const m of containerEl.querySelectorAll("mark.chat-find-hl")) {
+      const parent = m.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(m.textContent || ""), m);
+      parent.normalize();
+    }
+    marks = [];
+    idx = -1;
+  };
+
+  barEl.innerHTML = `
+    <span class="chat-find-ico" aria-hidden="true">🔍</span>
+    <input class="chat-find-input" type="search" autocomplete="off" spellcheck="false" />
+    <span class="chat-find-count muted small"></span>
+    <button class="chat-find-btn chat-find-prev" type="button">▲</button>
+    <button class="chat-find-btn chat-find-next" type="button">▼</button>
+    <button class="chat-find-btn chat-find-close" type="button">✕</button>`;
+  const input = barEl.querySelector(".chat-find-input");
+  const countEl = barEl.querySelector(".chat-find-count");
+  const prevBtn = barEl.querySelector(".chat-find-prev");
+  const nextBtn = barEl.querySelector(".chat-find-next");
+  const closeBtn = barEl.querySelector(".chat-find-close");
+
+  const syncLabels = () => {
+    input.placeholder = window.t("chat_find_ph");
+    prevBtn.title = window.t("chat_find_prev");
+    nextBtn.title = window.t("chat_find_next");
+    closeBtn.title = window.t("close");
+  };
+  syncLabels();
+
+  const jumpTo = (nextIdx) => {
+    if (!marks.length) {
+      idx = -1;
+      countEl.textContent = input.value.trim() ? window.t("chat_find_none") : "";
+      return;
+    }
+    marks.forEach((m) => m.classList.remove("current"));
+    idx = ((nextIdx % marks.length) + marks.length) % marks.length;
+    const cur = marks[idx];
+    cur.classList.add("current");
+    cur.scrollIntoView({ behavior: "smooth", block: "center" });
+    countEl.textContent = `${idx + 1} / ${marks.length}`;
+  };
+
+  const runSearch = () => {
+    clearMarks();
+    const raw = input.value.trim();
+    const needle = _sidebarNorm(raw);
+    if (!needle) { countEl.textContent = ""; return; }
+    const roots = [...containerEl.querySelectorAll(textSelectors)];
+    const targets = roots.length ? roots : [containerEl];
+    for (const root of targets) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      let n;
+      while ((n = walker.nextNode())) {
+        if (!n.nodeValue || !n.nodeValue.trim()) continue;
+        if (n.parentElement && n.parentElement.closest("script, style, button, .chat-find-bar")) continue;
+        nodes.push(n);
+      }
+      for (const tn of nodes) {
+        const str = tn.nodeValue;
+        const chars = Array.from(str);
+        let norm = "";
+        const map = [];
+        for (let i = 0; i < chars.length; i++) {
+          const piece = _sidebarNorm(chars[i]);
+          for (let k = 0; k < piece.length; k++) { norm += piece[k]; map.push(i); }
+        }
+        const ranges = [];
+        let from = 0;
+        while (from < norm.length) {
+          const hit = norm.indexOf(needle, from);
+          if (hit < 0) break;
+          ranges.push([map[hit], map[hit + needle.length - 1] + 1]);
+          from = hit + needle.length;
+        }
+        if (!ranges.length) continue;
+        const frag = document.createDocumentFragment();
+        let pos = 0;
+        for (const [s, e] of ranges) {
+          if (s > pos) frag.appendChild(document.createTextNode(chars.slice(pos, s).join("")));
+          const mk = document.createElement("mark");
+          mk.className = "chat-find-hl";
+          mk.textContent = chars.slice(s, e).join("");
+          frag.appendChild(mk);
+          marks.push(mk);
+          pos = e;
+        }
+        if (pos < chars.length) frag.appendChild(document.createTextNode(chars.slice(pos).join("")));
+        tn.parentNode?.replaceChild(frag, tn);
+      }
+    }
+    jumpTo(0);
+  };
+
+  const open = () => {
+    syncLabels();
+    barEl.classList.remove("hidden");
+    input.focus();
+    input.select();
+    if (input.value.trim()) runSearch();
+  };
+  const close = () => {
+    clearMarks();
+    input.value = "";
+    countEl.textContent = "";
+    barEl.classList.add("hidden");
+  };
+
+  input.oninput = runSearch;
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); jumpTo(idx + (e.shiftKey ? -1 : 1)); }
+    else if (e.key === "Escape") { e.preventDefault(); close(); }
+  };
+  prevBtn.onclick = () => jumpTo(idx - 1);
+  nextBtn.onclick = () => jumpTo(idx + 1);
+  closeBtn.onclick = close;
+  return { open, close, clear: clearMarks, syncLabels, isOpen: () => !barEl.classList.contains("hidden") };
 }
 
 /* ── Right-Edge Conversation Turn Minimap (Screenshots #6 & #7) ─ */
@@ -7800,7 +7952,7 @@ function attachAssistantFooter(plainEl, text, createdAt = null, autoplay = false
     activeStreamStopper = stopPlayback;
     activeStreamReplayer = startStreamingPlayback;
 
-    const eng = normalizeTtsEngine($("global-tts-engine")?.value || "chatterbox");
+    const eng = normalizeTtsEngine($("global-tts-engine")?.value || "auto");
     const activePersona = state.personas.find((x) => x.id === state.activePersonaId);
     const activeVoice = $("global-voice-profile")?.value || activePersona?.tts_voice || null;
     const chosenLang = $("global-language")?.value || "auto";
@@ -8287,7 +8439,7 @@ async function sendChatMessage(sttLang = null) {
   rebuildChatMediaRail();
 
   const wantsVoice = $("voice-reply-toggle").checked;
-  const ttsEngine = $("global-tts-engine")?.value || "chatterbox";
+  const ttsEngine = $("global-tts-engine")?.value || "auto";
   const lang = $("global-language")?.value || "auto";
   const imagePath = imgAtts[0]?.path || null;
   const imagePaths = imgAtts.map((a) => a.path);
@@ -8454,6 +8606,7 @@ async function refreshScheduledTasksCache() {
     return;
   }
   renderSidebarContacts();
+  renderSidebarActions();
   renderContactsList();
   refreshOpenContactTimedPanel();
   if (typeof state._qaRefreshTimed === "function") state._qaRefreshTimed();
@@ -8461,15 +8614,169 @@ async function refreshScheduledTasksCache() {
 
 function contactTimedMessages(cid) {
   return (state.scheduledTasks || []).filter(
-    (t) => t.persona_id === "msg" && Array.isArray(t.target_ids) && t.target_ids.includes(cid)
+    (t) => Array.isArray(t.target_ids) && t.target_ids.includes(cid)
   );
 }
 
 function contactsTimedMessages(ids) {
   const set = new Set(ids || []);
   return (state.scheduledTasks || []).filter(
-    (t) => t.persona_id === "msg" && Array.isArray(t.target_ids) && t.target_ids.some((id) => set.has(id))
+    (t) => Array.isArray(t.target_ids) && t.target_ids.some((id) => set.has(id))
   );
+}
+
+function renderSidebarActions() {
+  const list = $("sidebar-actions-list");
+  if (!list) return;
+  const tasks = [...(state.scheduledTasks || [])].sort((a, b) => (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0));
+  const activeCount = tasks.filter((t) => t.enabled).length;
+  const badge = $("sidebar-actions-badge");
+  if (badge) {
+    badge.textContent = String(activeCount);
+    badge.classList.toggle("hidden", activeCount === 0);
+  }
+  list.innerHTML = "";
+  if (!tasks.length) {
+    const empty = document.createElement("button");
+    empty.type = "button";
+    empty.className = "sb-contact-row";
+    empty.innerHTML = `<span class="muted small">${escapeHtml(window.t("nav_actions_empty"))} →</span>`;
+    empty.onclick = () => { switchView("settings"); switchSettingsTab("schedules"); };
+    list.appendChild(empty);
+    return;
+  }
+  for (const t of tasks.slice(0, 6)) {
+    const isContact = Array.isArray(t.target_ids) && t.target_ids.length > 0;
+    const isAi = t.mode === "ai" || t.persona_id !== "msg";
+    const row = document.createElement("div");
+    row.className = `sb-action-row ${t.enabled ? "" : "paused"}`;
+    row.title = `${t.name} · ${t.schedule_text || t.schedule}\n${t.prompt || ""}`;
+    row.innerHTML = `
+      <span class="sb-action-main">
+        <span class="sb-action-title">
+          <span class="sb-action-dot ${t.enabled ? "on" : "off"}"></span>
+          <span class="sb-action-ico">${isAi ? "🤖" : "⏰"}</span>
+          <span class="sb-action-name"></span>
+        </span>
+        <span class="sb-action-sub muted small"></span>
+      </span>
+      <span class="sb-action-btns"></span>`;
+    const cleanName = String(t.name || "").replace(/^(?:✉️|🤖)\s*/, "");
+    row.querySelector(".sb-action-name").textContent = cleanName || t.name;
+    row.querySelector(".sb-action-sub").textContent = `${t.schedule_text || t.schedule} · ${(t.prompt || "").slice(0, 40)}`;
+    const btns = row.querySelector(".sb-action-btns");
+    const mk = (txt, tip, fn, cls = "sb-act-btn") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = txt;
+      b.title = tip;
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        b.disabled = true;
+        try { await fn(); await refreshScheduledTasksCache(); }
+        catch (err) { uiToast(err.message || String(err), "error", 5000); }
+        b.disabled = false;
+      };
+      btns.appendChild(b);
+    };
+    mk(
+      t.enabled ? "⏸" : "▶",
+      t.enabled ? window.t("sch_pause") : window.t("sch_resume"),
+      () => api(`/api/schedules/${encodeURIComponent(t.id)}`, { method: "PATCH", body: { enabled: !t.enabled } }),
+    );
+    if (isContact) {
+      mk("✎", window.t("ct_timed_edit"), () => openEditTimedMessageModal(t));
+    }
+    mk("🗑", window.t("sch_delete"), async () => {
+      if (!(await uiConfirm(window.t("sch_delete_confirm").replace("{name}", t.name), { title: window.t("sch_delete"), danger: true, icon: "⏰" }))) return;
+      await api(`/api/schedules/${encodeURIComponent(t.id)}`, { method: "DELETE" });
+    }, "sb-act-btn danger");
+    row.onclick = async () => {
+      if (isContact && t.target_ids[0]) {
+        switchView("inbox");
+        await selectContact(t.target_ids[0]);
+      } else {
+        switchView("settings");
+        switchSettingsTab("schedules");
+      }
+    };
+    list.appendChild(row);
+  }
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = "sb-contact-row sb-contact-all";
+  allBtn.innerHTML = `<span class="muted small">${escapeHtml(window.t("nav_actions_all").replace("{n}", tasks.length))} →</span>`;
+  allBtn.onclick = () => { switchView("settings"); switchSettingsTab("schedules"); };
+  list.appendChild(allBtn);
+}
+
+function _tickHtml(status) {
+  if (status === "read") return `<span class="ib-tick read" title="${escapeHtml(window.t("ct_status_read"))}">✓✓</span>`;
+  if (status === "delivered") return `<span class="ib-tick delivered" title="${escapeHtml(window.t("ct_status_delivered"))}">✓✓</span>`;
+  if (status === "sent") return `<span class="ib-tick sent" title="${escapeHtml(window.t("ct_status_sent"))}">✓</span>`;
+  return "";
+}
+
+function applyContactReceiptEvent(data) {
+  const cid = data?.contact_id;
+  const ids = new Set(data?.message_ids || []);
+  const status = data?.status || "";
+  if (!cid || !ids.size || !status) return;
+  if (state.selectedContactId !== cid) return;
+  const list = $("inbox-msgs");
+  if (!list) return;
+  for (const id of ids) {
+    const el = list.querySelector(`.ib-msg[data-msg-id="${CSS.escape(id)}"] .ib-tick`);
+    if (el) {
+      el.className = `ib-tick ${status}`;
+      el.textContent = status === "sent" ? "✓" : "✓✓";
+      el.title = window.t(`ct_status_${status}`);
+    }
+  }
+}
+
+function applyContactTypingEvent(data) {
+  const cid = data?.contact_id;
+  if (!cid) return;
+  if (!state.contactTyping) state.contactTyping = {};
+  if (!state._typingTimers) state._typingTimers = {};
+  clearTimeout(state._typingTimers[cid]);
+  const isTyping = Boolean(data?.typing);
+  if (isTyping) {
+    state.contactTyping[cid] = true;
+    state._typingTimers[cid] = setTimeout(() => {
+      delete state.contactTyping[cid];
+      _syncContactTypingUI(cid);
+    }, 15000);
+  } else {
+    delete state.contactTyping[cid];
+  }
+  _syncContactTypingUI(cid);
+}
+
+function _syncContactTypingUI(cid) {
+  const isTyping = Boolean(state.contactTyping?.[cid]);
+  if (state.selectedContactId === cid) {
+    const hdr = $("cd-typing");
+    if (hdr) {
+      hdr.textContent = isTyping ? `· ${window.t("ct_typing")}` : "";
+      hdr.classList.toggle("hidden", !isTyping);
+    }
+    const row = $("ib-typing-row");
+    if (row) {
+      row.classList.toggle("hidden", !isTyping);
+      const lbl = row.querySelector(".ib-typing-label");
+      if (lbl) lbl.textContent = window.t("ct_typing");
+      if (isTyping) {
+        const list = $("inbox-msgs");
+        if (list && list.scrollHeight - list.scrollTop - list.clientHeight < 180) {
+          list.scrollTop = list.scrollHeight;
+        }
+      }
+    }
+  }
+  if (state.activeView === "inbox") renderContactsList();
 }
 
 /* ── Contacts: shared helpers ── */
@@ -8809,7 +9116,14 @@ function renderContactsList() {
       main.querySelector(".ct-name").after(chGlyphs(c));
     }
     main.querySelector(".ct-time").textContent = ctTime((c.last && c.last.ts) || c.last_message_at);
-    main.querySelector(".ct-preview").textContent = ctPreview(c);
+    const prevEl = main.querySelector(".ct-preview");
+    if (state.contactTyping?.[c.id]) {
+      prevEl.textContent = window.t("ct_typing");
+      prevEl.classList.add("typing");
+    } else {
+      prevEl.textContent = ctPreview(c);
+      prevEl.classList.remove("typing");
+    }
     const more = main.querySelector(".ct-more");
     more.textContent = "⋯";
     more.title = window.t("ct_more");
@@ -9055,6 +9369,30 @@ function _populateScheduleControls(ctrls, sched) {
   }
 }
 
+function _buildTimedModeSeg(initialMode = "static", onChange = null) {
+  const wrap = document.createElement("div");
+  wrap.className = "qa-mode-toggle";
+  let cur = initialMode === "ai" ? "ai" : "static";
+  const bStatic = document.createElement("button");
+  bStatic.type = "button";
+  bStatic.className = `qa-mode-opt ${cur === "static" ? "active" : ""}`;
+  bStatic.textContent = `⏰ ${window.t("qa_timed_mode_static")}`;
+  const bAi = document.createElement("button");
+  bAi.type = "button";
+  bAi.className = `qa-mode-opt ${cur === "ai" ? "active" : ""}`;
+  bAi.textContent = `🤖 ${window.t("qa_timed_mode_ai")}`;
+  const setMode = (m) => {
+    cur = m === "ai" ? "ai" : "static";
+    bStatic.classList.toggle("active", cur === "static");
+    bAi.classList.toggle("active", cur === "ai");
+    if (typeof onChange === "function") onChange(cur);
+  };
+  bStatic.onclick = () => setMode("static");
+  bAi.onclick = () => setMode("ai");
+  wrap.append(bStatic, bAi);
+  return { el: wrap, getMode: () => cur, setMode };
+}
+
 function openEditTimedMessageModal(task, onSaved = null) {
   document.getElementById("qa-edit-timed-modal")?.remove();
   const ov = document.createElement("div");
@@ -9081,10 +9419,18 @@ function openEditTimedMessageModal(task, onSaved = null) {
   body.className = "qa-body";
   const pane = document.createElement("div");
   pane.className = "qa-pane";
-  pane.innerHTML = `<textarea class="qa-text" rows="3"></textarea><div class="qa-row qa-when"></div><div class="qa-row"><button class="btn-primary small qa-go"></button><button class="btn-ghost small qa-cancel"></button></div>`;
+  const initMode = (task.mode === "ai" || task.persona_id !== "msg") ? "ai" : "static";
+  pane.innerHTML = `<div class="qa-mode-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea><div class="qa-row qa-when"></div><div class="qa-row"><button class="btn-primary small qa-go"></button><button class="btn-ghost small qa-cancel"></button></div>`;
+  const helpEl = pane.querySelector(".qa-help");
   const ta = pane.querySelector(".qa-text");
   ta.value = task.prompt || "";
-  ta.placeholder = window.t("qa_msg_ph");
+  const syncModeUI = (m) => {
+    helpEl.textContent = m === "ai" ? window.t("qa_timed_ai_help") : window.t("qa_timed_help");
+    ta.placeholder = m === "ai" ? window.t("qa_timed_ai_ph") : window.t("qa_msg_ph");
+  };
+  const modeSeg = _buildTimedModeSeg(initMode, syncModeUI);
+  pane.querySelector(".qa-mode-slot").appendChild(modeSeg.el);
+  syncModeUI(initMode);
   const ctrls = _buildScheduleControls(pane.querySelector(".qa-when"));
   _populateScheduleControls(ctrls, task.schedule);
   const saveBtn = pane.querySelector(".qa-go");
@@ -9100,7 +9446,7 @@ function openEditTimedMessageModal(task, onSaved = null) {
     try { schedule = _scheduleFrom(pane); } catch (err) { uiToast(err.message, "error", 4000); return; }
     saveBtn.disabled = true;
     try {
-      await api(`/api/schedules/${encodeURIComponent(task.id)}`, { method: "PATCH", body: { prompt, schedule } });
+      await api(`/api/schedules/${encodeURIComponent(task.id)}`, { method: "PATCH", body: { prompt, schedule, mode: modeSeg.getMode() } });
       uiToast(window.t("ct_timed_saved"), "success", 3000);
       ov.remove();
       await refreshScheduledTasksCache();
@@ -9122,15 +9468,20 @@ function _renderTimedMessageList(container, tasks, { onChanged = null } = {}) {
   for (const t of tasks) {
     const row = document.createElement("div");
     row.className = `cd-timed-row ${t.enabled ? "" : "paused"}`;
+    const isAi = t.mode === "ai" || t.persona_id !== "msg";
     const isShort = /\b\d+\s*s\b|seconds/i.test(`${t.schedule || ""} ${t.schedule_text || ""}`);
     const nextTxt = t.enabled
       ? `${window.t("ct_timed_next")}: ${_schFmt(t.next_run_ts, isShort)}`
       : window.t("ct_timed_paused");
     const statusLabel = t.enabled ? window.t("ct_timed_active") : window.t("ct_timed_paused");
+    const modeBadge = isAi
+      ? `<span class="cd-timed-mode ai">🤖 ${escapeHtml(window.t("ct_timed_badge_ai"))}</span>`
+      : `<span class="cd-timed-mode fixed">⏰ ${escapeHtml(window.t("ct_timed_badge_fixed"))}</span>`;
     row.innerHTML = `
       <div class="cd-timed-main">
         <div class="cd-timed-top">
           <span class="cd-timed-pill ${t.enabled ? "active" : "paused"}">${escapeHtml(statusLabel)}</span>
+          ${modeBadge}
           <span class="cd-timed-when"></span>
           <span class="cd-timed-next muted small"></span>
         </div>
@@ -9275,15 +9626,21 @@ function openPeopleActions(ids, group = null, initialTab = "task") {
     goMsg.disabled = false;
   };
 
-  // Timed message (no AI: the text goes out word for word)
+  // Timed message (supports both fixed text and AI-generated dynamic messages!)
   const tTime = addTab("timed", `⏰ ${window.t("qa_timed")}`);
-  tTime.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
+  tTime.p.innerHTML = `<div class="qa-mode-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
     <div class="qa-row qa-when"></div>
     <div class="qa-row"><button class="btn-primary small qa-go"></button></div>
     <div class="qa-timed-existing hidden"><div class="qa-timed-existing-title small muted"></div><div class="qa-timed-existing-list"></div></div>`;
-  tTime.p.querySelector(".qa-help").textContent = window.t("qa_timed_help");
+  const tHelp = tTime.p.querySelector(".qa-help");
   const timedText = tTime.p.querySelector(".qa-text");
-  timedText.placeholder = window.t("qa_msg_ph");
+  const syncTimedModeUI = (m) => {
+    tHelp.textContent = m === "ai" ? window.t("qa_timed_ai_help") : window.t("qa_timed_help");
+    timedText.placeholder = m === "ai" ? window.t("qa_timed_ai_ph") : window.t("qa_msg_ph");
+  };
+  const tModeSeg = _buildTimedModeSeg("static", syncTimedModeUI);
+  tTime.p.querySelector(".qa-mode-slot").appendChild(tModeSeg.el);
+  syncTimedModeUI("static");
   const tCtrls = _buildScheduleControls(tTime.p.querySelector(".qa-when"));
   const { rep, wd, dateIn, timeIn } = tCtrls;
   const existingWrap = tTime.p.querySelector(".qa-timed-existing");
@@ -9308,7 +9665,7 @@ function openPeopleActions(ids, group = null, initialTab = "task") {
     try { schedule = _scheduleFrom(tTime.p); } catch (err) { uiToast(err.message, "error", 4000); return; }
     goTime.disabled = true;
     try {
-      const t = await api("/api/contacts/timed-message", { method: "POST", body: { ids, text, schedule } });
+      const t = await api("/api/contacts/timed-message", { method: "POST", body: { ids, text, schedule, mode: tModeSeg.getMode() } });
       const when = rep.value === "every"
         ? (t.schedule_text || schedule)
         : [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", timeIn.value].filter(Boolean).join(" · ");
@@ -9501,6 +9858,11 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     names.querySelector(".cd-name").textContent = contact.name;
     const sub = names.querySelector(".cd-sub");
     for (const ch of _ctChannels(contact)) { const it = document.createElement("span"); it.className = "cd-ch"; it.appendChild(chIcon(ch, 13)); it.append(CT_CHANNEL_LABEL[ch] || ch); sub.appendChild(it); }
+    const typingEl = document.createElement("span");
+    typingEl.id = "cd-typing";
+    typingEl.className = `cd-typing ${state.contactTyping?.[contact.id] ? "" : "hidden"}`;
+    typingEl.textContent = state.contactTyping?.[contact.id] ? `· ${window.t("ct_typing")}` : "";
+    sub.appendChild(typingEl);
     who.appendChild(names);
     who.classList.add("clickable");
     who.title = window.t("qa_open_hint");
@@ -9508,6 +9870,13 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     h.appendChild(who);
     const right = document.createElement("div");
     right.className = "cd-right";
+    const findBtn = document.createElement("button");
+    findBtn.type = "button";
+    findBtn.className = "btn-ghost small cd-find";
+    findBtn.textContent = "🔍";
+    findBtn.title = window.t("chat_find_btn");
+    findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.open(); };
+    right.appendChild(findBtn);
     right.appendChild(_ctModeControl(contact));
     const more = document.createElement("button");
     more.className = "btn-ghost small cd-more";
@@ -9554,10 +9923,23 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     box.appendChild(help());
     box.appendChild(_buildContactTimedSection(contact));
     box.appendChild(notes());
-    const msgs = document.createElement("div");
-    msgs.id = "inbox-msgs";
-    msgs.className = "chat-messages ib-list";
-    box.appendChild(msgs);
+    const streamWrap = document.createElement("div");
+    streamWrap.className = "ib-stream-wrap";
+    streamWrap.innerHTML = `
+      <div id="ib-find-bar" class="chat-find-bar hidden" role="search"></div>
+      <div id="inbox-msgs" class="chat-messages ib-list"></div>
+      <div class="scroll-nav-stack">
+        <button id="ib-scroll-top-btn" class="scroll-nav-btn hidden" type="button" title="${escapeHtml(window.t("scroll_top"))}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+        </button>
+        <button id="ib-scroll-bottom-btn" class="scroll-nav-btn hidden" type="button" title="${escapeHtml(window.t("scroll_bottom"))}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+        </button>
+      </div>`;
+    box.appendChild(streamWrap);
+    const msgs = $("inbox-msgs");
+    state._inboxFinder = createChatFinder($("ib-find-bar"), msgs, ".ib-text");
+    state._syncInboxScrollNav = _bindScrollNav(msgs, $("ib-scroll-top-btn"), $("ib-scroll-bottom-btn"));
     const comp = document.createElement("div");
     comp.className = "ib-composer";
     comp.innerHTML = `
@@ -9649,7 +10031,13 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     const list = await api(`/api/contacts/${contact.id}/messages`);
     msgs.innerHTML = "";
     for (const m of list) appendInboxMessage(m, contact.id);
+    const typingRow = document.createElement("div");
+    typingRow.id = "ib-typing-row";
+    typingRow.className = `ib-msg theirs ib-typing-bubble ${state.contactTyping?.[contact.id] ? "" : "hidden"}`;
+    typingRow.innerHTML = `<span class="ib-typing-dots"><span></span><span></span><span></span></span><span class="ib-typing-label small muted">${escapeHtml(window.t("ct_typing"))}</span>`;
+    msgs.appendChild(typingRow);
     msgs.scrollTop = msgs.scrollHeight;
+    if (typeof state._syncInboxScrollNav === "function") state._syncInboxScrollNav();
   } else {
     // Refresh only the header, timed messages, help and notes (the messages and what you are typing stay)
     const oldHead = $("cd-head");
@@ -9676,6 +10064,7 @@ function appendInboxMessage(m, cid = state.selectedContactId) {
   const mine = m.sender_role !== "contact";
   const div = document.createElement("div");
   div.className = `ib-msg ${mine ? "mine" : "theirs"} ${m.sender_role === "agent" ? "agent" : ""}`;
+  if (m.id) div.dataset.msgId = m.id;
   if (m.attachment_kind && m.id && cid) {
     const url = `/api/contacts/${encodeURIComponent(cid)}/messages/${encodeURIComponent(m.id)}/file`;
     if (m.attachment_kind === "image") {
@@ -9706,10 +10095,14 @@ function appendInboxMessage(m, cid = state.selectedContactId) {
   }
   const meta = document.createElement("div");
   meta.className = "ib-time";
-  meta.textContent = `${m.sender_role === "agent" ? "🤖 " : ""}${ctTime(m.created_ts)}`;
+  const tickStatus = mine ? ((m.meta && m.meta.status) || (m.channel === "signal" ? "sent" : "")) : "";
+  meta.innerHTML = `<span>${escapeHtml(`${m.sender_role === "agent" ? "🤖 " : ""}${ctTime(m.created_ts)}`)}</span>${_tickHtml(tickStatus)}`;
   div.appendChild(meta);
-  list.appendChild(div);
+  const typingRow = $("ib-typing-row");
+  if (typingRow && typingRow.parentNode === list) list.insertBefore(div, typingRow);
+  else list.appendChild(div);
   list.scrollTop = list.scrollHeight;
+  if (typeof state._syncInboxScrollNav === "function") state._syncInboxScrollNav();
 }
 
 let _ibSendQueue = Promise.resolve();
@@ -11022,7 +11415,11 @@ function bindStaticEvents() {
     renderAgentChats();
     renderSidebarFlatResults();
     renderSidebarContacts();
+    renderSidebarActions();
     renderContactsList();
+    state._chatFinder?.syncLabels();
+    state._inboxFinder?.syncLabels();
+    state._agFinder?.syncLabels();
     renderVoiceProfilesCard();
     renderLockModeCard();
     syncEffortAndPermUI();
@@ -11170,7 +11567,35 @@ function bindStaticEvents() {
     $("voice-auto-dot")?.classList.toggle("hidden", !$("voice-reply-toggle").checked);
   };
 
-  // Scroll-to-bottom button & Minimap scroll sync
+  // Sidebar Actions quick access
+  const openSchedulesView = () => { switchView("settings"); switchSettingsTab("schedules"); };
+  if ($("btn-open-schedules")) $("btn-open-schedules").onclick = openSchedulesView;
+  if ($("sidebar-actions-open-icon")) $("sidebar-actions-open-icon").onclick = openSchedulesView;
+
+  // In-chat search & Jump-to-Top / Jump-to-Bottom across Chat + Imported Agent Chat
+  state._chatFinder = createChatFinder($("chat-find-bar"), $("chat-messages"), ".msg-body, .msg-text, .assistant-prose, .user-bubble");
+  if ($("btn-chat-find")) $("btn-chat-find").onclick = () => state._chatFinder?.open();
+  state._agFinder = createChatFinder($("ag-find-bar"), $("ag-view-msgs"), ".ag-text, .ag-bubble");
+  if ($("ag-find-btn")) $("ag-find-btn").onclick = () => state._agFinder?.open();
+  _bindScrollNav($("ag-view-msgs"), $("ag-scroll-top-btn"), $("ag-scroll-bottom-btn"));
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+      if (state.activeView === "chat" && state._chatFinder) {
+        e.preventDefault();
+        state._chatFinder.open();
+      } else if (state.activeView === "inbox" && state.selectedContactId && state._inboxFinder) {
+        e.preventDefault();
+        state._inboxFinder.open();
+      } else if (state.activeView === "agentchat" && state._agFinder) {
+        e.preventDefault();
+        state._agFinder.open();
+      }
+    }
+  });
+
+  // Scroll-to-top / Scroll-to-bottom buttons & Minimap scroll sync
+  if ($("scroll-top-btn")) $("scroll-top-btn").onclick = () => $("chat-messages")?.scrollTo({ top: 0, behavior: "smooth" });
   $("scroll-bottom-btn").onclick = () => scrollChatBottom(false);
   $("chat-messages").addEventListener("scroll", () => {
     updateScrollBottomBtn();
@@ -11911,7 +12336,7 @@ function bindStaticEvents() {
     if (p) { try { await api(`/api/personas/${p.id}`, { method: "PUT", body: { tts_engine: eng, ...(v ? { tts_voice: v } : {}) } }); } catch (_) {} }
   };
   $("global-voice-profile").onchange = async () => {
-    const eng = normalizeTtsEngine($("global-tts-engine")?.value || "chatterbox");
+    const eng = normalizeTtsEngine($("global-tts-engine")?.value || "auto");
     const v = $("global-voice-profile").value;
     localStorage.setItem("my_assistant_tts_voice", v);
     const p = state.personas.find((x) => x.id === state.activePersonaId);
@@ -12357,7 +12782,7 @@ async function loadSchedules() {
     btn(window.t("sch_run_now"), () => api(`/api/schedules/${t.id}/run`, { method: "POST" }));
     btn(t.enabled ? window.t("sch_pause") : window.t("sch_resume"),
       async () => { await api(`/api/schedules/${t.id}`, { method: "PATCH", body: { enabled: !t.enabled } }); refreshScheduledTasksCache(); });
-    if (t.persona_id === "msg") {
+    if (t.persona_id === "msg" || (Array.isArray(t.target_ids) && t.target_ids.length)) {
       btn(`✎ ${window.t("ct_edit")}`, () => openEditTimedMessageModal(t, () => loadSchedules()));
     }
     if (t.session_id) btn(window.t("sch_open_chat"), () => openScheduledChat(t));

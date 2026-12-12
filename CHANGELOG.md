@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.14
+
+- **AI-generated dynamic timed messages to contacts.** Timed contact messages now support **two modes**:
+  - **Fixed text** (`mode="static"`, `≥15s`): fast model-free timer sending exact text verbatim.
+  - **AI generates each time** (`mode="ai"`, `≥15s`): runs the local Assistant (with `web_search` and tools, enforced by
+    the Contacts Wall) on every tick and delivers the freshly generated reply directly to the contact without repeating
+    earlier messages. Available both by asking the Assistant directly and from **Actions → Timed message** / **Edit**.
+- **Sidebar quick-access `ACTIONS` section.** Placed right below *Contacts & Inbox* on the main page so every active or
+  paused action/timer can be seen, paused/resumed, edited, or deleted in one click.
+- **Signal delivery/read receipts & live typing indicator.** Outbound Signal messages now show live `✓` (sent), `✓✓`
+  (delivered), and blue `✓✓` (read) status ticks, and incoming Signal typing events show a live *"typing…"* indicator in
+  the contact header, message stream, and contacts list.
+- **In-chat search (`🔍` / `Ctrl+F`) and Jump-to-Top (`↑`) / Jump-to-Bottom (`↓`)** across all chat types: project
+  chats, standalone chats, contact chats, and imported agent chats.
+- **UI polish & TTS resilience.** Fixed anchored edit modals clipping off the right screen edge, reorganized **Settings →
+  General** into a clean balanced 2-column layout without stretched card gaps, and added automatic fallback to an
+  installed local TTS engine (such as Piper) when Chatterbox/PyTorch is not installed.
+
 ## 1.3.13
 
 - **Quick Actions (`⋯`) right on main-page sidebar contacts.** Every contact in the sidebar now shows a `⋯` menu

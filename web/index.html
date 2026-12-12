@@ -680,6 +680,20 @@
           </div>
           <div id="sidebar-contacts-list" class="sidebar-contacts-list"></div>
         </div>
+
+        <!-- Section 3: Quick-Access Scheduled Actions & Timed Messages -->
+        <div id="sidebar-actions-section" class="sidebar-section">
+          <div class="nav-label-row">
+            <button id="btn-open-schedules" class="nav-label-btn" type="button">
+              <span data-i18n="nav_actions">ACTIONS</span>
+              <span id="sidebar-actions-badge" class="badge hidden">0</span>
+            </button>
+            <button id="sidebar-actions-open-icon" class="mini-icon-btn" type="button" data-i18n-title="nav_actions_open" title="Manage all scheduled actions">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            </button>
+          </div>
+          <div id="sidebar-actions-list" class="sidebar-actions-list"></div>
+        </div>
       </div>
 
       <!-- Sidebar Footer: Settings (icon) · version · Update (only when a new version is out) -->
@@ -777,9 +791,10 @@
                 <label class="field-label">
                   <span data-i18n="tts_engine">Local TTS Engine</span>
                   <select id="global-tts-engine">
+                    <option value="auto" data-i18n="ed_tts_auto">Use Quick Voice Setting (Auto)</option>
+                    <option value="piper">⚡ Piper (Local • 0 VRAM • Instant)</option>
                     <option value="chatterbox">🎙️ Chatterbox (Local • Fast)</option>
                     <option value="qwen3_tts">✨ Qwen3-TTS TR (Local • Clone)</option>
-                    <option value="piper">⚡ Piper (Local • 0 VRAM • Instant)</option>
                     <option value="fish_s1">🐟 OpenAudio S1-mini (Local)</option>
                     <option value="fish_15">🐠 Fish Speech 1.5 (Local)</option>
                   </select>
@@ -815,6 +830,10 @@
                 <div id="facts-list" class="facts-list"></div>
               </div>
             </div>
+
+            <button id="btn-chat-find" class="hdr-round-btn" type="button" data-i18n-title="chat_find_btn" title="Search in chat (Ctrl+F)" aria-label="Search in chat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            </button>
 
             </div>
 
@@ -854,9 +873,10 @@
 
         <div class="chat-workspace">
           <div class="chat-main-col">
-            <!-- Chat Stream Stage + Turn Minimap + Floating Scroll-Down -->
+            <!-- Chat Stream Stage + Turn Minimap + In-Chat Search + Floating Scroll Top/Bottom -->
             <div class="chat-stage">
               <div class="chat-stream-wrap">
+                <div id="chat-find-bar" class="chat-find-bar hidden" role="search"></div>
                 <div id="chat-messages" class="chat-messages"></div>
 
                 <!-- Right-Edge Conversation Turn Navigator (Minimap) -->
@@ -868,10 +888,15 @@
                   <div id="minimap-tooltip" class="minimap-tooltip hidden"></div>
                 </div>
 
-                <!-- Floating Scroll-to-Bottom Arrow -->
-                <button id="scroll-bottom-btn" class="scroll-bottom-btn hidden" data-i18n-title="scroll_bottom" title="Scroll to bottom">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
-                </button>
+                <!-- Floating Jump-to-Top / Jump-to-Bottom Controls -->
+                <div class="scroll-nav-stack">
+                  <button id="scroll-top-btn" class="scroll-nav-btn hidden" type="button" data-i18n-title="scroll_top" title="Jump to top">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                  </button>
+                  <button id="scroll-bottom-btn" class="scroll-nav-btn hidden" type="button" data-i18n-title="scroll_bottom" title="Jump to bottom">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1295,12 +1320,24 @@
             <div id="ag-view-when" class="ag-view-when muted small"></div>
           </div>
           <div class="ag-view-actions">
+            <button id="ag-find-btn" class="btn-ghost small" type="button" data-i18n-title="chat_find_btn" title="Search in chat (Ctrl+F)">🔍</button>
             <button id="ag-copy-btn" class="btn-ghost small" type="button" data-i18n="ag_copy">Copy command</button>
             <button id="ag-resume-btn" class="btn-primary small" type="button" data-i18n="ag_resume">Continue in terminal</button>
           </div>
         </div>
         <div id="ag-view-note" class="ag-view-note muted small"></div>
-        <div id="ag-view-msgs" class="ag-view-msgs"></div>
+        <div class="ag-stream-wrap">
+          <div id="ag-find-bar" class="chat-find-bar hidden" role="search"></div>
+          <div id="ag-view-msgs" class="ag-view-msgs"></div>
+          <div class="scroll-nav-stack">
+            <button id="ag-scroll-top-btn" class="scroll-nav-btn hidden" type="button" data-i18n-title="scroll_top" title="Jump to top">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+            </button>
+            <button id="ag-scroll-bottom-btn" class="scroll-nav-btn hidden" type="button" data-i18n-title="scroll_bottom" title="Jump to bottom">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+            </button>
+          </div>
+        </div>
       </section>
 
       <section id="view-inbox" class="view">
@@ -1362,105 +1399,109 @@
         </div>
 
         <div class="settings-body">
-          <!-- TAB 1: General (Interface Language, Power/VRAM, PIN) -->
+          <!-- TAB 1: General (Clean Balanced 2-Column Layout) -->
           <div id="stab-general" class="settings-pane active">
             <div class="settings-container">
-            <div class="cards-grid no-pad">
-              <div class="card about-card">
-                <div class="about-head">
-                  <img src="/static/icons/blob-assistant.svg" alt="" class="about-logo" width="44" height="44" />
-                  <div>
-                    <h3>Blob Assistant</h3>
-                    <div class="muted small"><span data-i18n="about_version">Version</span> <span id="about-version">—</span> · MIT</div>
+            <div class="general-grid">
+              <div class="general-col">
+                <div class="card about-card">
+                  <div class="about-head">
+                    <img src="/static/icons/blob-assistant.svg" alt="" class="about-logo" width="44" height="44" />
+                    <div>
+                      <h3>Blob Assistant</h3>
+                      <div class="muted small"><span data-i18n="about_version">Version</span> <span id="about-version">—</span> · MIT</div>
+                    </div>
+                  </div>
+                  <p class="muted small">
+                    <span data-i18n="about_developed_by">Developed by</span>
+                    <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a> ·
+                    <a id="about-repo" href="https://github.com/siyahkarga/blob-assistant" target="_blank" rel="noopener noreferrer">GitHub</a>
+                  </p>
+                  <div id="about-update-status" class="small muted"></div>
+                  <div class="row-gap mt-8">
+                    <button id="about-check-btn" class="btn-ghost small" type="button" data-i18n="about_check">Check for updates</button>
+                    <button id="about-update-btn" class="btn-primary small hidden" type="button" data-i18n="about_update">Update</button>
                   </div>
                 </div>
-                <p class="muted small">
-                  <span data-i18n="about_developed_by">Developed by</span>
-                  <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a> ·
-                  <a id="about-repo" href="https://github.com/siyahkarga/blob-assistant" target="_blank" rel="noopener noreferrer">GitHub</a>
-                </p>
-                <div id="about-update-status" class="small muted"></div>
-                <div class="row-gap mt-8">
-                  <button id="about-check-btn" class="btn-ghost small" type="button" data-i18n="about_check">Check for updates</button>
-                  <button id="about-update-btn" class="btn-primary small hidden" type="button" data-i18n="about_update">Update</button>
+
+                <div class="card">
+                  <h3>⚡ <span data-i18n="power_card_title">AI Engine Power &amp; Emergency Stop</span></h3>
+                  <p class="muted small" data-i18n="power_card_desc">
+                    Power OFF puts the AI stack in Standby and evicts all Ollama, TTS, Whisper &amp; ComfyUI models from GPU VRAM while keeping this UI open. Emergency Stop aborts running tasks immediately and unloads VRAM.
+                  </p>
+                  <div class="row-gap mt-12">
+                    <button id="settings-power-on-btn" class="btn-success small">⚡ <span data-i18n="btn_power_on">Power ON (Wake AI)</span></button>
+                    <button id="settings-power-off-btn" class="btn-danger small">💤 <span data-i18n="btn_power_off">Power OFF (Unload All VRAM)</span></button>
+                  </div>
+                  <div id="settings-power-status" class="small muted mt-8"></div>
+                </div>
+
+                <div class="card" id="safety-card">
+                  <h3>🛡️ <span data-i18n="safety_title">Safety: sandbox, undo, outbound guard</span></h3>
+                  <p class="muted small" data-i18n="safety_desc">Limits what the agent can change on your computer and lets you take changes back.</p>
+                  <label class="toggle-row mt-8"><input type="checkbox" id="safety-sandbox" /> <span data-i18n="safety_sandbox">Run the agent's commands in a sandbox (only the project folder, temp folders and package caches are writable)</span></label>
+                  <label class="toggle-row"><input type="checkbox" id="safety-sandbox-net" /> <span data-i18n="safety_sandbox_net">Allow internet access inside the sandbox</span></label>
+                  <div id="safety-sandbox-status" class="small muted"></div>
+                  <label class="toggle-row mt-8"><input type="checkbox" id="safety-checkpoints" /> <span data-i18n="safety_checkpoints">Save a checkpoint of the project folder before each Agent turn (undo with /undo)</span></label>
+                  <label class="toggle-row mt-8"><input type="checkbox" id="safety-guard" /> <span data-i18n="safety_guard">After the agent reads web pages, messages or other outside content, ask me before it sends anything out (messages, git push, uploads)</span></label>
+                  <div class="wall-box mt-12">
+                    <div class="wall-title">🔒 <span data-i18n="wall_title">Contacts wall: online models never reach your contacts</span></div>
+                    <div class="small muted" data-i18n="wall_desc">Always on. Your contacts, their messages and photos are only given to models on this computer. Online models (Claude, GPT, Gemini …) and outside agents cannot use contact tools, cannot read Blob Assistant's data or keys, and their commands cannot reach Blob Assistant's address or Signal.</div>
+                    <label class="toggle-row mt-8"><input type="checkbox" id="safety-remote-screen" /> <span data-i18n="wall_remote_screen">Let online models control the desktop, GUI and Blender code anyway (they could see contacts on the screen)</span></label>
+                  </div>
                 </div>
               </div>
 
-              <div class="card">
-                <h3>🌐 <span data-i18n="ui_language_label">Interface Language</span></h3>
-                <p class="muted small" data-i18n="ui_language_desc">Changes the entire web UI immediately across 10 major languages.</p>
-                <select id="ui-language-select" class="mt-8"></select>
-              </div>
-
-              <div class="card">
-                <h3>⚡ <span data-i18n="power_card_title">AI Engine Power &amp; Emergency Stop</span></h3>
-                <p class="muted small" data-i18n="power_card_desc">
-                  Power OFF puts the AI stack in Standby and evicts all Ollama, TTS, Whisper &amp; ComfyUI models from GPU VRAM while keeping this UI open. Emergency Stop aborts running tasks immediately and unloads VRAM.
-                </p>
-                <div class="row-gap mt-12">
-                  <button id="settings-power-on-btn" class="btn-success small">⚡ <span data-i18n="btn_power_on">Power ON (Wake AI)</span></button>
-                  <button id="settings-power-off-btn" class="btn-danger small">💤 <span data-i18n="btn_power_off">Power OFF (Unload All VRAM)</span></button>
+              <div class="general-col">
+                <div class="card">
+                  <h3>🌐 <span data-i18n="ui_language_label">Interface Language</span></h3>
+                  <p class="muted small" data-i18n="ui_language_desc">Changes the entire web UI immediately across 10 major languages.</p>
+                  <select id="ui-language-select" class="mt-8"></select>
                 </div>
-                <div id="settings-power-status" class="small muted mt-8"></div>
-              </div>
 
-              <div class="card">
-                <h3>🔑 <span data-i18n="lock_card_title">Local Access &amp; Password Lock</span></h3>
-                <p class="muted small" data-i18n="lock_card_desc">Password login protects remote/LAN access. Keep it OFF on 127.0.0.1 for instant desktop entry, or turn it ON to lock the app.</p>
-                <div id="lock-status-text" class="small muted mt-8"></div>
-                <div class="row-gap mt-12">
-                  <button id="btn-lock-disable" class="btn-ghost small" data-i18n="lock_disable_btn">Disable Lock (Local Auto-Enter)</button>
-                  <button id="btn-lock-enable" class="btn-ghost small" data-i18n="lock_enable_btn">Enable Password Lock</button>
-                  <button id="btn-lock-now" class="btn-danger small" data-i18n="lock_now_btn">Lock / Sign Out Now</button>
+                <div class="card">
+                  <h3>🔑 <span data-i18n="lock_card_title">Local Access &amp; Password Lock</span></h3>
+                  <p class="muted small" data-i18n="lock_card_desc">Password login protects remote/LAN access. Keep it OFF on 127.0.0.1 for instant desktop entry, or turn it ON to lock the app.</p>
+                  <div id="lock-status-text" class="small muted mt-8"></div>
+                  <div class="row-gap mt-12">
+                    <button id="btn-lock-disable" class="btn-ghost small" data-i18n="lock_disable_btn">Disable Lock (Local Auto-Enter)</button>
+                    <button id="btn-lock-enable" class="btn-ghost small" data-i18n="lock_enable_btn">Enable Password Lock</button>
+                    <button id="btn-lock-now" class="btn-danger small" data-i18n="lock_now_btn">Lock / Sign Out Now</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="card" id="safety-card">
-                <h3>🛡️ <span data-i18n="safety_title">Safety: sandbox, undo, outbound guard</span></h3>
-                <p class="muted small" data-i18n="safety_desc">Limits what the agent can change on your computer and lets you take changes back.</p>
-                <label class="toggle-row mt-8"><input type="checkbox" id="safety-sandbox" /> <span data-i18n="safety_sandbox">Run the agent's commands in a sandbox (only the project folder, temp folders and package caches are writable)</span></label>
-                <label class="toggle-row"><input type="checkbox" id="safety-sandbox-net" /> <span data-i18n="safety_sandbox_net">Allow internet access inside the sandbox</span></label>
-                <div id="safety-sandbox-status" class="small muted"></div>
-                <label class="toggle-row mt-8"><input type="checkbox" id="safety-checkpoints" /> <span data-i18n="safety_checkpoints">Save a checkpoint of the project folder before each Agent turn (undo with /undo)</span></label>
-                <label class="toggle-row mt-8"><input type="checkbox" id="safety-guard" /> <span data-i18n="safety_guard">After the agent reads web pages, messages or other outside content, ask me before it sends anything out (messages, git push, uploads)</span></label>
-                <div class="wall-box mt-12">
-                  <div class="wall-title">🔒 <span data-i18n="wall_title">Contacts wall: online models never reach your contacts</span></div>
-                  <div class="small muted" data-i18n="wall_desc">Always on. Your contacts, their messages and photos are only given to models on this computer. Online models (Claude, GPT, Gemini …) and outside agents cannot use contact tools, cannot read Blob Assistant's data or keys, and their commands cannot reach Blob Assistant's address or Signal.</div>
-                  <label class="toggle-row mt-8"><input type="checkbox" id="safety-remote-screen" /> <span data-i18n="wall_remote_screen">Let online models control the desktop, GUI and Blender code anyway (they could see contacts on the screen)</span></label>
+                <div class="card">
+                  <h3>🔒 <span data-i18n="pin_card_title">Protected Personas PIN</span></h3>
+                  <p class="muted small" data-i18n="pin_card_desc">Require an extra PIN for personas marked as PIN protected. Save blank to disable.</p>
+                  <div class="row-gap mt-8">
+                    <input id="set-pin-input" type="text" class="secret-mask" data-i18n-placeholder="pin_new_placeholder" placeholder="New PIN" autocomplete="off" spellcheck="false" data-lpignore="true" />
+                    <button id="set-pin-btn" class="btn-primary small" data-i18n="pin_save_btn">Save PIN</button>
+                    <button id="clear-pin-btn" class="btn-ghost small" data-i18n="pin_clear_btn">Disable PIN</button>
+                  </div>
+                  <div id="set-pin-status" class="small muted mt-8"></div>
                 </div>
-              </div>
 
-              <div class="card">
-                <h3>🔒 <span data-i18n="pin_card_title">Protected Personas PIN</span></h3>
-                <p class="muted small" data-i18n="pin_card_desc">Require an extra PIN for personas marked as PIN protected. Save blank to disable.</p>
-                <div class="row-gap mt-8">
-                  <input id="set-pin-input" type="text" class="secret-mask" data-i18n-placeholder="pin_new_placeholder" placeholder="New PIN" autocomplete="off" spellcheck="false" data-lpignore="true" />
-                  <button id="set-pin-btn" class="btn-primary small" data-i18n="pin_save_btn">Save PIN</button>
-                  <button id="clear-pin-btn" class="btn-ghost small" data-i18n="pin_clear_btn">Disable PIN</button>
-                </div>
-                <div id="set-pin-status" class="small muted mt-8"></div>
-              </div>
-
-              <div class="card">
-                <h3>🔔 <span data-i18n="proactive_title">Active-Chat Proactive Check-In (Optional)</span></h3>
-                <p class="muted small" data-i18n="proactive_desc">
-                  Off by default. Strictly limited to the currently open chat — never touches background chats and never loads unloaded local VRAM models.
-                </p>
-                <label class="think-toggle-row mt-8">
-                  <span class="think-toggle-label" data-i18n="proactive_enable">Enable Active-Chat Pulse</span>
-                  <input id="proactive-enabled-toggle" type="checkbox" />
-                </label>
-                <div class="row-gap mt-8" style="align-items:center; flex-wrap:wrap;">
-                  <label class="small muted" style="display:flex; align-items:center; gap:6px;">
-                    <span data-i18n="proactive_idle_min">Idle check-in (min):</span>
-                    <input id="proactive-idle-min" type="number" min="1" max="120" value="8" style="width:68px;" />
+                <div class="card">
+                  <h3>🔔 <span data-i18n="proactive_title">Active-Chat Proactive Check-In (Optional)</span></h3>
+                  <p class="muted small" data-i18n="proactive_desc">
+                    Off by default. Strictly limited to the currently open chat — never touches background chats and never loads unloaded local VRAM models.
+                  </p>
+                  <label class="think-toggle-row mt-8">
+                    <span class="think-toggle-label" data-i18n="proactive_enable">Enable Active-Chat Pulse</span>
+                    <input id="proactive-enabled-toggle" type="checkbox" />
                   </label>
-                  <label class="small muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                    <input id="proactive-watch-procs" type="checkbox" checked />
-                    <span data-i18n="proactive_watch_procs">Alert on exited dev server / process</span>
-                  </label>
+                  <div class="row-gap mt-8" style="align-items:center; flex-wrap:wrap;">
+                    <label class="small muted" style="display:flex; align-items:center; gap:6px;">
+                      <span data-i18n="proactive_idle_min">Idle check-in (min):</span>
+                      <input id="proactive-idle-min" type="number" min="1" max="120" value="8" style="width:68px;" />
+                    </label>
+                    <label class="small muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                      <input id="proactive-watch-procs" type="checkbox" checked />
+                      <span data-i18n="proactive_watch_procs">Alert on exited dev server / process</span>
+                    </label>
+                  </div>
+                  <div id="proactive-save-status" class="small muted mt-8"></div>
                 </div>
-                <div id="proactive-save-status" class="small muted mt-8"></div>
               </div>
             </div>
             </div>

@@ -30,6 +30,7 @@ _EVERY_RE = re.compile(r"^every\s+(\d+)\s*(s|sec|secs|seconds?|m|min|mins|minute
 _ONCE_RE = re.compile(r"^once\s+(\d{4}-\d{2}-\d{2})[ T](\d{1,2}):(\d{2})$", re.I)
 MIN_INTERVAL_MIN = 5
 MIN_MSG_INTERVAL_SEC = 15
+MIN_AI_CONTACT_INTERVAL_SEC = 15
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 _UNIT_NAMES = {"s": "second", "m": "minute", "h": "hour", "d": "day"}
 
@@ -177,6 +178,18 @@ def message_targets(task: dict[str, Any]) -> list[str]:
     return [x for x in d.split(":", 1)[1].split(",") if x] if d.startswith("contacts:") else []
 
 
+def is_contact_task(task: dict[str, Any]) -> bool:
+    return bool(message_targets(task))
+
+
+def min_seconds_for_task(task: dict[str, Any]) -> int:
+    if task.get("persona_id") == MESSAGE_RUNNER:
+        return MIN_MSG_INTERVAL_SEC
+    if is_contact_task(task):
+        return MIN_AI_CONTACT_INTERVAL_SEC
+    return MIN_INTERVAL_MIN * 60
+
+
 class Scheduler:
     """Runs due scheduled tasks inside the daemon (one run per task at a time)."""
 
@@ -277,7 +290,7 @@ class Scheduler:
             return
         started = time.time()
         # Next slot is computed from now, so a missed run (computer asleep) runs once, not many times
-        min_sec = MIN_MSG_INTERVAL_SEC if task.get("persona_id") == MESSAGE_RUNNER else MIN_INTERVAL_MIN * 60
+        min_sec = min_seconds_for_task(task)
         try:
             nxt = next_run(task["schedule"], started, min_seconds=min_sec)
         except ScheduleError:
@@ -290,13 +303,31 @@ class Scheduler:
             if task.get("persona_id") == MESSAGE_RUNNER:
                 status, result = await self._send_timed_message(task)
                 return
+            contact_delivery = is_contact_task(task)
             sid = await self._ensure_session(task)
-            persona = self.rt.personas.get(task.get("persona_id") or "age")
-            header = (
-                f"[SCHEDULED TASK \"{task['name']}\" — runs {describe(task['schedule'])}. It started by itself; the "
-                "user is probably not watching. Do the task completely, then reply with a short report of the "
-                "result. Do not ask questions; if something needs a decision, say so in the report.]"
-            )
+            # Contacts wall: dynamic contact tasks always run on the local Assistant ("ass")
+            persona = self.rt.personas.get("ass" if contact_delivery else (task.get("persona_id") or "age"))
+            if contact_delivery:
+                names = []
+                for cid in message_targets(task):
+                    c = db.get_contact(cid)
+                    if c:
+                        names.append(c["name"])
+                who = ", ".join(names) or "contact"
+                header = (
+                    f"[SCHEDULED AI MESSAGE to {who} — runs {describe(task['schedule'])}. "
+                    "Use your tools (such as web_search) to gather real, fresh information for the instruction below. "
+                    "Do NOT call send_message_to_contact or schedule_contact_message — the scheduler sends your final "
+                    "reply directly to the recipient. Output ONLY the clean, natural message text to send (no meta "
+                    "commentary, no placeholder text). Check earlier messages in this chat and do NOT repeat what you "
+                    "already sent.]"
+                )
+            else:
+                header = (
+                    f"[SCHEDULED TASK \"{task['name']}\" — runs {describe(task['schedule'])}. It started by itself; the "
+                    "user is probably not watching. Do the task completely, then reply with a short report of the "
+                    "result. Do not ask questions; if something needs a decision, say so in the report.]"
+                )
             run_id = await self.rt.start_chat_run(
                 persona=persona,
                 text=f"{header}\n\n{task['prompt']}",
@@ -320,6 +351,14 @@ class Scheduler:
                     meta = (last[-1].get("meta") or {}) if last else {}
                     if isinstance(meta, dict) and (meta.get("error") or meta.get("cancelled")):
                         status = "error"
+                    elif contact_delivery and status == "ok" and result.strip() and result != "(no reply)":
+                        send_status, send_report = await self._send_timed_message(
+                            {**task, "prompt": result.strip()},
+                            sender_role="agent",
+                        )
+                        if send_status != "ok":
+                            status = "error"
+                            result = f"{result.strip()}\n\n[{send_report}]"
         except asyncio.CancelledError:
             status, result = "cancelled", "Stopped."
             raise
@@ -329,10 +368,10 @@ class Scheduler:
         finally:
             db.update_scheduled_task(task_id, last_status=status, last_result=result[:2000])
             await self.rt.bus.publish("schedule_updated", {"id": task_id, "status": status})
-        if task.get("persona_id") != MESSAGE_RUNNER:
+        if not is_contact_task(task) and task.get("persona_id") != MESSAGE_RUNNER:
             await self._deliver(task, status, result)
 
-    async def _send_timed_message(self, task: dict[str, Any]) -> tuple[str, str]:
+    async def _send_timed_message(self, task: dict[str, Any], *, sender_role: str = "owner") -> tuple[str, str]:
         """Send the task's text, exactly as written, to each contact in `deliver` ("contacts:<id>,<id>")."""
         from core.models import OutboundMessage
 
@@ -351,7 +390,7 @@ class Scheduler:
             ok = await self.rt.channels.send_outbound(
                 OutboundMessage(channel=ident["channel"], target_external_id=ident["external_id"], text=task["prompt"]),
                 contact_id=cid,
-                sender_role="owner",
+                sender_role=sender_role,
             )
             if ok:
                 sent += 1

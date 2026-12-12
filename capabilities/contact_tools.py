@@ -143,8 +143,13 @@ async def send_message_to_contact(
     name="schedule_contact_message",
     description=(
         "Bir kişiye belirli aralıklarla veya belirli bir saatte otomatik mesaj gönderme zamanlayıcısı kurar, listeler, "
-        "duraklatır, devam ettirir veya siler (örn. 'every 30s', 'every 5m', 'every 2h', '0 10 * * *', "
-        "'once 2026-12-24 09:00'). Mesaj metni birebir gönderilir; en az 15 saniye aralık verilebilir. "
+        "duraklatır, devam ettirir veya siler. İki modu vardır:\n"
+        "- mode='static' (en az 15 sn): Sabit metni birebir yollar (yapay zekâ çalışmaz; örn. 'Selam ne haber', 'Günaydın').\n"
+        "- mode='ai' (en az 15 sn): Her tetiklenmede yerel Asistanı ve araçlarını (örn. web_search) çalıştırır, taze "
+        "haber/hava durumu/özet gibi güncel içeriği gerçekten araştırıp üreterek doğrudan kişiye yollar (üst üste binmez, "
+        "önceki çalışma bitmeden yenisi başlamaz)! "
+        "KURAL: Kullanıcı güncel bilgi (haber, hava durumu, fiyat, özet vb.) istediğinde ASLA mode='static' ile sahte/yer tutucu metin gönderme, "
+        "ASLA '5 dakika sınırı var' veya 'sistemi yorar' diyerek reddetme; doğrudan mode='ai' ile aracı çağır!\n"
         "Yeni zamanlayıcı kurmak veya devam ettirmek için her zaman kullanıcıdan onay istenir."
     ),
     group="contacts",
@@ -157,10 +162,18 @@ async def send_message_to_contact(
             "required": True,
         },
         "name": {"type": "string", "description": "Kişi adı veya ID (action=create için gerekli)"},
-        "text": {"type": "string", "description": "Gönderilecek mesaj metni (action=create için gerekli)"},
+        "text": {
+            "type": "string",
+            "description": "mode='static' için birebir gönderilecek sabit mesaj metni; mode='ai' için yapay zekânın her seferinde çalıştıracağı görev talimatı (örn. 'Yeni Zelanda ile ilgili son önemli haberleri web_search ile ara ve kısa bir Türkçe mesaj olarak özetle.')",
+        },
         "schedule": {
             "type": "string",
             "description": "Zamanlama: 'every 30s', 'every 5m', 'every 2h', '0 10 * * *' veya 'once 2026-12-24 09:00'",
+        },
+        "mode": {
+            "type": "string",
+            "enum": ["static", "ai"],
+            "description": "'static' (sabit metin, >=15s) veya 'ai' (her seferinde yapay zekâ + web araması ile yeni içerik üretip gönderir, >=15s). Dinamik/güncel içerik için mutlaka 'ai' seç.",
         },
         "task_id": {"type": "string", "description": "pause / resume / delete için görev kimliği (action=list gösterir)"},
     },
@@ -174,6 +187,7 @@ async def schedule_contact_message(
     name: str = "",
     text: str = "",
     schedule: str = "",
+    mode: str = "static",
     task_id: str = "",
     ctx: ToolContext | None = None,
 ) -> str:
@@ -184,7 +198,7 @@ async def schedule_contact_message(
         return "❌ Zamanlayıcı burada kullanılamıyor."
     act = (action or "").strip().lower()
     if act == "list":
-        tasks = [t for t in ctx.db.list_scheduled_tasks() if t.get("persona_id") == sch.MESSAGE_RUNNER]
+        tasks = [t for t in ctx.db.list_scheduled_tasks() if sch.is_contact_task(t)]
         if not tasks:
             return "Kayıtlı zamanlı kişi mesajı yok."
         lines = []
@@ -195,7 +209,8 @@ async def schedule_contact_message(
                 when = t["schedule"]
             nxt_s = datetime.fromtimestamp(t["next_run_ts"]).strftime("%Y-%m-%d %H:%M:%S") if t.get("next_run_ts") else "—"
             state = "aktif" if t.get("enabled") else "duraklatıldı"
-            lines.append(f"• {t['id']} · {t['name']} · {when} · {state} · sonraki: {nxt_s} · \"{t['prompt'][:80]}\"")
+            mtag = "🤖 AI" if t.get("persona_id") != sch.MESSAGE_RUNNER else "⏰ Sabit"
+            lines.append(f"• {t['id']} · [{mtag}] {t['name']} · {when} · {state} · sonraki: {nxt_s} · \"{t['prompt'][:80]}\"")
         return "\n".join(lines)
 
     if act == "create":
@@ -207,17 +222,21 @@ async def schedule_contact_message(
             return f"⚠️ '{name}' kayıtlı kişilerde bulunamadı. Önce `list_contacts` ile isimleri kontrol edebilirsin."
         if not contact.get("identities"):
             return f"⚠️ {contact['name']} için bağlı bir mesajlaşma kanalı yok."
+        is_ai = (mode or "static").strip().lower() == "ai"
+        min_sec = sch.MIN_AI_CONTACT_INTERVAL_SEC if is_ai else sch.MIN_MSG_INTERVAL_SEC
         try:
-            s = sch.validate(schedule, min_seconds=sch.MIN_MSG_INTERVAL_SEC)
-            nxt = sch.next_run(s, min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+            s = sch.validate(schedule, min_seconds=min_sec)
+            nxt = sch.next_run(s, min_seconds=min_sec)
         except sch.ScheduleError as exc:
             return f"⚠️ Geçersiz zamanlama: {exc}"
         if not nxt:
             return "⚠️ Belirtilen zaman geçmişte kalıyor."
+        runner = "ass" if is_ai else sch.MESSAGE_RUNNER
+        prefix = "🤖" if is_ai else "✉️"
         t = ctx.db.add_scheduled_task(
-            name=f"✉️ {contact['name']}"[:120],
+            name=f"{prefix} {contact['name']}"[:120],
             prompt=msg[:4000],
-            persona_id=sch.MESSAGE_RUNNER,
+            persona_id=runner,
             schedule=s,
             deliver=f"contacts:{contact['id']}",
             next_run_ts=nxt,
@@ -225,15 +244,16 @@ async def schedule_contact_message(
         if ctx.bus:
             await ctx.bus.publish("schedule_updated", {"id": t["id"]})
         nxt_s = datetime.fromtimestamp(nxt).strftime("%Y-%m-%d %H:%M:%S")
+        mode_desc = "🤖 Yapay Zekâ (her seferinde yeni içerik üretir)" if is_ai else "⏰ Sabit metin"
         return (
-            f"✅ Zamanlı mesaj kuruldu ({t['id']}): {contact['name']} → {sch.describe(s)} "
-            f"(ilk gönderim: {nxt_s}). Metin: \"{msg[:160]}\". "
-            "İstediğinde buradan veya Ayarlar → Zamanlanmış (Settings → Scheduled) bölümünden durdurabilir veya silebilirsin."
+            f"✅ Zamanlı mesaj kuruldu ({t['id']}): {contact['name']} → {sch.describe(s)} [{mode_desc}] "
+            f"(ilk gönderim: {nxt_s}). İçerik/talimat: \"{msg[:160]}\". "
+            "Kişi ekranından, sol kenar çubuğundaki Actions bölümünden veya buradan durdurup düzenleyebilirsin."
         )
 
     if act in ("pause", "resume", "delete"):
         t = ctx.db.get_scheduled_task(task_id) if task_id else None
-        if not t or t.get("persona_id") != sch.MESSAGE_RUNNER:
+        if not t or not sch.is_contact_task(t):
             return "⚠️ Geçerli bir zamanlı mesaj `task_id` ver (önce action=list ile görebilirsin)."
         if act == "delete":
             ctx.db.delete_scheduled_task(task_id)
@@ -246,7 +266,7 @@ async def schedule_contact_message(
                 await ctx.bus.publish("schedule_updated", {"id": task_id})
             return f"⏸️ Zamanlı mesaj duraklatıldı: {t['name']} ({task_id})."
         try:
-            nxt = sch.next_run(t["schedule"], min_seconds=sch.MIN_MSG_INTERVAL_SEC)
+            nxt = sch.next_run(t["schedule"], min_seconds=sch.min_seconds_for_task(t))
         except sch.ScheduleError as exc:
             return f"⚠️ Geçersiz zamanlama: {exc}"
         if not nxt:

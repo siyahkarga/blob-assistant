@@ -64,11 +64,15 @@ class SignalAdapter(ChannelAdapter):
         self._writer: asyncio.StreamWriter | None = None
         self._listen_task: asyncio.Task | None = None
         self._on_inbound: InboundHandler | None = None
+        self._on_event: Any = None
         self._connected = False
         self._boot_ts = time.time()
         self._rpc_id = 0
         self._pending_rpc: dict[int, asyncio.Future] = {}
         self._seen_ts: dict[int, float] = {}
+
+    def set_event_handler(self, cb: Any) -> None:
+        self._on_event = cb
 
     def status(self) -> dict[str, Any]:
         return {
@@ -237,6 +241,9 @@ class SignalAdapter(ChannelAdapter):
                         fut.set_result(msg)
                     continue
                 if msg.get("method") == "receive":
+                    ev = self._parse_event(msg)
+                    if ev and self._on_event:
+                        asyncio.create_task(self._on_event(ev))
                     parsed = self._parse_envelope(msg)
                     if parsed and self._on_inbound:
                         asyncio.create_task(self._on_inbound(parsed))
@@ -245,6 +252,26 @@ class SignalAdapter(ChannelAdapter):
             except Exception as exc:
                 log.warning("Signal read loop error: %s", exc)
                 await asyncio.sleep(1.0)
+
+    def _parse_event(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+        params = raw.get("params") or {}
+        result = params.get("result", params)
+        env = result.get("envelope") or {}
+        source = env.get("sourceNumber") or env.get("source") or env.get("sourceUuid") or ""
+        if not source:
+            return None
+        rcpt = env.get("receiptMessage")
+        if isinstance(rcpt, dict):
+            status = "read" if (rcpt.get("isRead") or rcpt.get("isViewed")) else ("delivered" if rcpt.get("isDelivery") else "")
+            timestamps = [int(x) for x in (rcpt.get("timestamps") or []) if x]
+            if status and timestamps:
+                return {"channel": "signal", "kind": "receipt", "external_id": source, "status": status, "timestamps": timestamps}
+        tm = env.get("typingMessage")
+        if isinstance(tm, dict) and not tm.get("groupId"):
+            act = str(tm.get("action") or "").upper()
+            if act in ("STARTED", "STOPPED"):
+                return {"channel": "signal", "kind": "typing", "external_id": source, "typing": act == "STARTED"}
+        return None
 
     def _parse_envelope(self, raw: dict[str, Any]) -> InboundMessage | None:
         params = raw.get("params") or {}
@@ -283,6 +310,7 @@ class SignalAdapter(ChannelAdapter):
                     image_path=img,
                     raw_timestamp=ts_ms / 1000.0 if ts_ms else time.time(),
                 )
+            sent_ts = int(sent.get("timestamp") or ts_ms or 0)
             return InboundMessage(
                 channel="signal",
                 external_id=self.phone,
@@ -294,7 +322,8 @@ class SignalAdapter(ChannelAdapter):
                 target_name=sent.get("destinationName") or "",
                 audio_path=audio,
                 image_path=img,
-                raw_timestamp=ts_ms / 1000.0 if ts_ms else time.time(),
+                raw_timestamp=(sent_ts / 1000.0) if sent_ts else time.time(),
+                extra={"signal_ts": sent_ts} if sent_ts else {},
             )
 
         # 2. Normal incoming data message
@@ -410,6 +439,12 @@ class SignalAdapter(ChannelAdapter):
             self.last_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
             log.warning("Signal send rejected: %s", self.last_error)
             return False
+        res = resp.get("result")
+        if isinstance(res, dict) and res.get("timestamp"):
+            try:
+                msg.meta["signal_ts"] = int(res["timestamp"])
+            except Exception:
+                pass
         self.last_error = ""
         return True
 

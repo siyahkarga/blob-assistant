@@ -51,6 +51,26 @@ class ChannelManager:
         self._adapters[adapter.name] = adapter
         if hasattr(adapter, "set_inbound_handler"):
             adapter.set_inbound_handler(self.handle_inbound)
+        if hasattr(adapter, "set_event_handler"):
+            adapter.set_event_handler(self.handle_channel_event)
+
+    async def handle_channel_event(self, ev: dict[str, Any]) -> None:
+        channel = str(ev.get("channel") or "")
+        ext = str(ev.get("external_id") or "")
+        kind = str(ev.get("kind") or "")
+        if not channel or not ext or not kind:
+            return
+        cid = self.db.find_contact_id_by_identity(channel, ext)
+        if not cid:
+            return
+        if kind == "receipt":
+            status = str(ev.get("status") or "")
+            timestamps = ev.get("timestamps") or []
+            ids = self.db.update_contact_message_receipts(cid, timestamps, status)
+            if ids:
+                await self.bus.publish("contact_receipt", {"contact_id": cid, "message_ids": ids, "status": status})
+        elif kind == "typing":
+            await self.bus.publish("contact_typing", {"contact_id": cid, "typing": bool(ev.get("typing"))})
 
     def get_adapter(self, name: str) -> ChannelAdapter | None:
         return self._adapters.get(name)
@@ -124,6 +144,9 @@ class ChannelManager:
 
         ok = await adapter.send(msg)
         if ok and contact_id:
+            m_meta: dict[str, Any] = {"status": "sent"}
+            if msg.meta.get("signal_ts"):
+                m_meta["signal_ts"] = int(msg.meta["signal_ts"])
             saved = self.db.add_message(
                 scope=self.db.contact_scope(contact_id),
                 channel=msg.channel,
@@ -132,6 +155,7 @@ class ChannelManager:
                 content=msg.text or "(medya)",
                 attachment_path=str(msg.attachment_path) if msg.attachment_path else None,
                 attachment_kind=msg.attachment_kind if msg.attachment_path else None,
+                meta=m_meta,
             )
             await self.bus.publish("inbox_message", {"contact_id": contact_id, "message": saved})
         return ok
@@ -274,6 +298,9 @@ class ChannelManager:
             name=msg.target_name,
             default_reply_mode="off",
         )
+        m_meta: dict[str, Any] = {"status": "sent"}
+        if msg.extra.get("signal_ts"):
+            m_meta["signal_ts"] = int(msg.extra["signal_ts"])
         saved = self.db.add_message(
             scope=self.db.contact_scope(contact["id"]),
             channel=msg.channel,
@@ -283,6 +310,7 @@ class ChannelManager:
             lang=lang,
             attachment_path=str(msg.image_path) if msg.image_path else None,
             attachment_kind="image" if msg.image_path else None,
+            meta=m_meta,
         )
         await self.bus.publish("inbox_message", {"contact_id": contact["id"], "message": saved})
         await self.bus.publish("contact_updated", self.db.get_contact(contact["id"]) or contact)
