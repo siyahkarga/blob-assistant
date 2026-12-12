@@ -2484,11 +2484,13 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             desc = t["schedule"]
         out = {**t, "schedule_text": desc, "running": rt.scheduler.is_running(t["id"])}
         if t.get("persona_id") == sch.MESSAGE_RUNNER:
+            tids = sch.message_targets(t)
             names = []
-            for cid in sch.message_targets(t):
+            for cid in tids:
                 c = rt.db.get_contact(cid)
                 names.append(c["name"] if c else "?")
             out["targets"] = names
+            out["target_ids"] = tids
             out["deliver"] = ""
         return out
 

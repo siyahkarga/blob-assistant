@@ -905,8 +905,8 @@ function renderLockModeCard() {
   if (!el) return;
   const bypass = Boolean(state.auth?.local_bypass_enabled);
   el.textContent = bypass
-    ? "🔓 Local auto-enter ON (127.0.0.1 skips password screen)"
-    : "🔒 Password lock ON (login required on sign-out)";
+    ? `🔓 ${window.t("lock_off_desc")}`
+    : `🔒 ${window.t("lock_on_desc")}`;
 }
 
 /* ── Resizable Pane Splitters (Sidebar, Logs Drawer, Inbox) ──── */
@@ -5658,6 +5658,19 @@ function populateVoiceSelects() {
   buildOptions($("ed-tts-voice"));
 }
 
+function _voiceProfileLabel(v) {
+  const pretty = v.pretty || v.id || "";
+  if (v.kind === "file") {
+    return `${pretty} (${window.t("voice_single_clip")})`;
+  }
+  if (v.kind === "folder") {
+    const langs = Array.isArray(v.languages) && v.languages.length ? v.languages.join(", ") : "multi";
+    const count = v.file_count || (Array.isArray(v.languages) ? v.languages.length : 1);
+    return `${pretty} (${window.t("voice_multi_lang").replace("{n}", count).replace("{langs}", langs)})`;
+  }
+  return v.label || pretty;
+}
+
 function renderVoiceProfilesCard() {
   const box = $("voice-profiles-list");
   if (!box) return;
@@ -5665,7 +5678,7 @@ function renderVoiceProfilesCard() {
   if ($("sounds-dir-label") && data.sounds_dir) $("sounds-dir-label").textContent = data.sounds_dir;
   box.innerHTML = "";
   if (!(data.local || []).length) {
-    box.innerHTML = `<div class="muted small">No local voices yet. Upload an .mp3/.wav file below.</div>`;
+    box.innerHTML = `<div class="muted small">${escapeHtml(window.t("voices_empty"))}</div>`;
     return;
   }
   for (const v of data.local) {
@@ -5675,7 +5688,7 @@ function renderVoiceProfilesCard() {
     row.innerHTML = `
       <div>
         <strong>🎤 ${escapeHtml(v.id)}</strong>
-        <span class="muted small">— ${escapeHtml(v.label)}</span>
+        <span class="muted small">— ${escapeHtml(_voiceProfileLabel(v))}</span>
         ${v.has_transcript ? `<span class="chan-tag">S1-mini + Chatterbox</span>` : `<span class="chan-tag">Chatterbox</span>`}
       </div>
       <audio controls preload="none" src="/api/voice/profiles/file/${enc}"></audio>
@@ -6040,6 +6053,7 @@ function handleLiveEvent(evt) {
   } else if (type === "persona_updated") {
     loadPersonas();
   } else if (type === "schedule_updated") {
+    refreshScheduledTasksCache();
     if (state.activeSettingsTab === "schedules" && $("stab-schedules")?.classList.contains("active")) loadSchedules();
   } else if (type === "agent_chats_updated") {
     loadAgentChats();
@@ -8422,12 +8436,40 @@ async function loadFactsForActivePersona() {
 async function loadContacts() {
   state.contacts = await api("/api/contacts");
   if (!state.contactGroups) loadContactGroups();
+  if (!state.scheduledTasks) refreshScheduledTasksCache();
   renderSidebarContacts();
   renderContactsList();
   if (state.selectedContactId) {
     const still = state.contacts.find((c) => c.id === state.selectedContactId);
     if (still) renderContactDetail(still, false);
   }
+}
+
+async function refreshScheduledTasksCache() {
+  try {
+    const res = await api("/api/schedules");
+    state.scheduledTasks = res.tasks || [];
+    state.scheduleChannels = res.channels || {};
+  } catch (_) {
+    return;
+  }
+  renderSidebarContacts();
+  renderContactsList();
+  refreshOpenContactTimedPanel();
+  if (typeof state._qaRefreshTimed === "function") state._qaRefreshTimed();
+}
+
+function contactTimedMessages(cid) {
+  return (state.scheduledTasks || []).filter(
+    (t) => t.persona_id === "msg" && Array.isArray(t.target_ids) && t.target_ids.includes(cid)
+  );
+}
+
+function contactsTimedMessages(ids) {
+  const set = new Set(ids || []);
+  return (state.scheduledTasks || []).filter(
+    (t) => t.persona_id === "msg" && Array.isArray(t.target_ids) && t.target_ids.some((id) => set.has(id))
+  );
 }
 
 /* ── Contacts: shared helpers ── */
@@ -8563,8 +8605,15 @@ function ctMenu(anchor, c) {
   const menu = document.createElement("div");
   menu.className = "ct-menu";
   const items = [
-    ["⚡", window.t("qa_title_short"), () => openPeopleActions([c.id])],
-    ["☑", window.t("sel_mode"), () => { state.ctSelecting = true; (state.ctSelected || (state.ctSelected = new Set())).add(c.id); renderContactsList(); }],
+    ["⚡", window.t("qa_title_short"), () => openPeopleActions([c.id], null, "task")],
+    ["⏰", window.t("qa_timed"), () => openPeopleActions([c.id], null, "timed")],
+    ["✉️", window.t("qa_send_now_short"), () => openPeopleActions([c.id], null, "msg")],
+    ["☑", window.t("sel_mode"), () => {
+      if (state.activeView !== "inbox") switchView("inbox");
+      state.ctSelecting = true;
+      (state.ctSelected || (state.ctSelected = new Set())).add(c.id);
+      renderContactsList();
+    }],
     ["🧹", window.t("ct_clear_notes"), async () => { await api(`/api/contacts/${encodeURIComponent(c.id)}/profile`, { method: "DELETE" }); loadContacts(); }],
     ["🗑", window.t("ct_delete"), () => deleteContact(c), "danger"],
   ];
@@ -8578,7 +8627,7 @@ function ctMenu(anchor, c) {
   document.body.appendChild(menu);
   const r = anchor.getBoundingClientRect();
   menu.style.top = `${Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)}px`;
-  menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+  menu.style.left = `${Math.max(8, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
   setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
 }
 
@@ -8608,9 +8657,11 @@ function renderSidebarContacts() {
     head.onclick = () => { state.contactsFilter = ch; switchView("inbox"); renderContactsList(); };
     el.appendChild(head);
     for (const c of people.slice(0, PER_CHANNEL)) {
-      const btn = document.createElement("button");
+      const row = document.createElement("div");
       const isSel = state.activeView === "inbox" && state.selectedContactId === c.id;
-      btn.className = `sb-contact-row ${isSel ? "active" : ""}`;
+      row.className = `sb-contact-row ${isSel ? "active" : ""}`;
+      row.setAttribute("role", "button");
+      row.tabIndex = 0;
       const left = document.createElement("span");
       left.className = "sb-contact-left";
       left.appendChild(ctAvatar(c, 22));
@@ -8618,15 +8669,42 @@ function renderSidebarContacts() {
       nm.className = "sb-contact-name";
       nm.textContent = c.name;
       left.appendChild(nm);
-      btn.appendChild(left);
+      row.appendChild(left);
+
+      const right = document.createElement("span");
+      right.className = "sb-contact-right";
+      const timed = contactTimedMessages(c.id);
+      if (timed.length) {
+        const activeCount = timed.filter((t) => t.enabled).length;
+        const tb = document.createElement("button");
+        tb.type = "button";
+        tb.className = `sb-timed-pill ${activeCount ? "active" : "paused"}`;
+        tb.textContent = activeCount > 1 ? `⏰${activeCount}` : "⏰";
+        tb.title = window.t("ct_timed_badge_tip").replace("{n}", timed.length);
+        tb.onclick = (e) => { e.stopPropagation(); openPeopleActions([c.id], null, "timed"); };
+        right.appendChild(tb);
+      }
       if (c.reply_mode && c.reply_mode !== "off") {
         const dot = document.createElement("span");
         dot.className = `sb-mode-dot ${c.reply_mode}`;
         dot.title = window.t(`mode_help_${c.reply_mode}`);
-        btn.appendChild(dot);
+        right.appendChild(dot);
       }
-      btn.onclick = async () => { switchView("inbox"); await selectContact(c.id); };
-      el.appendChild(btn);
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "sb-contact-more";
+      more.textContent = "⋯";
+      more.title = window.t("ct_more");
+      more.onclick = (e) => { e.stopPropagation(); ctMenu(more, c); };
+      right.appendChild(more);
+      row.appendChild(right);
+
+      row.onclick = async () => { switchView("inbox"); await selectContact(c.id); };
+      row.onkeydown = async (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); switchView("inbox"); await selectContact(c.id); }
+      };
+      row.oncontextmenu = (e) => { e.preventDefault(); ctMenu(more, c); };
+      el.appendChild(row);
     }
   }
   const allBtn = document.createElement("button");
@@ -8718,7 +8796,12 @@ function renderContactsList() {
     row.appendChild(ctAvatar(c, 40));
     const main = document.createElement("div");
     main.className = "ct-main";
-    main.innerHTML = `<div class="ct-top"><span class="ct-name"></span><span class="ct-time"></span></div><div class="ct-bottom"><span class="ct-preview"></span>${ctModeBadge(c)}<button class="ct-more" title=""></button></div>`;
+    const timed = contactTimedMessages(c.id);
+    const activeTimed = timed.filter((t) => t.enabled).length;
+    const timedHtml = timed.length
+      ? `<span class="ct-timed-chip ${activeTimed ? "active" : "paused"}" title="${escapeHtml(window.t("ct_timed_badge_tip").replace("{n}", timed.length))}">⏰${timed.length > 1 ? timed.length : ""}</span>`
+      : "";
+    main.innerHTML = `<div class="ct-top"><span class="ct-name"></span><span class="ct-time"></span></div><div class="ct-bottom"><span class="ct-preview"></span>${timedHtml}${ctModeBadge(c)}<button class="ct-more" title=""></button></div>`;
     main.querySelector(".ct-name").textContent = c.name;
     // Which app(s) the person is on: the bare logo shapes in grey right after the name (a coloured circle at the
     // row's end looked like "online"); not repeated when the list is already filtered to one app
@@ -8892,14 +8975,221 @@ function _scheduleFrom(form) {
   return `${mm} ${hh} * * ${form.querySelector(".qa-weekday").value}`;
 }
 
-function openPeopleActions(ids, group = null) {
+function _buildScheduleControls(container) {
+  const today = new Date();
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  container.innerHTML = `
+    <select class="qa-repeat"></select>
+    <span class="qa-every-wrap hidden">
+      <input class="qa-every-n" type="number" min="15" max="999" value="30" />
+      <select class="qa-every-u"></select>
+    </span>
+    <input class="qa-date" type="date" />
+    <select class="qa-weekday hidden"></select>
+    <input class="qa-time" type="time" value="10:00" />`;
+  const rep = container.querySelector(".qa-repeat");
+  for (const [v, k] of [["once", "qa_once"], ["every", "qa_every"], ["daily", "qa_daily"], ["weekdays", "qa_weekdays"], ["weekly", "qa_weekly"]]) rep.add(new Option(window.t(k), v));
+  rep.value = "daily";
+  const everyWrap = container.querySelector(".qa-every-wrap");
+  const everyN = container.querySelector(".qa-every-n");
+  const everyU = container.querySelector(".qa-every-u");
+  for (const [v, k] of [["s", "qa_unit_s"], ["m", "qa_unit_m"], ["h", "qa_unit_h"]]) everyU.add(new Option(window.t(k), v));
+  everyU.value = "s";
+  everyU.onchange = () => {
+    const minVal = everyU.value === "s" ? 15 : 1;
+    everyN.min = String(minVal);
+    if ((parseInt(everyN.value, 10) || 0) < minVal) everyN.value = String(minVal);
+  };
+  const wd = container.querySelector(".qa-weekday");
+  const lang = (window.getUiLang && window.getUiLang()) || undefined;
+  for (let i = 1; i <= 7; i++) wd.add(new Option(new Date(2024, 0, i).toLocaleDateString(lang, { weekday: "long" }), String(i % 7)));
+  const dateIn = container.querySelector(".qa-date");
+  const timeIn = container.querySelector(".qa-time");
+  dateIn.value = iso(new Date(today.getTime() + 86400000));
+  dateIn.min = iso(today);
+  const syncWhen = () => {
+    const isEvery = rep.value === "every";
+    dateIn.classList.toggle("hidden", rep.value !== "once");
+    wd.classList.toggle("hidden", rep.value !== "weekly");
+    timeIn.classList.toggle("hidden", isEvery);
+    everyWrap.classList.toggle("hidden", !isEvery);
+  };
+  rep.onchange = syncWhen;
+  syncWhen();
+  return { rep, everyWrap, everyN, everyU, wd, dateIn, timeIn, syncWhen };
+}
+
+function _populateScheduleControls(ctrls, sched) {
+  const s = String(sched || "").trim();
+  const mEvery = s.match(/^every\s+(\d+)\s*([smhd])$/i);
+  if (mEvery) {
+    ctrls.rep.value = "every";
+    const u = mEvery[2].toLowerCase();
+    ctrls.everyU.value = u === "d" ? "h" : u;
+    ctrls.everyN.value = u === "d" ? String(parseInt(mEvery[1], 10) * 24) : mEvery[1];
+    ctrls.everyU.onchange();
+    ctrls.syncWhen();
+    return;
+  }
+  const mOnce = s.match(/^once\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})$/i);
+  if (mOnce) {
+    ctrls.rep.value = "once";
+    ctrls.dateIn.min = "";
+    ctrls.dateIn.value = mOnce[1];
+    ctrls.timeIn.value = mOnce[2];
+    ctrls.syncWhen();
+    return;
+  }
+  const parts = s.split(/\s+/);
+  if (parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+    const hh = String(parseInt(parts[1], 10)).padStart(2, "0");
+    const mm = String(parseInt(parts[0], 10)).padStart(2, "0");
+    ctrls.timeIn.value = `${hh}:${mm}`;
+    if (parts[4] === "*") ctrls.rep.value = "daily";
+    else if (parts[4] === "1-5") ctrls.rep.value = "weekdays";
+    else if (/^[0-7]$/.test(parts[4])) {
+      ctrls.rep.value = "weekly";
+      ctrls.wd.value = String(parseInt(parts[4], 10) % 7);
+    }
+    ctrls.syncWhen();
+  }
+}
+
+function openEditTimedMessageModal(task, onSaved = null) {
+  document.getElementById("qa-edit-timed-modal")?.remove();
+  const ov = document.createElement("div");
+  ov.id = "qa-edit-timed-modal";
+  ov.className = "overlay";
+  const card = document.createElement("div");
+  card.className = "qa-card";
+  ov.appendChild(card);
+
+  const head = document.createElement("div");
+  head.className = "qa-head";
+  const ht = document.createElement("div");
+  ht.innerHTML = `<div class="qa-name">⏰ ${escapeHtml(window.t("ct_timed_edit"))}</div><div class="qa-sub muted small"></div>`;
+  ht.querySelector(".qa-sub").textContent = (task.targets && task.targets.length) ? task.targets.join(", ") : task.name;
+  head.appendChild(ht);
+  const x = document.createElement("button");
+  x.className = "btn-ghost small qa-x";
+  x.textContent = "✕";
+  x.onclick = () => ov.remove();
+  head.appendChild(x);
+  card.appendChild(head);
+
+  const body = document.createElement("div");
+  body.className = "qa-body";
+  const pane = document.createElement("div");
+  pane.className = "qa-pane";
+  pane.innerHTML = `<textarea class="qa-text" rows="3"></textarea><div class="qa-row qa-when"></div><div class="qa-row"><button class="btn-primary small qa-go"></button><button class="btn-ghost small qa-cancel"></button></div>`;
+  const ta = pane.querySelector(".qa-text");
+  ta.value = task.prompt || "";
+  ta.placeholder = window.t("qa_msg_ph");
+  const ctrls = _buildScheduleControls(pane.querySelector(".qa-when"));
+  _populateScheduleControls(ctrls, task.schedule);
+  const saveBtn = pane.querySelector(".qa-go");
+  saveBtn.textContent = window.t("save");
+  const cancelBtn = pane.querySelector(".qa-cancel");
+  cancelBtn.textContent = window.t("cancel");
+  cancelBtn.onclick = () => ov.remove();
+
+  saveBtn.onclick = async () => {
+    const prompt = ta.value.trim();
+    if (!prompt) { ta.focus(); return; }
+    let schedule;
+    try { schedule = _scheduleFrom(pane); } catch (err) { uiToast(err.message, "error", 4000); return; }
+    saveBtn.disabled = true;
+    try {
+      await api(`/api/schedules/${encodeURIComponent(task.id)}`, { method: "PATCH", body: { prompt, schedule } });
+      uiToast(window.t("ct_timed_saved"), "success", 3000);
+      ov.remove();
+      await refreshScheduledTasksCache();
+      if (typeof onSaved === "function") onSaved();
+    } catch (err) {
+      uiToast(err.message || String(err), "error", 6000);
+    }
+    saveBtn.disabled = false;
+  };
+  body.appendChild(pane);
+  card.appendChild(body);
+  ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+  document.body.appendChild(ov);
+  setTimeout(() => ta.focus(), 30);
+}
+
+function _renderTimedMessageList(container, tasks, { onChanged = null } = {}) {
+  container.innerHTML = "";
+  for (const t of tasks) {
+    const row = document.createElement("div");
+    row.className = `cd-timed-row ${t.enabled ? "" : "paused"}`;
+    const isShort = /\b\d+\s*s\b|seconds/i.test(`${t.schedule || ""} ${t.schedule_text || ""}`);
+    const nextTxt = t.enabled
+      ? `${window.t("ct_timed_next")}: ${_schFmt(t.next_run_ts, isShort)}`
+      : window.t("ct_timed_paused");
+    const statusLabel = t.enabled ? window.t("ct_timed_active") : window.t("ct_timed_paused");
+    row.innerHTML = `
+      <div class="cd-timed-main">
+        <div class="cd-timed-top">
+          <span class="cd-timed-pill ${t.enabled ? "active" : "paused"}">${escapeHtml(statusLabel)}</span>
+          <span class="cd-timed-when"></span>
+          <span class="cd-timed-next muted small"></span>
+        </div>
+        <div class="cd-timed-msg"></div>
+      </div>
+      <div class="cd-timed-acts"></div>`;
+    row.querySelector(".cd-timed-when").textContent = t.schedule_text || t.schedule;
+    row.querySelector(".cd-timed-next").textContent = nextTxt;
+    row.querySelector(".cd-timed-msg").textContent = t.prompt || "";
+    const acts = row.querySelector(".cd-timed-acts");
+    const mkBtn = (label, title, fn, cls = "btn-ghost small") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = label;
+      b.title = title;
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        b.disabled = true;
+        try {
+          await fn();
+          await refreshScheduledTasksCache();
+          if (typeof onChanged === "function") onChanged();
+        } catch (err) {
+          uiToast(err.message || String(err), "error", 5000);
+        }
+        b.disabled = false;
+      };
+      acts.appendChild(b);
+    };
+    mkBtn(
+      t.enabled ? `⏸ ${window.t("sch_pause")}` : `▶ ${window.t("sch_resume")}`,
+      t.enabled ? window.t("sch_pause") : window.t("sch_resume"),
+      () => api(`/api/schedules/${encodeURIComponent(t.id)}`, { method: "PATCH", body: { enabled: !t.enabled } }),
+    );
+    mkBtn(`✎ ${window.t("ct_edit")}`, window.t("ct_timed_edit"), () => openEditTimedMessageModal(t, onChanged));
+    mkBtn(
+      "🗑",
+      window.t("sch_delete"),
+      async () => {
+        if (!(await uiConfirm(window.t("sch_delete_confirm").replace("{name}", t.name), { title: window.t("sch_delete"), danger: true, icon: "⏰" }))) return;
+        await api(`/api/schedules/${encodeURIComponent(t.id)}`, { method: "DELETE" });
+      },
+      "btn-ghost small danger",
+    );
+    container.appendChild(row);
+  }
+}
+
+function openPeopleActions(ids, group = null, initialTab = "task") {
   ids = [...new Set(ids)].filter((id) => state.contacts.some((c) => c.id === id));
   if (!ids.length) { uiToast(window.t("qa_none"), "info", 3000); return; }
   document.getElementById("qa-modal")?.remove();
+  state._qaRefreshTimed = null;
   const one = ids.length === 1 ? state.contacts.find((c) => c.id === ids[0]) : null;
   const ov = document.createElement("div");
   ov.id = "qa-modal";
   ov.className = "overlay";
+  const closeModal = () => { state._qaRefreshTimed = null; ov.remove(); };
   const card = document.createElement("div");
   card.className = "qa-card";
   ov.appendChild(card);
@@ -8915,7 +9205,7 @@ function openPeopleActions(ids, group = null) {
   const x = document.createElement("button");
   x.className = "btn-ghost small qa-x";
   x.textContent = "✕";
-  x.onclick = () => ov.remove();
+  x.onclick = closeModal;
   head.appendChild(x);
   card.appendChild(head);
 
@@ -8926,6 +9216,7 @@ function openPeopleActions(ids, group = null) {
   card.appendChild(tabs);
   card.appendChild(body);
   const panes = {};
+  const tabMap = {};
   const addTab = (key, label) => {
     const b = document.createElement("button");
     b.className = "qa-tab";
@@ -8936,6 +9227,7 @@ function openPeopleActions(ids, group = null) {
     p.className = "qa-pane hidden";
     body.appendChild(p);
     panes[key] = p;
+    tabMap[key] = { b, p };
     return { b, p };
   };
 
@@ -8985,52 +9277,28 @@ function openPeopleActions(ids, group = null) {
 
   // Timed message (no AI: the text goes out word for word)
   const tTime = addTab("timed", `⏰ ${window.t("qa_timed")}`);
-  const today = new Date();
-  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   tTime.p.innerHTML = `<div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
-    <div class="qa-row qa-when">
-      <select class="qa-repeat"></select>
-      <span class="qa-every-wrap hidden">
-        <input class="qa-every-n" type="number" min="15" max="999" value="30" />
-        <select class="qa-every-u"></select>
-      </span>
-      <input class="qa-date" type="date" />
-      <select class="qa-weekday hidden"></select>
-      <input class="qa-time" type="time" value="10:00" />
-    </div>
-    <div class="qa-row"><button class="btn-primary small qa-go"></button></div>`;
+    <div class="qa-row qa-when"></div>
+    <div class="qa-row"><button class="btn-primary small qa-go"></button></div>
+    <div class="qa-timed-existing hidden"><div class="qa-timed-existing-title small muted"></div><div class="qa-timed-existing-list"></div></div>`;
   tTime.p.querySelector(".qa-help").textContent = window.t("qa_timed_help");
   const timedText = tTime.p.querySelector(".qa-text");
   timedText.placeholder = window.t("qa_msg_ph");
-  const rep = tTime.p.querySelector(".qa-repeat");
-  for (const [v, k] of [["once", "qa_once"], ["every", "qa_every"], ["daily", "qa_daily"], ["weekdays", "qa_weekdays"], ["weekly", "qa_weekly"]]) rep.add(new Option(window.t(k), v));
-  rep.value = "daily";
-  const everyWrap = tTime.p.querySelector(".qa-every-wrap");
-  const everyN = tTime.p.querySelector(".qa-every-n");
-  const everyU = tTime.p.querySelector(".qa-every-u");
-  for (const [v, k] of [["s", "qa_unit_s"], ["m", "qa_unit_m"], ["h", "qa_unit_h"]]) everyU.add(new Option(window.t(k), v));
-  everyU.value = "s";
-  everyU.onchange = () => {
-    const minVal = everyU.value === "s" ? 15 : 1;
-    everyN.min = String(minVal);
-    if ((parseInt(everyN.value, 10) || 0) < minVal) everyN.value = String(minVal);
+  const tCtrls = _buildScheduleControls(tTime.p.querySelector(".qa-when"));
+  const { rep, wd, dateIn, timeIn } = tCtrls;
+  const existingWrap = tTime.p.querySelector(".qa-timed-existing");
+  const existingTitle = tTime.p.querySelector(".qa-timed-existing-title");
+  const existingList = tTime.p.querySelector(".qa-timed-existing-list");
+  const renderExistingTimed = () => {
+    const mine = contactsTimedMessages(ids);
+    existingWrap.classList.toggle("hidden", !mine.length);
+    if (!mine.length) return;
+    existingTitle.textContent = `${window.t("ct_timed_existing")} (${mine.length})`;
+    _renderTimedMessageList(existingList, mine, { onChanged: renderExistingTimed });
   };
-  const wd = tTime.p.querySelector(".qa-weekday");
-  const lang = (window.getUiLang && window.getUiLang()) || undefined;
-  for (let i = 1; i <= 7; i++) wd.add(new Option(new Date(2024, 0, i).toLocaleDateString(lang, { weekday: "long" }), String(i % 7)));
-  const dateIn = tTime.p.querySelector(".qa-date");
-  const timeIn = tTime.p.querySelector(".qa-time");
-  dateIn.value = iso(new Date(today.getTime() + 86400000));
-  dateIn.min = iso(today);
-  const syncWhen = () => {
-    const isEvery = rep.value === "every";
-    dateIn.classList.toggle("hidden", rep.value !== "once");
-    wd.classList.toggle("hidden", rep.value !== "weekly");
-    timeIn.classList.toggle("hidden", isEvery);
-    everyWrap.classList.toggle("hidden", !isEvery);
-  };
-  rep.onchange = syncWhen;
-  syncWhen();
+  state._qaRefreshTimed = renderExistingTimed;
+  renderExistingTimed();
+  refreshScheduledTasksCache();
   const goTime = tTime.p.querySelector(".qa-go");
   goTime.textContent = window.t("qa_timed_go");
   goTime.onclick = async () => {
@@ -9045,7 +9313,8 @@ function openPeopleActions(ids, group = null) {
         ? (t.schedule_text || schedule)
         : [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", timeIn.value].filter(Boolean).join(" · ");
       uiToast(window.t("qa_timed_done").replace("{when}", when || t.schedule_text || schedule), "info", 6000);
-      ov.remove();
+      timedText.value = "";
+      await refreshScheduledTasksCache();
     } catch (err) { uiToast(err.message || String(err), "error", 6000); }
     goTime.disabled = false;
   };
@@ -9123,10 +9392,13 @@ function openPeopleActions(ids, group = null) {
     };
   }
 
-  tabs.querySelector(".qa-tab").click();
-  ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+  (tabMap[initialTab]?.b || tabs.querySelector(".qa-tab")).click();
+  ov.onclick = (e) => { if (e.target === ov) closeModal(); };
   document.body.appendChild(ov);
-  setTimeout(() => taskText.focus(), 30);
+  setTimeout(() => {
+    const focusEl = initialTab === "timed" ? timedText : initialTab === "msg" ? msgText : taskText;
+    focusEl?.focus();
+  }, 30);
 }
 
 async function setContactMode(cid, mode, durationMinutes = null) {
@@ -9172,6 +9444,47 @@ function _ctModeControl(contact) {
     wrap.appendChild(until);
   }
   return wrap;
+}
+
+function _buildContactTimedSection(contact) {
+  const tasks = contactTimedMessages(contact.id);
+  const d = document.createElement("details");
+  d.className = `cd-timed ${tasks.length ? "" : "hidden"}`;
+  d.id = "cd-timed";
+  d.open = true;
+  if (!tasks.length) return d;
+  const activeCount = tasks.filter((t) => t.enabled).length;
+  const sum = document.createElement("summary");
+  sum.className = "cd-timed-sum";
+  sum.innerHTML = `
+    <span class="cd-timed-sum-left">
+      ⏰ <strong>${escapeHtml(window.t("ct_timed_title"))}</strong>
+      <span class="cd-timed-count">${activeCount}/${tasks.length}</span>
+    </span>`;
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = "btn-ghost small cd-timed-add";
+  addBtn.textContent = `+ ${window.t("add")}`;
+  addBtn.title = window.t("ct_timed_add");
+  addBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openPeopleActions([contact.id], null, "timed"); };
+  sum.appendChild(addBtn);
+  d.appendChild(sum);
+  const body = document.createElement("div");
+  body.className = "cd-timed-body";
+  _renderTimedMessageList(body, tasks);
+  d.appendChild(body);
+  return d;
+}
+
+function refreshOpenContactTimedPanel() {
+  if (!state.selectedContactId) return;
+  const contact = (state.contacts || []).find((c) => c.id === state.selectedContactId);
+  const old = $("cd-timed");
+  if (!contact || !old) return;
+  const wasOpen = old.open;
+  const next = _buildContactTimedSection(contact);
+  if (!old.classList.contains("hidden")) next.open = wasOpen;
+  old.replaceWith(next);
 }
 
 async function renderContactDetail(contact, fetchMsgs = true) {
@@ -9239,6 +9552,7 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     box.innerHTML = "";
     box.appendChild(head());
     box.appendChild(help());
+    box.appendChild(_buildContactTimedSection(contact));
     box.appendChild(notes());
     const msgs = document.createElement("div");
     msgs.id = "inbox-msgs";
@@ -9337,9 +9651,10 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     for (const m of list) appendInboxMessage(m, contact.id);
     msgs.scrollTop = msgs.scrollHeight;
   } else {
-    // Refresh only the header, help and notes (the messages and what you are typing stay)
+    // Refresh only the header, timed messages, help and notes (the messages and what you are typing stay)
     const oldHead = $("cd-head");
     if (oldHead) oldHead.replaceWith(head());
+    refreshOpenContactTimedPanel();
     const oldNotes = $("cd-notes");
     if (oldNotes) { const open = oldNotes.open; const n = notes(); n.open = open; oldNotes.replaceWith(n); }
   }
@@ -10300,8 +10615,8 @@ async function loadSystemStatus() {
   renderEditorBackendModels(false);
   if ($("loaded-models-detail")) {
     $("loaded-models-detail").textContent = sys.loaded_models?.length
-      ? `Loaded in VRAM: ${sys.loaded_models.join(", ")}`
-      : "VRAM idle — no LLM currently resident";
+      ? window.t("vram_loaded").replace("{models}", sys.loaded_models.join(", "))
+      : window.t("vram_idle");
   }
   const chBox = $("channels-detail");
   if (chBox) {
@@ -10310,7 +10625,8 @@ async function loadSystemStatus() {
       const line = document.createElement("div");
       line.className = "row-gap";
       const dot = info.connected ? "🟢" : info.enabled ? "🟡" : "⚪";
-      line.innerHTML = `<span>${dot} <strong>${name.toUpperCase()}</strong></span><span class="muted small">${info.connected ? "Connected" : info.enabled ? "Waiting" : "Disabled"}</span>`;
+      const stLabel = info.connected ? window.t("ch_connected") : info.enabled ? window.t("ch_waiting") : window.t("ch_disabled");
+      line.innerHTML = `<span>${dot} <strong>${name.toUpperCase()}</strong></span><span class="muted small">${escapeHtml(stLabel)}</span>`;
       chBox.appendChild(line);
     }
   }
@@ -10329,8 +10645,8 @@ async function pollGpuLive() {
       if ($("loaded-models-detail")) {
         const dets = res.loaded_details || [];
         $("loaded-models-detail").textContent = dets.length
-          ? `Loaded in VRAM: ${dets.map((d) => `${d.name}${d.vram_gb ? ` (${d.vram_gb} GB)` : ""}`).join(", ")}`
-          : "VRAM idle — no LLM currently resident";
+          ? window.t("vram_loaded").replace("{models}", dets.map((d) => `${d.name}${d.vram_gb ? ` (${d.vram_gb} GB)` : ""}`).join(", "))
+          : window.t("vram_idle");
       }
     }
   } catch (_) {}
@@ -10706,8 +11022,21 @@ function bindStaticEvents() {
     renderAgentChats();
     renderSidebarFlatResults();
     renderSidebarContacts();
+    renderContactsList();
+    renderVoiceProfilesCard();
+    renderLockModeCard();
     syncEffortAndPermUI();
     updatePowerUI(state.aiPoweredOn);
+    if (state.selectedContactId) {
+      const sel = (state.contacts || []).find((c) => c.id === state.selectedContactId);
+      if (sel) renderContactDetail(sel, false);
+    }
+    if (state.activeView === "inbox") refreshInboxChannels();
+    if (state.activeView === "settings") {
+      loadSystemStatus();
+      if (state.activeSettingsTab === "schedules") loadSchedules();
+      if (state.activeSettingsTab === "providers") loadRemoteProviders();
+    }
   };
 
   // Power ON/OFF & Emergency Stop
@@ -11620,21 +11949,31 @@ function bindStaticEvents() {
   $("btn-wa-qr").onclick = async () => {
     const box = $("wa-qr-box");
     box.classList.remove("hidden");
-    box.textContent = "Fetching QR…";
-    const res = await api("/api/channels/whatsapp/qr");
-    box.textContent = JSON.stringify(res, null, 2);
+    box.textContent = window.t("wa_qr_fetching");
+    try {
+      const res = await api("/api/channels/whatsapp/qr");
+      if (res && res.code === "bridge_unreachable") {
+        box.textContent = window.t("wa_bridge_unreachable");
+      } else if (res && res.error && Object.keys(res).length <= 2) {
+        box.textContent = String(res.error);
+      } else {
+        box.textContent = JSON.stringify(res, null, 2);
+      }
+    } catch (_) {
+      box.textContent = window.t("wa_bridge_unreachable");
+    }
   };
 
   $("set-pin-btn").onclick = async () => {
     const res = await api("/api/auth/pin/set", { method: "POST", body: { pin: $("set-pin-input").value } });
     refreshWsAuth(res.token);
-    $("set-pin-status").textContent = res.pin_enabled ? "✅ PIN enabled." : "🔓 PIN disabled.";
+    $("set-pin-status").textContent = res.pin_enabled ? `✅ ${window.t("pin_enabled_msg")}` : `🔓 ${window.t("pin_disabled_msg")}`;
     $("set-pin-input").value = "";
   };
   $("clear-pin-btn").onclick = async () => {
     const res = await api("/api/auth/pin/set", { method: "POST", body: { pin: "" } });
     refreshWsAuth(res.token);
-    $("set-pin-status").textContent = "🔓 PIN disabled.";
+    $("set-pin-status").textContent = `🔓 ${window.t("pin_disabled_msg")}`;
     $("set-pin-input").value = "";
   };
 
@@ -11950,9 +12289,10 @@ async function loadMcpServerCard(state0 = null) {
 
 /* ── Settings → Scheduled tasks ── */
 
-function _schFmt(ts) {
+function _schFmt(ts, withSeconds = false) {
   if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const lang = (window.getUiLang && window.getUiLang()) || undefined;
+  return new Date(ts * 1000).toLocaleString(lang, { dateStyle: "medium", timeStyle: withSeconds ? "medium" : "short" });
 }
 
 async function openScheduledChat(t) {
@@ -12016,11 +12356,15 @@ async function loadSchedules() {
     };
     btn(window.t("sch_run_now"), () => api(`/api/schedules/${t.id}/run`, { method: "POST" }));
     btn(t.enabled ? window.t("sch_pause") : window.t("sch_resume"),
-      () => api(`/api/schedules/${t.id}`, { method: "PATCH", body: { enabled: !t.enabled } }));
+      async () => { await api(`/api/schedules/${t.id}`, { method: "PATCH", body: { enabled: !t.enabled } }); refreshScheduledTasksCache(); });
+    if (t.persona_id === "msg") {
+      btn(`✎ ${window.t("ct_edit")}`, () => openEditTimedMessageModal(t, () => loadSchedules()));
+    }
     if (t.session_id) btn(window.t("sch_open_chat"), () => openScheduledChat(t));
     btn(window.t("sch_delete"), async () => {
       if (!(await uiConfirm(window.t("sch_delete_confirm").replace("{name}", t.name), { title: window.t("sch_delete"), danger: true, icon: "⏰" }))) return;
       await api(`/api/schedules/${t.id}`, { method: "DELETE" });
+      refreshScheduledTasksCache();
     }, "btn-ghost small danger");
     list.appendChild(row);
   }

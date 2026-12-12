@@ -82,8 +82,8 @@ class WhatsAppAdapter(ChannelAdapter):
                 if r.status_code == 200:
                     return r.json()
         except Exception as exc:
-            return {"error": str(exc)}
-        return {"error": "WhatsApp köprüsüne ulaşılamadı"}
+            return {"error": str(exc), "code": "bridge_unreachable"}
+        return {"error": "WhatsApp bridge is unreachable", "code": "bridge_unreachable"}
 
     async def ingest_webhook(self, payload: dict[str, Any]) -> bool:
         """

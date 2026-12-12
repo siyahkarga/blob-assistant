@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.13
+
+- **Quick Actions (`⋯`) right on main-page sidebar contacts.** Every contact in the sidebar now shows a `⋯` menu
+  button (plus right-click menu) to open **Actions**, **Timed message**, or **Send message** directly from the main
+  page without navigating away.
+- **View, edit, pause and delete timed messages directly on each contact.** Contacts with scheduled messages display an
+  `⏰` badge in the sidebar and Contacts list, a live **Timed messages** panel directly inside the contact screen, and
+  an existing-schedules section inside **Actions → Timed message** — with one-click **Pause / Resume**, inline **Edit**
+  (text & schedule including `Every…`), and **Delete**, synced live via WebSocket.
+- **Complete 10-language UI translations.** Filled all 731 UI strings across all 10 supported languages (`en`, `tr`,
+  `de`, `es`, `fr`, `it`, `pt`, `ru`, `ja`, `zh`), wired `data-i18n` across modals, drawers, sidebar sections, context
+  menus and Settings cards, and localized Voice Profiles labels, Channel statuses, VRAM status and WhatsApp bridge
+  messages. Also cleaned example voice filenames from `voice/tts.py` comments (no user audio files are ever bundled).
+
 ## 1.3.12
 
 - **Claude Code Desktop pinned chats in the sidebar.** Imported Claude Code sessions now read starred/pinned flags

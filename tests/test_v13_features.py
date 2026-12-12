@@ -955,6 +955,7 @@ class SignalAppTests(unittest.TestCase):
             self.assertEqual(t["persona_id"], "msg")
             listed = next(x for x in c.get("/api/schedules").json()["tasks"] if x["id"] == t["id"])
             self.assertEqual(listed["targets"], ["Grup A"])
+            self.assertEqual(listed["target_ids"], [a["id"]])
             self.assertEqual(c.post("/api/contacts/timed-message", json={"ids": [a["id"]], "text": "x", "schedule": "once 2001-01-01 10:00"}, headers=ORIGIN).status_code, 400)
             n1 = len(sent)
             self.assertEqual(c.post(f"/api/schedules/{t['id']}/run", headers=ORIGIN).status_code, 200)

@@ -46,22 +46,22 @@
   <div id="secret-prompt-modal" class="overlay hidden">
     <div class="auth-card secret-modal-card" role="dialog" aria-modal="true">
       <div class="auth-logo">🔐</div>
-      <h3>Secure Secret Input</h3>
-      <div class="secret-zk-badge">Zero-Knowledge · Hidden from LLM, chat history &amp; logs</div>
+      <h3 data-i18n="secret_title">Secure Secret Input</h3>
+      <div class="secret-zk-badge" data-i18n="secret_badge">Zero-Knowledge · Hidden from LLM, chat history &amp; logs</div>
       <p id="secret-prompt-desc" class="muted small"></p>
       <div class="secret-env-row">
-        <span class="muted small">Injected as:</span>
+        <span class="muted small" data-i18n="secret_injected_as">Injected as:</span>
         <code id="secret-prompt-env" class="cmd-chip">$SECRET</code>
       </div>
       <pre id="secret-prompt-cmd" class="code-box hidden"></pre>
-      <input id="secret-prompt-input" type="text" class="secret-mask" placeholder="Enter password, token, or API key…" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
+      <input id="secret-prompt-input" type="text" class="secret-mask" data-i18n-placeholder="secret_placeholder" placeholder="Enter password, token, or API key…" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
       <label class="check-row" style="justify-content:flex-start;">
         <input id="secret-prompt-persist" type="checkbox" />
-        <span class="small muted">Remember encrypted on local disk (AES-Fernet)</span>
+        <span class="small muted" data-i18n="secret_remember">Remember encrypted on local disk (AES-Fernet)</span>
       </label>
       <div class="row-gap mt-8">
-        <button id="secret-prompt-submit" class="btn-primary" type="button">🔐 Submit Blindly</button>
-        <button id="secret-prompt-cancel" class="btn-ghost" type="button">Cancel</button>
+        <button id="secret-prompt-submit" class="btn-primary" type="button">🔐 <span data-i18n="secret_submit">Submit Blindly</span></button>
+        <button id="secret-prompt-cancel" class="btn-ghost" type="button" data-i18n="cancel">Cancel</button>
       </div>
     </div>
   </div>
@@ -86,7 +86,7 @@
             </p>
           </div>
         </div>
-        <button id="new-proj-close-btn" class="np-icon-btn" type="button" title="Close" aria-label="Close">
+        <button id="new-proj-close-btn" class="np-icon-btn" type="button" data-i18n-title="close" title="Close" aria-label="Close">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
         </button>
       </header>
@@ -100,7 +100,7 @@
           <div class="np-field-header">
             <label class="np-field-label" for="new-proj-name" data-i18n="project_name_label">Project Name</label>
             <span id="np-slug-hint" class="np-slug-hint">
-              subfolder: <span id="np-slug-val"></span>
+              <span data-i18n="np_subfolder">subfolder:</span> <span id="np-slug-val"></span>
             </span>
           </div>
           <input
@@ -118,8 +118,8 @@
           <div class="np-field-header">
             <span class="np-field-label" data-i18n="workspace_dir_label">Workspace Location</span>
             <div class="np-segmented" role="tablist">
-              <button id="np-tab-auto" class="np-seg-btn active" type="button" role="tab" aria-selected="true">Auto (Default)</button>
-              <button id="np-tab-choose" class="np-seg-btn" type="button" role="tab" aria-selected="false">Choose Folder</button>
+              <button id="np-tab-auto" class="np-seg-btn active" type="button" role="tab" aria-selected="true" data-i18n="np_tab_auto">Auto (Default)</button>
+              <button id="np-tab-choose" class="np-seg-btn" type="button" role="tab" aria-selected="false" data-i18n="np_tab_choose">Choose Folder</button>
             </div>
           </div>
 
@@ -132,25 +132,25 @@
                 </div>
                 <div class="np-default-meta">
                   <div class="np-default-title-row">
-                    <span class="np-default-title">Default projects directory</span>
+                    <span class="np-default-title" data-i18n="np_default_dir">Default projects directory</span>
                     <span class="np-active-pill">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
-                      Selected
+                      <span data-i18n="np_selected">Selected</span>
                     </span>
                   </div>
                   <div id="np-default-path" class="np-default-path">~/Documents/BlobAssistant/projects</div>
                 </div>
               </div>
-              <button id="np-change-default-btn" class="np-btn-subtle" type="button">Change...</button>
+              <button id="np-change-default-btn" class="np-btn-subtle" type="button" data-i18n="np_change">Change...</button>
             </div>
 
             <div id="proj-recent-section" class="np-recent-section hidden">
               <div class="np-recent-header">
                 <span class="np-recent-title">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
-                  Recent Directories
+                  <span data-i18n="np_recent_dirs">Recent Directories</span>
                 </span>
-                <button id="np-toggle-recent-btn" class="np-recent-toggle-btn hidden" type="button">Show all</button>
+                <button id="np-toggle-recent-btn" class="np-recent-toggle-btn hidden" type="button" data-i18n="np_show_all">Show all</button>
               </div>
               <div id="proj-recent-list" class="np-recent-grid"></div>
             </div>
@@ -162,15 +162,15 @@
               <!-- Left Sidebar -->
               <aside class="np-explorer-sidebar" aria-label="Quick locations and drives">
                 <div id="np-side-recent-wrap">
-                  <div class="np-sidebar-group-title">Recent</div>
+                  <div class="np-sidebar-group-title" data-i18n="np_recent">Recent</div>
                   <div id="np-side-recent" class="np-sidebar-list"></div>
                 </div>
                 <div>
-                  <div class="np-sidebar-group-title">Locations</div>
+                  <div class="np-sidebar-group-title" data-i18n="np_locations">Locations</div>
                   <div id="np-side-locations" class="np-sidebar-list"></div>
                 </div>
                 <div id="np-side-drives-wrap">
-                  <div class="np-sidebar-group-title">Drives</div>
+                  <div class="np-sidebar-group-title" data-i18n="np_drives">Drives</div>
                   <div id="np-side-drives" class="np-sidebar-list"></div>
                 </div>
               </aside>
@@ -178,27 +178,27 @@
               <!-- Right Explorer Pane -->
               <section class="np-explorer-main">
                 <div class="np-explorer-toolbar">
-                  <button id="fs-up-btn" class="np-tool-btn" type="button" title="Up one directory">
+                  <button id="fs-up-btn" class="np-tool-btn" type="button" data-i18n-title="np_up_dir" title="Up one directory">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                   </button>
                   <nav id="fs-breadcrumbs" class="np-breadcrumbs" aria-label="Current path"></nav>
                   <div class="np-filter-wrap">
                     <svg class="np-filter-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
-                    <input id="fs-filter-input" class="np-filter-input" type="text" placeholder="Filter..." />
+                    <input id="fs-filter-input" class="np-filter-input" type="text" data-i18n-placeholder="np_filter_ph" placeholder="Filter..." />
                   </div>
-                  <button id="fs-hidden-btn" class="np-tool-btn bordered mono" type="button" title="Toggle hidden folders" aria-pressed="false">.*</button>
-                  <button id="fs-mkdir-btn" class="np-tool-btn primary-soft" type="button" title="Create new folder">
+                  <button id="fs-hidden-btn" class="np-tool-btn bordered mono" type="button" data-i18n-title="np_toggle_hidden" title="Toggle hidden folders" aria-pressed="false">.*</button>
+                  <button id="fs-mkdir-btn" class="np-tool-btn primary-soft" type="button" data-i18n-title="np_new_folder_tip" title="Create new folder">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 10v6M9 13h6" /><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></svg>
-                    Folder
+                    <span data-i18n="np_new_folder">Folder</span>
                   </button>
                 </div>
 
                 <div id="np-folder-list" class="np-folder-list" role="listbox">
                   <div id="np-inline-new-row" class="np-inline-new-row">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#b38cff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" /></svg>
-                    <input id="np-new-folder-input" class="np-inline-new-input" type="text" placeholder="New folder name..." />
-                    <button id="np-confirm-folder-btn" class="np-inline-create-btn" type="button">Create</button>
-                    <button id="np-cancel-folder-btn" class="np-icon-btn" style="width:22px;height:22px" type="button" title="Cancel">
+                    <input id="np-new-folder-input" class="np-inline-new-input" type="text" data-i18n-placeholder="np_new_folder_ph" placeholder="New folder name..." />
+                    <button id="np-confirm-folder-btn" class="np-inline-create-btn" type="button" data-i18n="np_create">Create</button>
+                    <button id="np-cancel-folder-btn" class="np-icon-btn" style="width:22px;height:22px" type="button" data-i18n-title="cancel" title="Cancel">
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12" /></svg>
                     </button>
                   </div>
@@ -206,7 +206,7 @@
                 </div>
 
                 <div class="np-explorer-status">
-                  <span>Click to select · Double-click to open</span>
+                  <span data-i18n="np_select_hint">Click to select · Double-click to open</span>
                   <div class="np-status-disk">
                     <div class="np-status-bar-track"><div id="np-status-bar-fill" class="np-status-bar-fill" style="width:0%"></div></div>
                     <span id="fs-status-disk" class="mono"></span>
@@ -224,9 +224,9 @@
           <span class="np-dest-badge" aria-hidden="true">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5" /></svg>
           </span>
-          <span class="np-dest-label">Destination</span>
+          <span class="np-dest-label" data-i18n="np_destination">Destination</span>
           <span id="np-dest-preview" class="np-dest-path" title=""></span>
-          <span id="np-existing-note" class="np-existing-note hidden" title="Reads existing CLAUDE.md, AGENTS.md, README.md, .md &amp; Git status without adding any files to your folder.">✓ Reads existing .md &amp; Git · adds 0 files</span>
+          <span id="np-existing-note" class="np-existing-note hidden" data-i18n="np_existing_note" title="Reads existing CLAUDE.md, AGENTS.md, README.md, .md &amp; Git status without adding any files to your folder.">✓ Reads existing .md &amp; Git · adds 0 files</span>
         </div>
         <div class="np-footer-actions">
           <button id="new-proj-cancel-btn" class="np-btn-secondary" type="button" data-i18n="cancel">Cancel</button>
@@ -357,14 +357,14 @@
       <div class="pro-dialog-head">
         <span id="ui-dialog-icon" class="pro-dialog-icon">ℹ️</span>
         <div class="pro-dialog-title-wrap">
-          <h3 id="ui-dialog-title">Confirm</h3>
+          <h3 id="ui-dialog-title" data-i18n="confirm">Confirm</h3>
           <p id="ui-dialog-msg" class="muted small"></p>
         </div>
       </div>
       <div id="ui-dialog-fields" class="stack hidden"></div>
       <div class="pro-dialog-actions">
-        <button id="ui-dialog-cancel" class="btn-ghost small">Cancel</button>
-        <button id="ui-dialog-ok" class="btn-primary small">Confirm</button>
+        <button id="ui-dialog-cancel" class="btn-ghost small" data-i18n="cancel">Cancel</button>
+        <button id="ui-dialog-ok" class="btn-primary small" data-i18n="confirm">Confirm</button>
       </div>
     </div>
   </div>
@@ -424,7 +424,7 @@
     <button id="pctx-act-open" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-        <span>Open in</span>
+        <span data-i18n="pctx_open_in">Open in</span>
       </span>
       <span class="ctx-key">›</span>
     </button>
@@ -432,7 +432,7 @@
     <button id="pctx-act-pin" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
-        <span id="pctx-pin-label">Pin project</span>
+        <span id="pctx-pin-label" data-i18n="pctx_pin">Pin project</span>
       </span>
       <span class="ctx-key">P</span>
     </button>
@@ -446,7 +446,7 @@
     <button id="pctx-act-folder" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-        <span>Change folder...</span>
+        <span data-i18n="pctx_change_folder">Change folder...</span>
       </span>
       <span class="ctx-key"></span>
     </button>
@@ -454,14 +454,14 @@
     <button id="pctx-act-archive" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
-        <span id="pctx-archive-label">Archive</span>
+        <span id="pctx-archive-label" data-i18n="pctx_archive">Archive</span>
       </span>
       <span class="ctx-key">A</span>
     </button>
     <button id="pctx-act-delete" class="ctx-item danger" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-        <span>Delete project</span>
+        <span data-i18n="pctx_delete">Delete project</span>
       </span>
       <span class="ctx-key">D</span>
     </button>
@@ -472,14 +472,14 @@
     <button id="pctx-open-fm" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico accent" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-        <span>File manager</span>
+        <span data-i18n="pctx_file_manager">File manager</span>
       </span>
       <span class="ctx-key">1</span>
     </button>
     <button id="pctx-open-term" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-        <span>Terminal</span>
+        <span data-i18n="btn_terminal">Terminal</span>
       </span>
       <span class="ctx-key">2</span>
     </button>
@@ -493,7 +493,7 @@
     <button id="pctx-open-copy" class="ctx-item" type="button">
       <span class="pctx-left">
         <svg class="pctx-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-        <span>Copy path</span>
+        <span data-i18n="pctx_copy_path">Copy path</span>
       </span>
       <span class="ctx-key">4</span>
     </button>
@@ -626,7 +626,7 @@
         <!-- Section 0: Pinned Chats (Collapsible — auto-shown when >=1 chat is pinned!) -->
         <div id="pinned-sidebar-section" class="sidebar-section hidden">
           <button id="pinned-toggle-btn" class="pinned-section-head" type="button">
-            <span>Pinned</span>
+            <span data-i18n="nav_pinned">Pinned</span>
             <svg id="pinned-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
           <div id="pinned-chats-list" class="pinned-chats-list"></div>
@@ -647,7 +647,7 @@
         <!-- Section 1.5: Standalone Projectless CHATS (Image #8 — created by + New Chat) -->
         <div id="standalone-chats-section" class="sidebar-section hidden">
           <div class="nav-label-row">
-            <span class="nav-label">CHATS</span>
+            <span class="nav-label" data-i18n="nav_chats">CHATS</span>
           </div>
           <div id="standalone-chats-list" class="standalone-chats-list"></div>
         </div>
@@ -658,7 +658,7 @@
         <!-- Section 1.8: Collapsible Archived Projects & Chats -->
         <div id="archived-sidebar-section" class="sidebar-section hidden">
           <button id="archived-toggle-btn" class="pinned-section-head" type="button">
-            <span>Archived</span>
+            <span data-i18n="nav_archived">Archived</span>
             <span id="archived-count-pill" class="count-pill">0</span>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
           </button>
@@ -712,7 +712,7 @@
       <section id="view-chat" class="view active">
         <header class="view-header">
           <div class="header-left single-row">
-            <button id="sidebar-toggle-btn" class="hdr-icon-btn" type="button" title="Toggle Sidebar" aria-label="Toggle Sidebar">
+            <button id="sidebar-toggle-btn" class="hdr-icon-btn" type="button" data-i18n-title="hdr_toggle_sidebar" title="Toggle Sidebar" aria-label="Toggle Sidebar">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
             </button>
 
@@ -725,14 +725,14 @@
 
             <!-- Agent Clean Single-Line Breadcrumb (Design Image #5) -->
             <div id="active-project-crumb" class="hdr-breadcrumb">
-              <button id="crumb-project-btn" class="hdr-proj-btn" type="button" title="Project workspace">
+              <button id="crumb-project-btn" class="hdr-proj-btn" type="button" data-i18n-title="hdr_project_workspace" title="Project workspace">
                 <svg class="hdr-folder-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
                 <span id="crumb-project-name">Project</span>
               </button>
               <span id="crumb-sep" class="hdr-sep">/</span>
-              <span id="crumb-chat-title" class="hdr-chat-title">New Chat</span>
+              <span id="crumb-chat-title" class="hdr-chat-title" data-i18n="new_chat_short">New Chat</span>
 
-              <button id="crumb-path-chip" class="hdr-path-chip mono hidden" type="button" title="Click to copy workspace path"></button>
+              <button id="crumb-path-chip" class="hdr-path-chip mono hidden" type="button" data-i18n-title="hdr_copy_workspace" title="Click to copy workspace path"></button>
               <button id="crumb-project-md-btn" class="hdr-md-pill hidden" type="button" data-i18n-title="project_md_desc" title="Inspect or edit PROJECT.md">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
                 <span>PROJECT.md</span>
@@ -741,7 +741,7 @@
 
               <!-- Standalone Chat: + Add to Project quick dropdown -->
               <div id="hdr-add-proj-wrap" class="popover-anchor hidden">
-                <button id="hdr-add-proj-btn" class="hdr-add-proj-pill" type="button">+ Add to Project</button>
+                <button id="hdr-add-proj-btn" class="hdr-add-proj-pill" type="button" data-i18n="hdr_add_to_project">+ Add to Project</button>
                 <div id="hdr-add-proj-menu" class="popover-panel hdr-add-proj-menu hidden"></div>
               </div>
             </div>
@@ -761,7 +761,7 @@
                 <label class="field-label">
                   <span data-i18n="reply_language">Reply Language</span>
                   <select id="global-language">
-                    <option value="auto">🌐 Auto Detect</option>
+                    <option value="auto" data-i18n="voice_lang_auto">🌐 Auto Detect</option>
                     <option value="en">🇺🇸 English</option>
                     <option value="tr">🇹🇷 Türkçe</option>
                     <option value="de">🇩🇪 Deutsch</option>
@@ -804,7 +804,7 @@
                 <div class="facts-pop-head">
                   <div>
                     <div id="facts-drawer-title" class="popover-title" style="border:none;padding:0;" data-i18n="facts_title">Persona Memory</div>
-                    <div class="muted" style="font-size:11px;margin-top:2px;">Saved facts shared across all chats of this persona (separate from PROJECT.md).</div>
+                    <div class="muted" style="font-size:11px;margin-top:2px;" data-i18n="facts_sub">Saved facts shared across all chats of this persona (separate from PROJECT.md).</div>
                   </div>
                   <button id="close-facts-drawer" class="btn-ghost small" type="button">✕</button>
                 </div>
@@ -825,9 +825,9 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
                 <span data-i18n="side_chat_short">Side chat</span>
               </button>
-              <button id="btn-open-media" class="hdr-seg-btn" title="Chat Media (Input / Output)">
+              <button id="btn-open-media" class="hdr-seg-btn" data-i18n-title="hdr_media_tip" title="Chat Media (Input / Output)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-                <span>Media</span>
+                <span data-i18n="hdr_media">Media</span>
                 <span id="media-count-badge" class="badge hidden">0</span>
               </button>
               <button id="btn-open-terminal" class="hdr-seg-btn" data-i18n-title="btn_terminal" title="Native OS Terminal">
@@ -843,9 +843,9 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
                 <span data-i18n="btn_logs">Logs</span> <span id="log-badge" class="badge hidden">0</span>
               </button>
-              <button id="btn-open-tools" class="hdr-seg-btn" title="Active Tools &amp; MCP Connections">
+              <button id="btn-open-tools" class="hdr-seg-btn" data-i18n-title="hdr_tools_tip" title="Active Tools &amp; MCP Connections">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-                <span>Tools</span>
+                <span data-i18n="hdr_tools">Tools</span>
                 <span id="tools-live-dot" class="mini-dot hidden"></span>
               </button>
             </div>
@@ -890,9 +890,9 @@
               <div id="queued-messages-panel" class="queued-panel hidden">
                 <button id="queued-toggle-btn" class="queued-head" type="button">
                   <span class="queued-head-left">
-                    <span class="queued-title">Queued Messages</span>
+                    <span class="queued-title" data-i18n="queued_title">Queued Messages</span>
                     <span id="queued-count-pill" class="count-pill">0</span>
-                    <span class="queued-sub">Sends after agent finishes working</span>
+                    <span class="queued-sub" data-i18n="queued_sub">Sends after agent finishes working</span>
                   </span>
                   <svg class="queued-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                 </button>
@@ -909,7 +909,7 @@
 
                 <!-- Left + Action Menu -->
                 <div class="up-popover-anchor">
-                  <button id="composer-plus-btn" class="composer-icon-btn" title="Attach file, PROJECT.md, or /clear">
+                  <button id="composer-plus-btn" class="composer-icon-btn" data-i18n-title="composer_plus_tip" title="Attach file, PROJECT.md, or /clear">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   </button>
                   <div id="composer-plus-menu" class="up-popover left hidden">
@@ -948,10 +948,10 @@
 
                 <!-- Right Minimalist SVG Mic + Circular Send -->
                 <div class="composer-right-btns">
-                  <button id="mic-btn" class="composer-icon-btn mic-svg-btn" title="Voice Input (Local Whisper STT)">
+                  <button id="mic-btn" class="composer-icon-btn mic-svg-btn" data-i18n-title="mic_tip" title="Voice Input (Local Whisper STT)">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
                   </button>
-                  <button id="queue-send-btn" class="composer-queue-btn hidden" type="button" title="Queue message (sends when agent finishes)">
+                  <button id="queue-send-btn" class="composer-queue-btn hidden" type="button" data-i18n-title="queue_send_tip" title="Queue message (sends when agent finishes)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                   </button>
                   <button id="send-btn" class="composer-send-btn" data-i18n-title="send" title="Send (Enter)">
@@ -965,7 +965,7 @@
                 <div class="subbar-left">
                   <!-- Persona Mode Picker -->
                   <div class="up-popover-anchor">
-                    <button id="btn-persona-picker" class="subbar-btn" title="Switch isolated persona">
+                    <button id="btn-persona-picker" class="subbar-btn" data-i18n-title="picker_persona_tip" title="Switch isolated persona">
                       <span id="picker-persona-emoji">🤖</span>
                       <span id="picker-persona-label">Assistant</span>
                       <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -978,7 +978,7 @@
 
                   <!-- Project Quick Picker (Agent mode) -->
                   <div id="project-picker-wrap" class="up-popover-anchor hidden">
-                    <button id="btn-project-picker" class="subbar-btn" title="Switch project">
+                    <button id="btn-project-picker" class="subbar-btn" data-i18n-title="picker_project_tip" title="Switch project">
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                       <span id="picker-project-label">Project</span>
                       <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
@@ -993,7 +993,7 @@
                 <div class="subbar-right">
                   <!-- Context Window Live Meter & /compact Popover -->
                   <div class="up-popover-anchor">
-                    <button id="btn-context-picker" class="subbar-btn ctx-pill-btn" title="Context window usage & /compact">
+                    <button id="btn-context-picker" class="subbar-btn ctx-pill-btn" data-i18n-title="picker_context_tip" title="Context window usage & /compact">
                       <svg class="ctx-ring-svg" width="16" height="16" viewBox="0 0 20 20">
                         <circle class="ctx-ring-bg" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.2" />
                         <circle id="ctx-ring-fill" class="ctx-ring-fill" cx="10" cy="10" r="7.5" fill="none" stroke-width="2.2" stroke-dasharray="47.12" stroke-dashoffset="47.12" />
@@ -1028,7 +1028,7 @@
 
                   <!-- Model & Effort Picker -->
                   <div class="up-popover-anchor">
-                    <button id="btn-model-picker" class="subbar-btn" title="Switch local model & reasoning effort">
+                    <button id="btn-model-picker" class="subbar-btn" data-i18n-title="picker_model_tip" title="Switch local model & reasoning effort">
                       <span id="picker-model-label" class="subbar-strong">gemma4:26b</span>
                       <span id="picker-effort-label" class="subbar-dim">Medium</span>
                     </button>
@@ -1037,26 +1037,26 @@
                       <div class="effort-box">
                         <div class="effort-head-row">
                           <span class="effort-caption" data-i18n="effort_label">Effort</span>
-                          <span id="effort-provider-tag" class="effort-prov-tag">Local</span>
+                          <span id="effort-provider-tag" class="effort-prov-tag" data-i18n="effort_local">Local</span>
                         </div>
                         <div id="effort-pills-wrap" class="effort-pills-dynamic"></div>
                         <div id="effort-desc-line" class="effort-desc-line"></div>
                         <div class="harness-row">
-                          <span class="effort-caption">Harness</span>
+                          <span class="effort-caption" data-i18n="harness_label">Harness</span>
                           <div id="harness-pills-wrap" class="harness-pills" role="group" aria-label="Agent harness mode">
-                            <button class="harness-pill active" data-harness="auto" type="button" title="Auto: Freehand for Remote Frontier APIs, Guided for Local Ollama">Auto</button>
-                            <button class="harness-pill" data-harness="freehand" type="button" title="Freehand: ~200-word descriptive prompt + lean core tools + live meter">Freehand</button>
-                            <button class="harness-pill" data-harness="guided" type="button" title="Guided: structured step rules + focused local tools + auto-recovery">Guided</button>
+                            <button class="harness-pill active" data-harness="auto" type="button" data-i18n="harness_auto" title="Auto: Freehand for Remote Frontier APIs, Guided for Local Ollama">Auto</button>
+                            <button class="harness-pill" data-harness="freehand" type="button" data-i18n="harness_freehand" title="Freehand: ~200-word descriptive prompt + lean core tools + live meter">Freehand</button>
+                            <button class="harness-pill" data-harness="guided" type="button" data-i18n="harness_guided" title="Guided: structured step rules + focused local tools + auto-recovery">Guided</button>
                           </div>
                         </div>
                         <label class="think-toggle-row" title="Display model thought summary (0 extra tokens — Effort level controls thinking budget)">
-                          <span class="think-toggle-label">💭 Show Thinking <span class="muted small">(0 extra tokens)</span></span>
+                          <span class="think-toggle-label">💭 <span data-i18n="show_thinking">Show Thinking</span> <span class="muted small" data-i18n="show_thinking_extra">(0 extra tokens)</span></span>
                           <input id="toggle-show-thinking" type="checkbox" checked />
                         </label>
                       </div>
                       <div class="model-src-seg" role="tablist" aria-label="Model source">
-                        <button id="model-tab-local" class="model-src-btn active" type="button" role="tab">🖥️ Local</button>
-                        <button id="model-tab-remote" class="model-src-btn" type="button" role="tab">☁️ Remote API</button>
+                        <button id="model-tab-local" class="model-src-btn active" type="button" role="tab">🖥️ <span data-i18n="effort_local">Local</span></button>
+                        <button id="model-tab-remote" class="model-src-btn" type="button" role="tab">☁️ <span data-i18n="effort_remote">Remote API</span></button>
                       </div>
                       <div id="quick-model-list" class="quick-model-list"></div>
                     </div>
@@ -1064,7 +1064,7 @@
 
                   <!-- Permission / Execution Mode Picker (Auto / Manual / Plan) -->
                   <div class="up-popover-anchor">
-                    <button id="btn-perm-picker" class="subbar-btn" title="Permission mode · this session">
+                    <button id="btn-perm-picker" class="subbar-btn" data-i18n-title="perm_header" title="Permission mode · this session">
                       <span id="picker-perm-label" class="subbar-strong">Auto</span>
                       <span id="picker-perm-dot" class="perm-dot auto"></span>
                     </button>
@@ -1129,26 +1129,26 @@
             <div id="wb-pane-media" class="wb-pane media-pane">
               <div class="media-pane-head">
                 <div class="media-src-seg" role="tablist" aria-label="Media source">
-                  <button class="media-src-btn active" data-media-src="all" type="button">All <span id="media-cnt-all" class="m-cnt">0</span></button>
-                  <button class="media-src-btn" data-media-src="input" type="button">Input <span id="media-cnt-in" class="m-cnt">0</span></button>
-                  <button class="media-src-btn" data-media-src="output" type="button">Output <span id="media-cnt-out" class="m-cnt">0</span></button>
+                  <button class="media-src-btn active" data-media-src="all" type="button"><span data-i18n="media_all">All</span> <span id="media-cnt-all" class="m-cnt">0</span></button>
+                  <button class="media-src-btn" data-media-src="input" type="button"><span data-i18n="media_input">Input</span> <span id="media-cnt-in" class="m-cnt">0</span></button>
+                  <button class="media-src-btn" data-media-src="output" type="button"><span data-i18n="media_output">Output</span> <span id="media-cnt-out" class="m-cnt">0</span></button>
                 </div>
-                <button id="media-close-btn" class="drawer-icon-btn" type="button" title="Close drawer">
+                <button id="media-close-btn" class="drawer-icon-btn" type="button" data-i18n-title="drawer_close" title="Close drawer">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
               </div>
               <div class="media-filter-bar" role="group" aria-label="Filter media by type">
-                <button class="media-type-chip active" data-media-type="all" type="button">All</button>
-                <button class="media-type-chip" data-media-type="img" type="button">Img</button>
-                <button class="media-type-chip" data-media-type="video" type="button">Video</button>
+                <button class="media-type-chip active" data-media-type="all" type="button" data-i18n="media_all">All</button>
+                <button class="media-type-chip" data-media-type="img" type="button" data-i18n="media_img">Img</button>
+                <button class="media-type-chip" data-media-type="video" type="button" data-i18n="media_video">Video</button>
                 <button class="media-type-chip" data-media-type="zip" type="button">Zip</button>
                 <button class="media-type-chip" data-media-type="txt" type="button">Txt</button>
-                <button class="media-type-chip" data-media-type="other" type="button">Other</button>
+                <button class="media-type-chip" data-media-type="other" type="button" data-i18n="media_other">Other</button>
               </div>
               <div class="media-view-bar">
                 <div class="media-view-seg" role="group" aria-label="View mode">
-                  <button id="media-view-grid" class="media-v-btn active" type="button" title="Thumbnail grid view">▦ Thumbs</button>
-                  <button id="media-view-list" class="media-v-btn" type="button" title="Filename-only compact list">☰ Names</button>
+                  <button id="media-view-grid" class="media-v-btn active" type="button" title="Thumbnail grid view">▦ <span data-i18n="media_thumbs">Thumbs</span></button>
+                  <button id="media-view-list" class="media-v-btn" type="button" title="Filename-only compact list">☰ <span data-i18n="media_names">Names</span></button>
                 </div>
                 <div id="media-zoom-wrap" class="media-zoom-wrap" title="Resize thumbnails">
                   <span class="muted" style="font-size:11px;">−</span>
@@ -1156,13 +1156,13 @@
                   <span class="muted" style="font-size:11px;">+</span>
                 </div>
               </div>
-              <div class="media-drag-hint">Drag to chat · 🔗 copies cross-project link · Checkbox for multi-select</div>
+              <div class="media-drag-hint" data-i18n="media_drag_hint">Drag to chat · 🔗 copies cross-project link · Checkbox for multi-select</div>
               <div id="chat-media-list" class="media-grid"></div>
               <div id="media-select-bar" class="media-select-bar hidden">
                 <span id="media-selected-label" class="small">0 selected</span>
                 <div class="row-gap">
-                  <button id="media-clear-select-btn" class="btn-ghost small" type="button">Clear</button>
-                  <button id="media-attach-selected-btn" class="btn-primary small" type="button">+ Attach to Chat</button>
+                  <button id="media-clear-select-btn" class="btn-ghost small" type="button" data-i18n="media_clear">Clear</button>
+                  <button id="media-attach-selected-btn" class="btn-primary small" type="button" data-i18n="media_attach_sel">+ Attach to Chat</button>
                 </div>
               </div>
             </div>
@@ -1176,17 +1176,17 @@
                   <span id="logs-count-pill" class="drawer-count-pill">0</span>
                 </div>
                 <div class="drawer-head-actions">
-                  <button id="logs-copy-btn" class="drawer-icon-btn" type="button" title="Copy logs">
+                  <button id="logs-copy-btn" class="drawer-icon-btn" type="button" data-i18n-title="logs_copy_tip" title="Copy logs">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
                     <span data-i18n="copy">Copy</span>
                   </button>
-                  <button id="logs-refresh-btn" class="drawer-icon-btn icon-only" type="button" title="Refresh logs">
+                  <button id="logs-refresh-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="logs_refresh_tip" title="Refresh logs">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
                   </button>
-                  <button id="logs-clear-btn" class="drawer-icon-btn icon-only" type="button" title="Clear display">
+                  <button id="logs-clear-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="logs_clear_tip" title="Clear display">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                   </button>
-                  <button id="logs-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                  <button id="logs-close-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="drawer_close" title="Close drawer">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                   </button>
                 </div>
@@ -1200,13 +1200,13 @@
               <div class="os-term-bar">
                 <span id="term-cwd-label" class="muted small mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">~</span>
                 <div class="drawer-head-actions">
-                  <button id="term-copy-btn" class="drawer-icon-btn icon-only" type="button" title="Copy terminal text">
+                  <button id="term-copy-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="term_copy_tip" title="Copy terminal text">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
                   </button>
-                  <button id="term-clear-btn" class="drawer-icon-btn icon-only" type="button" title="Clear (Ctrl+L)">
+                  <button id="term-clear-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="term_clear_tip" title="Clear (Ctrl+L)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                   </button>
-                  <button id="term-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                  <button id="term-close-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="drawer_close" title="Close drawer">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                   </button>
                   <button id="term-run-btn" class="hidden" type="button">Run</button>
@@ -1225,22 +1225,22 @@
             <div id="wb-pane-browser" class="wb-pane">
               <div id="br-tabs-bar" class="br-tabs-bar">
                 <div id="br-tabs-strip" class="br-tabs-strip"></div>
-                <button id="br-new-tab-btn" class="br-new-tab-btn" type="button" title="New Tab">+</button>
+                <button id="br-new-tab-btn" class="br-new-tab-btn" type="button" data-i18n-title="br_new_tab" title="New Tab">+</button>
               </div>
               <div class="br-toolbar">
-                <button id="br-back-btn" class="br-ico-btn" type="button" title="Back">←</button>
-                <button id="br-forward-btn" class="br-ico-btn" type="button" title="Forward">→</button>
-                <button id="br-reload-btn" class="br-ico-btn" type="button" title="Reload">↻</button>
+                <button id="br-back-btn" class="br-ico-btn" type="button" data-i18n-title="br_back" title="Back">←</button>
+                <button id="br-forward-btn" class="br-ico-btn" type="button" data-i18n-title="br_forward" title="Forward">→</button>
+                <button id="br-reload-btn" class="br-ico-btn" type="button" data-i18n-title="br_reload" title="Reload">↻</button>
                 <input id="br-url-input" class="br-url-pill" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="br_placeholder" placeholder="Enter URL or search query…" />
-                <button id="br-go-btn" class="br-ico-btn br-go-pill" type="button" title="Go">Go</button>
+                <button id="br-go-btn" class="br-ico-btn br-go-pill" type="button" data-i18n="br_go" data-i18n-title="br_go" title="Go">Go</button>
                 <span id="br-fps-pill" class="br-fps-pill hidden" title="Live binary stream FPS">60 fps</span>
                 <button id="br-gpu-btn" class="br-ico-btn gpu-on" type="button" title="Graphics: GPU (fast) — click for CPU-only mode">🎮</button>
                 <button id="br-mute-btn" class="br-ico-btn" type="button" title="Toggle Browser Audio (Unmuted)">🔊</button>
                 <button id="br-kb-toggle-btn" class="br-ico-btn" type="button" title="Toggle manual text bar (or just click page and type)">⌨</button>
-                <button id="br-close-btn" class="br-ico-btn" type="button" title="Stop Chrome">⏹</button>
-                <button id="br-panel-close-btn" class="br-ico-btn" type="button" title="Close drawer">✕</button>
+                <button id="br-close-btn" class="br-ico-btn" type="button" data-i18n-title="br_stop" title="Stop Chrome">⏹</button>
+                <button id="br-panel-close-btn" class="br-ico-btn" type="button" data-i18n-title="drawer_close" title="Close drawer">✕</button>
               </div>
-              <div id="br-status-line" class="br-status-slim hidden">Browser idle</div>
+              <div id="br-status-line" class="br-status-slim hidden" data-i18n="br_idle">Browser idle</div>
               <div id="br-stage" class="br-stage" tabindex="0">
                 <div id="br-empty" class="empty-state small" data-i18n="br_empty">Browser is idle. Enter a URL above or ask the Agent to browse any website.</div>
                 <canvas id="br-canvas" class="br-screen-canvas hidden"></canvas>
@@ -1257,26 +1257,26 @@
               <div class="logs-panel-head">
                 <div class="drawer-head-title">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-                  <span>Tools &amp; MCP</span>
+                  <span data-i18n="tools_title">Tools &amp; MCP</span>
                   <span id="tools-count-pill" class="drawer-count-pill">0</span>
                 </div>
                 <div class="drawer-head-actions">
-                  <button id="tools-refresh-btn" class="drawer-icon-btn icon-only" type="button" title="Refresh status">
+                  <button id="tools-refresh-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="refresh" title="Refresh status">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
                   </button>
-                  <button id="tools-close-btn" class="drawer-icon-btn icon-only" type="button" title="Close drawer">
+                  <button id="tools-close-btn" class="drawer-icon-btn icon-only" type="button" data-i18n-title="drawer_close" title="Close drawer">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                   </button>
                 </div>
               </div>
               <div class="tools-pane-body">
-                <div class="tools-section-label">MCP &amp; Live Bridges</div>
+                <div class="tools-section-label" data-i18n="tools_bridges">MCP &amp; Live Bridges</div>
                 <div id="tools-bridges-list" class="tools-bridges-list"></div>
-                <div class="tools-section-label">App Playbooks</div>
+                <div class="tools-section-label" data-i18n="tools_playbooks">App Playbooks</div>
                 <div id="tools-playbooks-list" class="tools-playbooks-list"></div>
                 <div class="tools-section-head">
-                  <span class="tools-section-label" style="margin:0;">Registered Tools</span>
-                  <input id="tools-filter-input" class="tools-filter-input" type="search" placeholder="Filter tools…" autocomplete="off" />
+                  <span class="tools-section-label" style="margin:0;" data-i18n="tools_registered">Registered Tools</span>
+                  <input id="tools-filter-input" class="tools-filter-input" type="search" data-i18n-placeholder="tools_filter_ph" placeholder="Filter tools…" autocomplete="off" />
                 </div>
                 <div id="tools-groups-list" class="tools-groups-list"></div>
               </div>
@@ -1354,7 +1354,7 @@
         <!-- Extensible Settings Tabs Bar (4 Clean Tabs — Zero Scrollbar) -->
         <div id="settings-tabs-bar" class="settings-tabs-bar">
           <button class="settings-tab active" data-settings-tab="general">⚙️ <span data-i18n="tab_general">General</span></button>
-          <button class="settings-tab" data-settings-tab="providers">🔑 <span>Providers &amp; Keys</span></button>
+          <button class="settings-tab" data-settings-tab="providers">🔑 <span data-i18n="tab_providers">Providers &amp; Keys</span></button>
           <button class="settings-tab" data-settings-tab="personas">🎛️ <span data-i18n="tab_personas">Personas &amp; Models</span></button>
           <button class="settings-tab" data-settings-tab="voice">🎙️ <span data-i18n="tab_voice">Voice Lab &amp; System</span></button>
           <button class="settings-tab" data-settings-tab="addons">🧩 <span data-i18n="tab_addons">Add-ons &amp; Models</span></button>
@@ -1442,22 +1442,22 @@
               </div>
 
               <div class="card">
-                <h3>🔔 <span>Active-Chat Proactive Check-In (Optional)</span></h3>
-                <p class="muted small">
+                <h3>🔔 <span data-i18n="proactive_title">Active-Chat Proactive Check-In (Optional)</span></h3>
+                <p class="muted small" data-i18n="proactive_desc">
                   Off by default. Strictly limited to the currently open chat — never touches background chats and never loads unloaded local VRAM models.
                 </p>
                 <label class="think-toggle-row mt-8">
-                  <span class="think-toggle-label">Enable Active-Chat Pulse</span>
+                  <span class="think-toggle-label" data-i18n="proactive_enable">Enable Active-Chat Pulse</span>
                   <input id="proactive-enabled-toggle" type="checkbox" />
                 </label>
                 <div class="row-gap mt-8" style="align-items:center; flex-wrap:wrap;">
                   <label class="small muted" style="display:flex; align-items:center; gap:6px;">
-                    Idle check-in (min):
+                    <span data-i18n="proactive_idle_min">Idle check-in (min):</span>
                     <input id="proactive-idle-min" type="number" min="1" max="120" value="8" style="width:68px;" />
                   </label>
                   <label class="small muted" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                     <input id="proactive-watch-procs" type="checkbox" checked />
-                    Alert on exited dev server / process
+                    <span data-i18n="proactive_watch_procs">Alert on exited dev server / process</span>
                   </label>
                 </div>
                 <div id="proactive-save-status" class="small muted mt-8"></div>
@@ -1471,8 +1471,8 @@
             <div class="settings-container">
               <div class="settings-section-intro">
                 <div>
-                  <h3>🔐 Remote Providers</h3>
-                  <p class="muted small">API keys and sign-ins are encrypted locally at rest via AES-Fernet (SQLite vault) and never exposed to the browser or LLM.</p>
+                  <h3>🔐 <span data-i18n="prov_title">Remote Providers</span></h3>
+                  <p class="muted small" data-i18n="prov_desc">API keys and sign-ins are encrypted locally at rest via AES-Fernet (SQLite vault) and never exposed to the browser or LLM.</p>
                 </div>
               </div>
               <div class="settings-section-intro mt-16">
@@ -1485,12 +1485,12 @@
               <details class="sub-why">
                 <summary data-i18n="sub_why_title">Why not Claude Pro/Max, GitHub Copilot, Google AI Ultra, SuperGrok or Muse?</summary>
                 <ul>
-                  <li><strong>Claude Pro/Max</strong> — Anthropic does not allow other apps to use these plans. Use an Anthropic API key (guide on the Claude card below).</li>
-                  <li><strong>GitHub Copilot</strong> — needs Blob Assistant's own registered GitHub app (coming); copying VS Code's sign-in is not allowed.</li>
-                  <li><strong>Google AI Ultra</strong> — Google currently allows only a few partner apps. Use a Gemini API key.</li>
-                  <li><strong>SuperGrok / X Premium</strong> — offered to xAI partner apps only. Use an xAI API key.</li>
-                  <li><strong>Muse Code (Meta)</strong> — the plan works only in Meta's own CLI.</li>
-                  <li><strong>Kimi Code</strong> — supported with your plan's API key (Kimi Code card below).</li>
+                  <li><strong>Claude Pro/Max</strong> <span data-i18n="sub_why_claude">— Anthropic does not allow other apps to use these plans. Use an Anthropic API key (guide on the Claude card below).</span></li>
+                  <li><strong>GitHub Copilot</strong> <span data-i18n="sub_why_copilot">— needs Blob Assistant's own registered GitHub app (coming); copying VS Code's sign-in is not allowed.</span></li>
+                  <li><strong>Google AI Ultra</strong> <span data-i18n="sub_why_google">— Google currently allows only a few partner apps. Use a Gemini API key.</span></li>
+                  <li><strong>SuperGrok / X Premium</strong> <span data-i18n="sub_why_grok">— offered to xAI partner apps only. Use an xAI API key.</span></li>
+                  <li><strong>Muse Code (Meta)</strong> <span data-i18n="sub_why_muse">— the plan works only in Meta's own CLI.</span></li>
+                  <li><strong>Kimi Code</strong> <span data-i18n="sub_why_kimi">— supported with your plan's API key (Kimi Code card below).</span></li>
                 </ul>
               </details>
               <div class="settings-section-intro mt-16">
@@ -1503,8 +1503,8 @@
               <div class="card mt-16">
                 <div class="ed-rk-head">
                   <div>
-                    <h3>🛡️ Blind Terminal Secrets (`request_secret_input`)</h3>
-                    <p class="muted small">Passwords/tokens injected blindly as `$ENV_VAR` into Agent shell commands (auto-redacted from all outputs &amp; logs).</p>
+                    <h3>🛡️ <span data-i18n="prov_blind_title">Blind Terminal Secrets (request_secret_input)</span></h3>
+                    <p class="muted small" data-i18n="prov_blind_desc">Passwords/tokens injected blindly as $ENV_VAR into Agent shell commands (auto-redacted from all outputs &amp; logs).</p>
                   </div>
                 </div>
                 <div id="settings-blind-secrets-list" class="stack mt-8"></div>
@@ -1520,7 +1520,7 @@
               <div class="editor-form ed-card-stack mt-12">
                 <!-- CARD 1: Persona Identity (Display Name + Emoji) -->
                 <div class="card ed-subcard">
-                  <div class="ed-section-title">1. Identity</div>
+                  <div class="ed-section-title" data-i18n="ed_sec_identity">1. Identity</div>
                   <div class="ed-grid-2">
                     <label><span data-i18n="ed_display_name">Display Name</span> <input id="ed-name" type="text" /></label>
                     <label><span data-i18n="ed_emoji">Emoji</span> <input id="ed-emoji" type="text" /></label>
@@ -1529,7 +1529,7 @@
 
                 <!-- CARD 2: Provider, Model, Reasoning & Encrypted API Key -->
                 <div class="card ed-subcard">
-                  <div class="ed-section-title">2. Model, Reasoning &amp; API Key <span class="muted small" style="font-weight:400;">(Default for new chats; each chat can also override from the bottom bar)</span></div>
+                  <div class="ed-section-title"><span data-i18n="ed_sec_model">2. Model, Reasoning &amp; API Key</span> <span class="muted small" style="font-weight:400;" data-i18n="ed_sec_model_hint">(Default for new chats; each chat can also override from the bottom bar)</span></div>
                   <div class="ed-grid-2">
                     <label><span data-i18n="ed_backend">Provider / Backend</span>
                       <select id="ed-backend">
@@ -1552,7 +1552,7 @@
                       <span data-i18n="ed_model">Model (Strongest → Fastest)</span>
                       <div class="ed-model-field-row">
                         <select id="ed-model-select"></select>
-                        <input id="ed-model" list="installed-models-list" type="text" class="hidden" placeholder="Custom model slug…" />
+                        <input id="ed-model" list="installed-models-list" type="text" class="hidden" data-i18n-placeholder="ed_custom_model_ph" placeholder="Custom model slug…" />
                         <datalist id="installed-models-list"></datalist>
                       </div>
                     </label>
@@ -1574,20 +1574,20 @@
                   <div id="ed-remote-key-panel" class="ed-remote-key-panel hidden">
                     <div class="ed-rk-head">
                       <div>
-                        <strong id="ed-rk-title">☁️ Remote Provider API Key</strong>
-                        <div id="ed-rk-status" class="muted small">🔐 Stored encrypted at rest (AES-Fernet)</div>
+                        <strong id="ed-rk-title">☁️ <span data-i18n="ed_rk_title">Remote Provider API Key</span></strong>
+                        <div id="ed-rk-status" class="muted small">🔐 <span data-i18n="ed_rk_encrypted">Stored encrypted at rest (AES-Fernet)</span></div>
                       </div>
                       <div class="row-gap">
-                        <button id="ed-rk-refresh-btn" class="remote-mini-btn" type="button">↻ Sync Models</button>
-                        <button id="ed-rk-delete-btn" class="remote-mini-btn danger hidden" type="button">🗑 Remove Key</button>
+                        <button id="ed-rk-refresh-btn" class="remote-mini-btn" type="button">↻ <span data-i18n="ed_rk_sync">Sync Models</span></button>
+                        <button id="ed-rk-delete-btn" class="remote-mini-btn danger hidden" type="button">🗑 <span data-i18n="ed_rk_remove">Remove Key</span></button>
                       </div>
                     </div>
                     <div id="ed-rk-base-row" class="hidden">
-                      <input id="ed-rk-base-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" placeholder="Custom OpenAI-compatible Base URL (e.g. https://api.example.com/v1)" />
+                      <input id="ed-rk-base-input" type="text" autocomplete="off" spellcheck="false" data-lpignore="true" data-i18n-placeholder="ed_rk_base_ph" placeholder="Custom OpenAI-compatible Base URL (e.g. https://api.example.com/v1)" />
                     </div>
                     <div class="remote-key-row">
-                      <input id="ed-rk-key-input" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="Paste API key…" />
-                      <button id="ed-rk-save-btn" class="btn-primary small" type="button">🔐 Save Key</button>
+                      <input id="ed-rk-key-input" type="text" class="secret-mask" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-i18n-placeholder="ed_rk_key_ph" placeholder="Paste API key…" />
+                      <button id="ed-rk-save-btn" class="btn-primary small" type="button">🔐 <span data-i18n="ed_rk_save">Save Key</span></button>
                     </div>
                   </div>
                 </div>
@@ -1595,13 +1595,13 @@
                 <!-- CARD 3: Local Voice (TTS Engine + TTS Voice Profile side-by-side) -->
                 <div class="card ed-subcard">
                   <div class="ed-section-head-row">
-                    <div class="ed-section-title" style="margin-bottom:0;">3. Voice (100% Local TTS)</div>
+                    <div class="ed-section-title" style="margin-bottom:0;" data-i18n="ed_sec_voice">3. Voice (100% Local TTS)</div>
                     <button id="ed-apply-tts-all-btn" class="btn-ghost small" type="button">🔊 <span data-i18n="ed_apply_all_tts">Apply TTS to All 4 Personas</span></button>
                   </div>
                   <div class="ed-grid-2 mt-12">
                     <label><span data-i18n="ed_tts_engine">TTS Engine (100% Local)</span>
                       <select id="ed-tts-engine">
-                        <option value="auto">Use Quick Voice Setting (Auto)</option>
+                        <option value="auto" data-i18n="ed_tts_auto">Use Quick Voice Setting (Auto)</option>
                         <option value="chatterbox">🎙️ Chatterbox (Local • Fast + 23 Langs)</option>
                         <option value="qwen3_tts">✨ Qwen3-TTS TR (Local • 0.8GB VRAM • Clone)</option>
                         <option value="piper">⚡ Piper (Local • 0 VRAM • Instant)</option>
@@ -1617,7 +1617,7 @@
 
                 <!-- CARD 4: Tools & System Prompt -->
                 <div class="card ed-subcard">
-                  <div class="ed-section-title">4. Capabilities &amp; System Prompt</div>
+                  <div class="ed-section-title" data-i18n="ed_sec_caps">4. Capabilities &amp; System Prompt</div>
                   <label class="full"><span data-i18n="ed_tool_groups">Tool Groups (comma-separated; blank = chat only)</span>
                     <input id="ed-tool-groups" type="text" placeholder="files, shell, browser, blender, web, memory, mcp" />
                   </label>
@@ -1641,7 +1641,7 @@
             <div class="cards-grid no-pad">
               <div class="card">
                 <h3>🎮 <span data-i18n="gpu_card_title">GPU &amp; VRAM</span></h3>
-                <div id="vram-detail" class="muted">Loading…</div>
+                <div id="vram-detail" class="muted" data-i18n="loading">Loading…</div>
                 <div class="progress-track"><div id="vram-bar" class="progress-fill" style="width:0%"></div></div>
                 <div id="loaded-models-detail" class="small muted mt-8"></div>
                 <button id="btn-unload-vram-now" class="btn-ghost small mt-8">🧹 <span data-i18n="btn_unload_vram">Unload All VRAM Now</span></button>

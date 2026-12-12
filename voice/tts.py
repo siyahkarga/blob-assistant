@@ -264,12 +264,14 @@ class TTSEngine:
                             langs.append(code)
                         if code == "tr":
                             preview = f
-                lang_str = ", ".join(sorted(langs)) if langs else "çoklu"
+                lang_str = ", ".join(sorted(langs)) if langs else "multi"
                 pretty = sub.name.replace("_", " ").title()
                 local_profiles.append(
                     {
                         "id": sub.name,
-                        "label": f"{pretty} ({len(audio_files)} dil: {lang_str})",
+                        "pretty": pretty,
+                        "file_count": len(audio_files),
+                        "label": f"{pretty} ({len(audio_files)} langs: {lang_str})",
                         "kind": "folder",
                         "languages": sorted(langs) or ["all"],
                         "preview_file": str(preview.relative_to(vdir)),
@@ -277,7 +279,7 @@ class TTSEngine:
                     }
                 )
 
-            # 2. Single-file cross-lingual voice profiles (e.g. sounds/Calm_Woman.mp3 -> works across ALL 23 langs!)
+            # 2. Single-file cross-lingual voice profiles (e.g. sounds/narrator.mp3 -> works across ALL 23 langs!)
             for f in sorted(vdir.iterdir()):
                 if not f.is_file() or f.suffix.lower() not in audio_exts:
                     continue
@@ -285,7 +287,9 @@ class TTSEngine:
                 local_profiles.append(
                     {
                         "id": f.stem,
-                        "label": f"{pretty} (Tek kayıt • 23 dilde çalışır)",
+                        "pretty": pretty,
+                        "file_count": 1,
+                        "label": f"{pretty} (Single clip · 23 languages)",
                         "kind": "file",
                         "languages": ["all"],
                         "preview_file": f.name,
@@ -317,8 +321,8 @@ class TTSEngine:
         """
         Resolve a reference audio sample from `voice.voice_samples_dir`.
         Supports:
-          - Folder profiles (e.g. `woman` -> `sounds/woman/woman_{lang}.mp3`, fallback `tr`/`en`/first file)
-          - Single-file profiles (e.g. `Calm_Woman` or `Articulate_Podcaster_Warm` -> cross-lingual cloning!)
+          - Folder profiles (e.g. `speaker` -> `sounds/speaker/speaker_{lang}.mp3`, fallback `tr`/`en`/first file)
+          - Single-file profiles (e.g. `narrator` -> cross-lingual cloning!)
           - Optional `clone:` prefix
         """
         vdir = self.sounds_dir
@@ -708,8 +712,8 @@ class TTSEngine:
         Resolve reference clip + transcript for OpenAudio S1-mini:
           - `seed:<N>` -> native Fish voice with fixed seed (no cloning)
           - `native` / Edge `*Neural` / blank -> native Fish voice (seed=42)
-          - Local profile name from `sounds/` (e.g. `Articulate_Podcaster_Warm`, `Calm_Woman`, `Wise_Historian_Deep`,
-            `Solemn_Analyst_Resonant`, or `clone:<name>`) WITH a `.txt` sidecar -> consistent cloned voice!
+          - Local profile name from `sounds/` (e.g. `narrator`, `speaker_a`, or `clone:<name>`)
+            WITH a `.txt` sidecar -> consistent cloned voice!
         """
         seed = 42
         v = (voice or "").strip()
