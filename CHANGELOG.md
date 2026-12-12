@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.22
+
+- **Multi-line terminal TUI progress bars redraw cleanly in place.** Upgraded the PTY terminal renderer to support
+  vertical cursor movement (`CSI A` / `CSI B` / `CSI E` / `CSI F`) and erase-below (`CSI 0J`) across a rolling row
+  buffer, fixing repeated `pulling manifest` lines during multi-line `ollama pull` / `docker pull` / `pip` downloads.
+
 ## 1.3.21
 
 - **Real Interactive PTY Terminal (`/ws/terminal`).** Upgraded Blob Assistant's built-in Terminal on Linux/macOS from

@@ -1531,24 +1531,33 @@ function renderOsPromptHtml(cwd) {
 
 function createPtyRenderer(outputEl, screenEl) {
   const MAX_LINES = 1500;
-  let cells = [];
+  let rows = [];
+  let rowIdx = 0;
+  let minEditableRow = 0;
   let col = 0;
   let curCls = "";
-  let activeLineEl = null;
   let escBuf = "";
   let pendingEcho = null;
   let rafId = null;
 
-  const ensureActiveEl = () => {
-    if (!activeLineEl) {
-      activeLineEl = document.createElement("div");
-      activeLineEl.className = "os-term-line";
-      outputEl.appendChild(activeLineEl);
-      while (outputEl.childElementCount > MAX_LINES) {
-        outputEl.firstElementChild?.remove();
-      }
+  const newRow = () => {
+    const el = document.createElement("div");
+    el.className = "os-term-line";
+    outputEl.appendChild(el);
+    const r = { cells: [], el, dirty: true, fixed: false };
+    rows.push(r);
+    while (rows.length > MAX_LINES) {
+      const old = rows.shift();
+      old?.el?.remove();
+      rowIdx = Math.max(0, rowIdx - 1);
+      minEditableRow = Math.max(0, minEditableRow - 1);
     }
-    return activeLineEl;
+    return r;
+  };
+
+  const ensureRow = (idx) => {
+    while (rows.length <= idx) newRow();
+    return rows[idx];
   };
 
   const renderCellsHtml = (arr) => {
@@ -1570,9 +1579,11 @@ function createPtyRenderer(outputEl, screenEl) {
 
   const flushDom = () => {
     rafId = null;
-    if (cells.length || activeLineEl) {
-      const el = ensureActiveEl();
-      el.innerHTML = renderCellsHtml(cells);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (!r.dirty || r.fixed) continue;
+      r.el.innerHTML = renderCellsHtml(r.cells);
+      r.dirty = false;
     }
     if (screenEl) screenEl.scrollTop = screenEl.scrollHeight;
   };
@@ -1599,46 +1610,50 @@ function createPtyRenderer(outputEl, screenEl) {
     curCls = [...clsSet].join(" ");
   };
 
-  const commitLine = () => {
-    const plain = cells.map((x) => x.c).join("");
-    if (pendingEcho !== null) {
-      const expected = pendingEcho;
-      pendingEcho = null;
-      if (plain.trim() === expected.trim()) {
-        cells = [];
-        col = 0;
-        if (activeLineEl) { activeLineEl.remove(); activeLineEl = null; }
-        return;
-      }
-    }
-    const el = ensureActiveEl();
-    el.innerHTML = renderCellsHtml(cells);
-    activeLineEl = null;
-    cells = [];
-    col = 0;
-  };
-
   const clear = () => {
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     outputEl.innerHTML = "";
-    cells = [];
+    rows = [];
+    rowIdx = 0;
+    minEditableRow = 0;
     col = 0;
     curCls = "";
-    activeLineEl = null;
     escBuf = "";
     pendingEcho = null;
   };
 
   const appendPromptCmd = (promptHtml, cmdText) => {
-    if (activeLineEl && cells.length) commitLine();
-    else if (activeLineEl) { activeLineEl.remove(); activeLineEl = null; }
-    const div = document.createElement("div");
-    div.className = "os-term-line";
-    div.innerHTML = `${promptHtml} <span>${escapeHtml(cmdText)}</span>`;
-    outputEl.appendChild(div);
-    while (outputEl.childElementCount > MAX_LINES) outputEl.firstElementChild?.remove();
+    // Drop trailing empty placeholder row before inserting the prompt line
+    while (rows.length && !rows[rows.length - 1].fixed && !rows[rows.length - 1].cells.length) {
+      rows.pop()?.el?.remove();
+    }
+    const r = newRow();
+    r.fixed = true;
+    r.dirty = false;
+    r.el.innerHTML = `${promptHtml} <span>${escapeHtml(cmdText)}</span>`;
+    rowIdx = rows.length;
+    minEditableRow = rows.length;
+    col = 0;
     pendingEcho = cmdText;
     if (screenEl) screenEl.scrollTop = screenEl.scrollHeight;
+  };
+
+  const advanceLine = () => {
+    const cur = ensureRow(rowIdx);
+    if (pendingEcho !== null) {
+      const plain = cur.cells.map((x) => x.c).join("");
+      const expected = pendingEcho;
+      pendingEcho = null;
+      if (plain.trim() === expected.trim()) {
+        cur.cells = [];
+        cur.dirty = true;
+        col = 0;
+        return;
+      }
+    }
+    rowIdx += 1;
+    col = 0;
+    ensureRow(rowIdx);
   };
 
   const write = (chunk) => {
@@ -1651,32 +1666,53 @@ function createPtyRenderer(outputEl, screenEl) {
         const next = s[i + 1];
         if (!next) { escBuf = s.slice(i); break; }
         if (next === "[") {
-          // CSI sequence: \x1b[ ... final byte 0x40-0x7e
           let k = i + 2;
           while (k < s.length && !/[@-~]/.test(s[k])) k++;
           if (k >= s.length) { escBuf = s.slice(i); break; }
           const body = s.slice(i + 2, k);
           const fin = s[k];
+          const nArg = parseInt(body || "1", 10) || 1;
           if (fin === "m") applySgr(body);
           else if (fin === "G") {
-            const n = parseInt(body || "1", 10) || 1;
-            col = Math.max(0, n - 1);
+            col = Math.max(0, nArg - 1);
+          } else if (fin === "A") {
+            rowIdx = Math.max(minEditableRow, rowIdx - nArg);
+          } else if (fin === "B") {
+            rowIdx = Math.min(Math.max(minEditableRow, rows.length - 1), rowIdx + nArg);
+          } else if (fin === "F") {
+            rowIdx = Math.max(minEditableRow, rowIdx - nArg);
+            col = 0;
+          } else if (fin === "E") {
+            rowIdx = Math.min(Math.max(minEditableRow, rows.length - 1), rowIdx + nArg);
+            col = 0;
+          } else if (fin === "D") {
+            col = Math.max(0, col - nArg);
+          } else if (fin === "C") {
+            col += nArg;
           } else if (fin === "K") {
             const mode = parseInt(body || "0", 10) || 0;
-            if (mode === 0) cells.length = Math.min(cells.length, col);
-            else if (mode === 2) { cells = []; col = 0; }
-            else if (mode === 1) { for (let p = 0; p < Math.min(col, cells.length); p++) cells[p] = { c: " ", cls: "" }; }
-          } else if (fin === "J" && (body === "2" || body === "3")) {
-            clear();
-          } else if (fin === "A" || fin === "B" || fin === "C" || fin === "D") {
-            if (fin === "D") col = Math.max(0, col - (parseInt(body || "1", 10) || 1));
-            else if (fin === "C") col += (parseInt(body || "1", 10) || 1);
+            const r = ensureRow(rowIdx);
+            if (mode === 0) r.cells.length = Math.min(r.cells.length, col);
+            else if (mode === 2) { r.cells = []; col = 0; }
+            else if (mode === 1) { for (let p = 0; p < Math.min(col, r.cells.length); p++) r.cells[p] = { c: " ", cls: "" }; }
+            r.dirty = true;
+          } else if (fin === "J") {
+            const mode = parseInt(body || "0", 10) || 0;
+            if (mode === 2 || mode === 3) {
+              clear();
+            } else if (mode === 0) {
+              const r = ensureRow(rowIdx);
+              r.cells.length = Math.min(r.cells.length, col);
+              r.dirty = true;
+              while (rows.length > rowIdx + 1) {
+                rows.pop()?.el?.remove();
+              }
+            }
           }
           i = k + 1;
           continue;
         }
         if (next === "]") {
-          // OSC sequence terminated by \x07 or \x1b\\
           const bel = s.indexOf("\x07", i + 2);
           const st = s.indexOf("\x1b\\", i + 2);
           let end = -1;
@@ -1691,11 +1727,13 @@ function createPtyRenderer(outputEl, screenEl) {
         continue;
       }
       if (ch === "\r") { col = 0; i++; continue; }
-      if (ch === "\n") { commitLine(); i++; continue; }
+      if (ch === "\n") { advanceLine(); i++; continue; }
       if (ch === "\b") { col = Math.max(0, col - 1); i++; continue; }
       if (ch === "\x07") { i++; continue; }
-      while (cells.length < col) cells.push({ c: " ", cls: "" });
-      cells[col] = { c: ch, cls: curCls };
+      const r = ensureRow(rowIdx);
+      while (r.cells.length < col) r.cells.push({ c: " ", cls: "" });
+      r.cells[col] = { c: ch, cls: curCls };
+      r.dirty = true;
       col++;
       i++;
     }
