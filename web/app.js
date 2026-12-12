@@ -1014,7 +1014,6 @@ function updatePowerUI(poweredOn) {
   state.aiPoweredOn = Boolean(poweredOn);
   const dot = $("power-dot");
   const pill = $("sidebar-power-btn");
-  const lbl = $("sidebar-power-label");
   const banner = $("standby-banner");
   const eff = getActiveChatModelConfig();
   const usingRemote = isRemoteBackend(eff?.backend || "ollama");
@@ -1025,13 +1024,35 @@ function updatePowerUI(poweredOn) {
   if (pill) {
     pill.classList.toggle("on", state.aiPoweredOn);
     pill.classList.toggle("off", !state.aiPoweredOn);
-    pill.title = state.aiPoweredOn
-      ? "Local GPU/VRAM is ON (Click to unload local Ollama/TTS/STT models to 0 VRAM — Remote APIs stay active)"
-      : "Local GPU/VRAM is OFF / 0 VRAM (Remote APIs remain active — Click to re-enable local GPU models)";
+    pill.setAttribute("aria-checked", state.aiPoweredOn ? "true" : "false");
+    pill.dataset.tip = state.aiPoweredOn ? "pg_local_tip_on" : "pg_local_tip_off";
+    pill.setAttribute("aria-label", window.t(pill.dataset.tip));
+    if (_powerTipFor === pill) _showPowerTip(pill);
   }
-  if (lbl) lbl.textContent = state.aiPoweredOn ? "GPU ON" : "GPU OFF";
+  if (state.lastGpu) updateGpuDisplay(state.lastGpu, state.lastGpuLoaded);
   // Never nag with a Standby banner while the user is chatting with a Remote API model (Claude/Gemini/OpenAI)!
   if (banner) banner.classList.toggle("hidden", state.aiPoweredOn || usingRemote);
+}
+
+/* One explanation line under the Local models · Stop · Quit group, shown at once when you point at a part */
+var _powerTipFor = null;
+function _showPowerTip(btn) {
+  const tip = $("power-tip");
+  if (!tip) return;
+  _powerTipFor = btn || null;
+  if (!btn) { tip.classList.add("hidden"); return; }
+  tip.textContent = window.t(btn.dataset.tip);
+  tip.classList.remove("hidden");
+}
+
+function bindPowerGroup() {
+  document.querySelectorAll(".power-group .pg-btn").forEach((btn) => {
+    btn.setAttribute("aria-label", window.t(btn.dataset.tip));
+    btn.addEventListener("mouseenter", () => _showPowerTip(btn));
+    btn.addEventListener("focus", () => _showPowerTip(btn));
+    btn.addEventListener("mouseleave", () => _showPowerTip(null));
+    btn.addEventListener("blur", () => _showPowerTip(null));
+  });
 }
 
 async function setAiPower(enabled) {
@@ -1320,8 +1341,19 @@ function renderUpdateInfo(upd, installKind) {
   const btn = $("about-update-btn");
   const badge = $("sidebar-update-badge");
   const available = Boolean(upd && upd.update_available);
-  if (btn) btn.classList.toggle("hidden", !available || installKind === "dev");
-  if (badge) badge.classList.toggle("hidden", !available || installKind === "dev");
+  const show = available && installKind !== "dev";
+  if (available) state.updateInfo = upd;
+  if (btn) btn.classList.toggle("hidden", !show);
+  if (badge) {
+    badge.classList.toggle("hidden", !show);
+    badge.title = show ? `${window.t("about_update_available")}: v${upd.latest}` : "";
+  }
+  $("sidebar-footer")?.classList.toggle("has-update", show);
+  // Say it once per version, also when it comes out while the app is open
+  if (show && localStorage.getItem("update_told") !== upd.latest) {
+    localStorage.setItem("update_told", upd.latest);
+    uiToast(window.t("update_toast").replace("{v}", upd.latest), "info", 12000);
+  }
   if (!st) return;
   if (installKind === "dev") st.textContent = window.t("about_dev_copy");
   else if (available) st.textContent = `${window.t("about_update_available")}: v${upd.latest}`;
@@ -1352,16 +1384,36 @@ async function checkForUpdates() {
   }
 }
 
+function openUpdateModal() {
+  const upd = state.updateInfo || state.versionInfo?.update || {};
+  $("update-modal-title").textContent = window.t("update_modal_title")
+    .replace("{v}", upd.latest || "")
+    .replace("{cur}", state.versionInfo?.version || upd.current || "");
+  $("update-modal-notes").innerHTML = upd.notes ? renderMarkdown(upd.notes) : "";
+  $("update-modal-status").textContent = "";
+  $("update-modal-apply").disabled = false;
+  $("update-modal").classList.remove("hidden");
+}
+
+function closeUpdateModal() {
+  $("update-modal").classList.add("hidden");
+}
+
 async function applyUpdate() {
-  if (!confirm(window.t("about_update_confirm"))) return;
   const st = $("about-update-status");
-  if (st) st.textContent = window.t("about_updating");
+  const mst = $("update-modal-status");
+  $("update-modal-apply").disabled = true;
+  for (const el of [st, mst]) if (el) el.textContent = window.t("about_updating");
   uiToast(window.t("about_updating"), "info", 8000);
   try {
     const res = await api("/api/system/update/apply", { method: "POST" });
-    if (res && res.ok === false && st) st.textContent = res.error || "Update failed";
+    if (res && res.ok === false) {
+      for (const el of [st, mst]) if (el) el.textContent = res.error || "Update failed";
+      $("update-modal-apply").disabled = false;
+    }
   } catch (e) {
-    if (st) st.textContent = e.message;
+    for (const el of [st, mst]) if (el) el.textContent = e.message;
+    $("update-modal-apply").disabled = false;
   }
 }
 
@@ -1373,7 +1425,8 @@ async function triggerEmergencyStop() {
     clearWorkingBubble();
     await loadSystemStatus();
     const mb = res.gpu_after?.used_mb ?? "?";
-    uiToast(`${window.t("emergency_stop_done")} (VRAM: ${mb} MB)`, "warn", 5000);
+    const done = window.t("emergency_stop_done");
+    uiToast(done.includes("{mb}") ? done.replace("{mb}", mb) : `${done} (VRAM: ${mb} MB)`, "warn", 8000);
   } catch (e) {
     uiToast(e.message, "error");
   }
@@ -9295,13 +9348,20 @@ function startGpuLivePolling() {
 
 function updateGpuDisplay(gpu, loadedDetails = []) {
   if (!gpu) return;
+  state.lastGpu = gpu;
+  state.lastGpuLoaded = loadedDetails;
   const pct = Math.min(100, gpu.used_pct || 0);
   if ($("gpu-mini")) {
     const loadedNames = (loadedDetails || []).map((d) => d.name).filter(Boolean);
     const activeSuffix = loadedNames.length ? ` · ${loadedNames[0]}` : "";
-    $("gpu-mini").textContent = gpu.available
-      ? `${(gpu.used_mb / 1024).toFixed(1)} / ${(gpu.total_mb / 1024).toFixed(1)} GB (${pct}%) • ${gpu.temp_c}°C${activeSuffix}`
-      : "GPU N/A";
+    const off = state.aiPoweredOn === false;
+    const mem = gpu.available ? `${(gpu.used_mb / 1024).toFixed(1)} / ${(gpu.total_mb / 1024).toFixed(1)} GB` : "";
+    $("gpu-mini").textContent = off
+      ? `${window.t("pg_local_off_line")}${mem ? ` · ${mem}` : ""}`
+      : gpu.available
+        ? `${window.t("gpu_mem")} ${mem} (${pct}%) • ${gpu.temp_c}°C${activeSuffix}`
+        : "GPU N/A";
+    $("gpu-mini").classList.toggle("local-off", off);
     $("gpu-mini").title = loadedDetails?.length
       ? `Active in VRAM: ${loadedDetails.map((d) => `${d.name} (${d.vram_gb} GB VRAM)`).join(", ")}`
       : `${gpu.gpu_name || "GPU"}: ${gpu.used_mb} / ${gpu.total_mb} MB (Util ${gpu.util_pct || 0}%)`;
@@ -9621,8 +9681,12 @@ function bindStaticEvents() {
       sendSideChat();
     }
   });
-  $("about-update-btn").onclick = applyUpdate;
-  $("sidebar-update-badge").onclick = applyUpdate;
+  $("about-update-btn").onclick = openUpdateModal;
+  $("sidebar-update-badge").onclick = openUpdateModal;
+  $("update-modal-apply").onclick = applyUpdate;
+  $("update-modal-later").onclick = closeUpdateModal;
+  $("update-modal-x").onclick = closeUpdateModal;
+  bindPowerGroup();
   $("shutdown-cancel").onclick = closeShutdownDialog;
   $("shutdown-cancel-x").onclick = closeShutdownDialog;
   $("shutdown-confirm").onclick = confirmShutdown;

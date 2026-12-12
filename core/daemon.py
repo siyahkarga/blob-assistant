@@ -875,20 +875,21 @@ class AssistantRuntime:
         log.info("Blob Assistant runtime started (db=%s)", self.db.db_path)
 
     async def _update_check_loop(self) -> None:
-        """Check for a new version shortly after start and then once a day; tell the UI when one exists."""
+        """Check for a new version shortly after start and then every 3 hours, so a release made while the app is
+        open shows up in it (the Update button and a one-time notice); 8 small GitHub requests a day."""
         from core.updater import check
 
         await asyncio.sleep(20)
         while True:
             try:
-                res = await check()
+                res = await check(force=True)
                 if res.get("update_available"):
                     await self.bus.publish("update_available", res)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 log.debug("Update check failed: %s", exc)
-            await asyncio.sleep(24 * 3600)
+            await asyncio.sleep(3 * 3600)
 
     async def shutdown_everything(self, *, close_apps: bool = True) -> dict[str, Any]:
         """

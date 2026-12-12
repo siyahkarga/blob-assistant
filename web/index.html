@@ -258,6 +258,23 @@
     </div>
   </div>
 
+  <!-- A new version is out -->
+  <div id="update-modal" class="overlay hidden">
+    <div class="auth-card wide">
+      <div class="modal-head">
+        <h3>⬆ <span id="update-modal-title">New version</span></h3>
+        <button id="update-modal-x" class="btn-ghost small">✕</button>
+      </div>
+      <p class="muted small" data-i18n="update_modal_desc">Blob Assistant restarts after the update (a few seconds); your chats and settings are kept.</p>
+      <div id="update-modal-notes" class="update-notes small"></div>
+      <div id="update-modal-status" class="small muted"></div>
+      <div class="row-gap mt-8">
+        <button id="update-modal-apply" class="btn-primary">⬆ <span data-i18n="update_now">Update now</span></button>
+        <button id="update-modal-later" class="btn-ghost" data-i18n="update_later">Later</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Full Shutdown Confirmation -->
   <div id="shutdown-modal" class="overlay hidden">
     <div class="auth-card wide">
@@ -493,12 +510,25 @@
               <img src="/static/icons/blob-assistant.svg" alt="" class="brand-logo" width="18" height="18" />
               <span class="brand-title">Blob Assistant</span>
             </div>
-            <button id="sidebar-power-btn" class="power-pill on" data-i18n-title="ai_power_title_on" title="AI Engine is ON. Click to switch to Standby & free 100% GPU VRAM.">
-              ⚡ <span id="sidebar-power-label" data-i18n="ai_power_on">AI ON</span>
-            </button>
           </div>
           <div id="gpu-mini" class="brand-sub">GPU • Loading…</div>
           <div class="mini-vram-track"><div id="mini-vram-bar" class="mini-vram-fill" style="width:0%"></div></div>
+          <!-- Local models · Stop · Quit: one group, each explained when you point at it -->
+          <div class="power-group" role="group">
+            <button id="sidebar-power-btn" class="pg-btn pg-local on" type="button" role="switch" aria-checked="true" data-tip="pg_local_tip_on">
+              <span class="pg-switch" aria-hidden="true"><span class="pg-knob"></span></span>
+              <span data-i18n="pg_local">Local models</span>
+            </button>
+            <button id="kill-switch-btn" class="pg-btn pg-stop" type="button" data-tip="pg_stop_tip">
+              <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg>
+              <span data-i18n="stop_short">Stop</span>
+            </button>
+            <button id="shutdown-btn" class="pg-btn pg-quit" type="button" data-tip="pg_quit_tip">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
+              <span data-i18n="shutdown_short">Quit</span>
+            </button>
+            <div id="power-tip" class="power-tip hidden" role="tooltip"></div>
+          </div>
         </div>
 
         <!-- Primary Action: + New Chat -->
@@ -569,25 +599,18 @@
         </div>
       </div>
 
-      <!-- Sidebar Footer (Settings | Emergency Stop | Shut down everything) -->
-      <div class="sidebar-footer-row">
-        <button id="footer-settings-btn" class="foot-btn" data-view="settings" data-i18n-title="nav_settings" title="Settings">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span data-i18n="nav_settings">Settings</span>
+      <!-- Sidebar Footer: Settings (icon) · version · Update (only when a new version is out) -->
+      <div id="sidebar-footer" class="sidebar-footer-row">
+        <button id="footer-settings-btn" class="foot-icon-btn" data-view="settings" data-i18n-title="nav_settings" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
-        <button id="kill-switch-btn" class="foot-btn danger" data-i18n-title="emergency_stop_title" title="Immediately aborts active tasks and unloads ALL models from GPU VRAM.">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none"/></svg>
-          <span data-i18n="stop_short">Stop</span>
+        <div class="sidebar-version">
+          <span id="sidebar-version-text">Blob Assistant</span><span class="sv-site"> · <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a></span>
+        </div>
+        <button id="sidebar-update-badge" class="update-btn hidden" type="button">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span data-i18n="update_btn">Update</span>
         </button>
-        <button id="shutdown-btn" class="foot-btn" data-i18n-title="shutdown_title" title="Close Blob Assistant and everything it started">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
-          <span data-i18n="shutdown_short">Shut down</span>
-        </button>
-      </div>
-      <div class="sidebar-version">
-        <span id="sidebar-version-text">Blob Assistant</span> ·
-        <a href="https://blobidea.com" target="_blank" rel="noopener noreferrer">blobidea.com</a>
-        <button id="sidebar-update-badge" class="update-badge hidden" type="button" data-i18n="about_update">Update</button>
       </div>
     </aside>
 
@@ -598,8 +621,8 @@
     <main class="main-panel">
       <!-- Standby Notice Banner (shown ONLY for Local GPU chats when Local VRAM is OFF) -->
       <div id="standby-banner" class="standby-banner hidden">
-        <span>💤 <span>Local GPU/VRAM is OFF (0 VRAM · Remote APIs remain active). Turn Local GPU ON to run Ollama models.</span></span>
-        <button id="standby-wake-btn" class="btn-primary small">Turn Local GPU ON</button>
+        <span>💤 <span data-i18n="standby_banner">Local models are off, so the GPU memory is free. Online models keep working.</span></span>
+        <button id="standby-wake-btn" class="btn-primary small" data-i18n="standby_wake">Turn local models on</button>
       </div>
 
       <!-- VIEW 1: Persona Isolated Chat -->

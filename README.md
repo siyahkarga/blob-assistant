@@ -46,15 +46,22 @@ Manual install from a clone: `git clone https://github.com/siyahkarga/blob-assis
 
 ## Update
 
-**Settings → General → About → Update** (or the small *Update* badge in the sidebar). Blob Assistant downloads the new
-version, updates its Python packages and restarts by itself. Your chats, keys and settings are kept: they live
+When a new version is out, an **Update** button appears at the bottom of the sidebar (the app looks every 3 hours,
+also while it is open) and a notice says so once; it shows what is new before you update. The same is under
+**Settings → General → About**. Blob Assistant downloads the new version, updates its Python packages and restarts
+by itself. Your chats, keys and settings are kept: they live
 outside the program folder.
 
 ## Open and close
 
 - **Click the icon** → starts Blob Assistant in the background (if needed) and opens its window.
-- **⏻ Shut down** in the sidebar (or right-click the dock icon → *Shut down everything*) → stops running chats, the
-  agent's browser, background processes, programs the agent opened (optional) and unloads local models from VRAM.
+- The GPU card at the top of the sidebar holds three controls; pointing at one explains it:
+  - **Local models** (switch): off takes every local model out of GPU memory (VRAM) and frees the GPU; online
+    models keep working. On loads them again when a chat needs them.
+  - **■ Stop**: stops everything running right now (local and online) and frees GPU memory; the app stays open.
+  - **⏻ Quit** (or right-click the dock icon → *Shut down everything*): closes Blob Assistant and what it started:
+    running chats, the agent's browser, background processes and, if you tick it, programs the agent opened.
+- **Settings** is the gear icon at the bottom left.
 - Terminal: `scripts/my_assistant_ctl.sh open|start|stop|restart|status` (Windows:
   `.venv\Scripts\python scripts\my_assistant_ctl.py …`).
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.7
+
+- **Local models, Stop and Quit are one group, each explained.** The three controls sit together in the GPU card
+  at the top of the sidebar, and pointing at one says what it does at once. *GPU ON* is now a **Local models**
+  switch: off takes every local model out of GPU memory (VRAM) and frees the GPU, while online models keep working;
+  the GPU line then reads *Local models off*. **Stop** stops everything running right now and frees GPU memory;
+  the app stays open. **Quit** (was *Shut down*) closes Blob Assistant and what it started. In a narrow sidebar
+  the group takes two rows, so no label is cut.
+- **Settings is one icon at the bottom left.**
+- **A new version shows up while the app is open.** The app looks every 3 hours (was once a day); when a new
+  version is out a green **Update** button appears at the bottom of the sidebar and a notice says so once. The
+  button opens what is new, with *Update now* and *Later*.
+
 ## 1.3.6
 
 - **Codex, Antigravity and OpenCode chats join Claude Code.** The sidebar's *Other agents* section has one *Import*
