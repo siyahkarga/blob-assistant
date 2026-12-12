@@ -7607,9 +7607,30 @@ function scrollChatBottom(instant = false) {
 
 function _updateScrollNavPair(box, topBtn, bottomBtn) {
   if (!box) return;
-  const distBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
-  if (topBtn) topBtn.classList.toggle("hidden", box.scrollTop <= 140);
-  if (bottomBtn) bottomBtn.classList.toggle("hidden", distBottom <= 140);
+  const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
+  if (maxScroll <= 140) {
+    if (topBtn) topBtn.classList.add("hidden");
+    if (bottomBtn) bottomBtn.classList.add("hidden");
+    return;
+  }
+  const distBottom = maxScroll - box.scrollTop;
+  let showTop = false;
+  let showBottom = false;
+  if (distBottom <= 140) {
+    // At/near bottom -> only Jump-to-Top
+    showTop = true;
+  } else if (box.scrollTop <= 140) {
+    // At/near top -> only Jump-to-Bottom
+    showBottom = true;
+  } else if (box._scrollNavDir === "up") {
+    // Middle scrolling upward -> only Jump-to-Top
+    showTop = true;
+  } else {
+    // Middle scrolling downward (or default) -> only Jump-to-Bottom
+    showBottom = true;
+  }
+  if (topBtn) topBtn.classList.toggle("hidden", !showTop);
+  if (bottomBtn) bottomBtn.classList.toggle("hidden", !showBottom);
 }
 
 function updateScrollBottomBtn() {
@@ -7622,6 +7643,8 @@ function _bindScrollNav(box, topBtn, bottomBtn, { onBottomClick = null } = {}) {
   const host = stack?.parentElement || box;
   let hideTimer = null;
   let hoveringStack = false;
+  let lastScrollTop = box.scrollTop || 0;
+  box._scrollNavDir = "down";
 
   const hasAnyBtn = () => (topBtn && !topBtn.classList.contains("hidden")) || (bottomBtn && !bottomBtn.classList.contains("hidden"));
   const hideNow = () => {
@@ -7645,12 +7668,17 @@ function _bindScrollNav(box, topBtn, bottomBtn, { onBottomClick = null } = {}) {
     scheduleHide();
   };
   const sync = () => {
+    const cur = box.scrollTop || 0;
+    if (cur < lastScrollTop - 6) box._scrollNavDir = "up";
+    else if (cur > lastScrollTop + 6) box._scrollNavDir = "down";
+    lastScrollTop = cur;
     _updateScrollNavPair(box, topBtn, bottomBtn);
     if (!hasAnyBtn()) hideNow();
   };
 
-  if (topBtn) topBtn.onclick = () => { box.scrollTo({ top: 0, behavior: "smooth" }); scheduleHide(); };
+  if (topBtn) topBtn.onclick = () => { box._scrollNavDir = "down"; box.scrollTo({ top: 0, behavior: "smooth" }); scheduleHide(); };
   if (bottomBtn) bottomBtn.onclick = () => {
+    box._scrollNavDir = "up";
     if (typeof onBottomClick === "function") onBottomClick();
     else box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
     scheduleHide();
@@ -7681,7 +7709,12 @@ function _bindScrollNav(box, topBtn, bottomBtn, { onBottomClick = null } = {}) {
     scheduleHide();
   });
 
-  box.addEventListener("wheel", () => { sync(); if (hasAnyBtn()) reveal(); }, { passive: true });
+  box.addEventListener("wheel", (e) => {
+    if (e.deltaY < 0) box._scrollNavDir = "up";
+    else if (e.deltaY > 0) box._scrollNavDir = "down";
+    sync();
+    if (hasAnyBtn()) reveal();
+  }, { passive: true });
   box.addEventListener("touchmove", () => { sync(); if (hasAnyBtn()) reveal(); }, { passive: true });
   box.addEventListener("scroll", sync, { passive: true });
   sync();

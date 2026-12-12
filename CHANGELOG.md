@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.20
+
+- **Single direction-aware chat scroll button (`↑` OR `↓`).** Never shows both scroll arrows together: shows only `↑` at
+  the bottom or while scrolling up, and only `↓` at the top or while scrolling down — still centered at the bottom,
+  revealed on proximity/scroll, and auto-hidden after 1 second.
+- **Added `qwen4` & `inkling` local model profiles.** Configured `think: true` and `num_ctx: 32768` defaults in
+  `core/llm/model_profiles.py` for `qwen4` and `inkling-2-mini`.
+
 ## 1.3.19
 
 - **Zero-argument & small-model tool call recovery (`gemma3:4b`, etc.).** Fixed `parse_leaked_tool_calls()` rejecting
