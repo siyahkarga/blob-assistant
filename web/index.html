@@ -531,15 +531,6 @@
           </div>
         </div>
 
-        <!-- Primary Action: + New Chat -->
-        <button id="footer-new-chat-btn" class="sidebar-new-chat-btn" data-i18n-title="btn_new_chat" title="New Chat">
-          <span class="snc-left">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-            <span data-i18n="new_chat_short">New Chat</span>
-          </span>
-          <span class="kbd-badge">⌘N</span>
-        </button>
-
         <!-- Sidebar Search & Advanced Filters -->
         <div id="sidebar-search-wrap" class="sidebar-search-wrap">
           <svg class="sidebar-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
@@ -617,6 +608,15 @@
             </div>
           </div>
         </div>
+
+        <!-- Primary Action: + New Chat -->
+        <button id="footer-new-chat-btn" class="sidebar-new-chat-btn" data-i18n-title="btn_new_chat" title="New Chat">
+          <span class="snc-left">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="new_chat_short">New Chat</span>
+          </span>
+          <span class="kbd-badge">⌘N</span>
+        </button>
       </div>
 
       <div class="sidebar-scroll">
@@ -1320,7 +1320,9 @@
             <div id="ag-view-when" class="ag-view-when muted small"></div>
           </div>
           <div class="ag-view-actions">
-            <button id="ag-find-btn" class="btn-ghost small" type="button" data-i18n-title="chat_find_btn" title="Search in chat (Ctrl+F)">🔍</button>
+            <button id="ag-find-btn" class="hdr-round-btn" type="button" data-i18n-title="chat_find_btn" title="Search in chat (Ctrl+F)" aria-label="Search in chat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            </button>
             <button id="ag-copy-btn" class="btn-ghost small" type="button" data-i18n="ag_copy">Copy command</button>
             <button id="ag-resume-btn" class="btn-primary small" type="button" data-i18n="ag_resume">Continue in terminal</button>
           </div>

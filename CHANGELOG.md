@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.15
+
+- **Structured formats & language matching for AI timed messages.** AI contact messages now enforce the exact language of
+  the instruction and format cleanly for messengers — with **Auto (AI chooses)** as the default plus 6 fast presets
+  (**News / Briefing**, **Weather**, **Finance / Market**, **Reminder**, **Summary / Digest**, **Casual / Chat**) in both
+  Quick Actions and Edit Timed Message.
+- **Schedule cadence & recipient self-stop.** Repeating contact messages can show their schedule cadence and let recipients
+  stop them directly (ON by default for AI mode, toggleable anytime):
+  - **Signal & WhatsApp:** instant stop via reply (`DURDUR`, `STOP`, `İPTAL` or natural phrases like *"sus artık"*,
+    *"konuşmayı kes"*, *"stop messaging me"*) or a 1-tap `🛑` emoji reaction on the message.
+  - **Telegram Bot:** real 1-tap clickable **⏹ Stop / Durdur** inline button plus reply keywords.
+  - Multi-recipient schedules remove only the person who opted out without stopping the schedule for everyone else.
+- **AI timed messages now listen to the recipient.** Every AI scheduled run reads the contact's recent replies so the
+  Assistant can respond naturally to questions/preferences — and if the recipient asks to stop even in conversational
+  phrasing, the AI sends a brief polite goodbye and pauses the schedule automatically.
+- **Search bar & icon polish.** Moved the sidebar *Search chats & projects* bar above `+ New Chat`, and unified every
+  in-chat search button and search-bar icon (main chat, contact chat, imported agent chat) to the same monochrome line-art
+  SVG icon.
+
 ## 1.3.14
 
 - **AI-generated dynamic timed messages to contacts.** Timed contact messages now support **two modes**:

@@ -260,12 +260,19 @@ class MemoryDB:
                     next_run_ts REAL NOT NULL DEFAULT 0,
                     last_status TEXT NOT NULL DEFAULT '',
                     last_result TEXT NOT NULL DEFAULT '',
+                    msg_format TEXT NOT NULL DEFAULT 'auto',
+                    allow_stop INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 """
             )
             # Safe schema migrations for existing DBs
+            stcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(scheduled_tasks)").fetchall()}
+            if "msg_format" not in stcols:
+                self._conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN msg_format TEXT NOT NULL DEFAULT 'auto'")
+            if "allow_stop" not in stcols:
+                self._conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN allow_stop INTEGER NOT NULL DEFAULT 1")
             pcols = {r["name"] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
             if "pinned" not in pcols:
                 self._conn.execute("ALTER TABLE projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
@@ -1563,6 +1570,29 @@ class MemoryDB:
                 self._conn.commit()
         return updated_ids
 
+    def find_scheduled_task_for_signal_ts(self, contact_id: str, signal_ts: int) -> str | None:
+        """Look up which scheduled task sent the outbound message matching `signal_ts`."""
+        ts_val = int(signal_ts or 0)
+        if not contact_id or not ts_val:
+            return None
+        scope = self.contact_scope(contact_id)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT meta_json FROM messages WHERE scope=? AND sender_role != 'contact' "
+                "ORDER BY created_ts DESC LIMIT 200",
+                (scope,),
+            ).fetchall()
+        for r in rows:
+            try:
+                meta = json.loads(r["meta_json"] or "{}")
+            except Exception:
+                continue
+            if int(meta.get("signal_ts") or 0) == ts_val:
+                tid = str(meta.get("scheduled_task_id") or "").strip()
+                if tid:
+                    return tid
+        return None
+
     def clear_scope_messages(self, scope: str) -> int:
         with self._lock:
             cur = self._conn.execute("DELETE FROM messages WHERE scope=?", (scope,))
@@ -1676,7 +1706,7 @@ class MemoryDB:
 
     _SCHED_FIELDS = (
         "name", "prompt", "persona_id", "schedule", "session_id", "workspace_dir", "deliver", "enabled",
-        "last_run_ts", "next_run_ts", "last_status", "last_result",
+        "last_run_ts", "next_run_ts", "last_status", "last_result", "msg_format", "allow_stop",
     )
 
     def _sched_row(self, r: sqlite3.Row) -> dict[str, Any]:
@@ -1687,6 +1717,8 @@ class MemoryDB:
             except Exception:
                 d[k] = ""
         d["enabled"] = bool(d.get("enabled"))
+        d["msg_format"] = str(d.get("msg_format") or "auto")
+        d["allow_stop"] = bool(d.get("allow_stop", 1))
         return d
 
     def add_scheduled_task(self, **fields: Any) -> dict[str, Any]:
@@ -1702,14 +1734,17 @@ class MemoryDB:
             "deliver": str(fields.get("deliver") or ""),
             "enabled": 1 if fields.get("enabled", True) else 0,
             "next_run_ts": float(fields.get("next_run_ts") or 0),
+            "msg_format": str(fields.get("msg_format") or "auto")[:24],
+            "allow_stop": 1 if fields.get("allow_stop", True) else 0,
         }
         with self._lock:
             self._conn.execute(
                 "INSERT INTO scheduled_tasks(id, name, prompt, persona_id, schedule, session_id, workspace_dir, deliver, "
-                "enabled, next_run_ts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "enabled, next_run_ts, msg_format, allow_stop, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     row["id"], row["name"], self.cipher.encrypt(row["prompt"]), row["persona_id"], row["schedule"],
-                    row["session_id"], row["workspace_dir"], row["deliver"], row["enabled"], row["next_run_ts"], now, now,
+                    row["session_id"], row["workspace_dir"], row["deliver"], row["enabled"], row["next_run_ts"],
+                    row["msg_format"], row["allow_stop"], now, now,
                 ),
             )
             self._conn.commit()
@@ -1733,8 +1768,10 @@ class MemoryDB:
                 continue
             if k in ("prompt", "last_result"):
                 v = self.cipher.encrypt(str(v or ""))
-            elif k == "enabled":
+            elif k in ("enabled", "allow_stop"):
                 v = 1 if v else 0
+            elif k == "msg_format":
+                v = str(v or "auto")[:24]
             sets.append(f"{k}=?")
             vals.append(v)
         if not sets:

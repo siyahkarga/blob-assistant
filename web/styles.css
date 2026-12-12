@@ -789,7 +789,7 @@ body.resizing-col, body.resizing-col * {
   max-width: calc(100% - 32px);
 }
 .chat-find-bar.hidden { display: none; }
-.chat-find-ico { font-size: .8rem; opacity: .75; }
+.chat-find-ico { display: inline-flex; align-items: center; justify-content: center; color: #94a3b8; opacity: .85; flex-shrink: 0; }
 .chat-find-input {
   width: min(230px, 42vw); padding: 4px 8px; border-radius: 7px;
   background: #0e1118; border: 1px solid #2b3246; color: #eef2fa; font-size: .8rem;
@@ -3377,6 +3377,23 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 }
 .cd-timed-mode.ai { background: rgba(56,189,248,.18); color: #7dd3fc; }
 .cd-timed-mode.fixed { background: rgba(167,139,250,.18); color: #d6c8ff; }
+.cd-timed-fmt {
+  font-size: .65rem; font-weight: 600; padding: 1px 6px; border-radius: 999px;
+  background: rgba(255,255,255,.07); color: #cfd6e6;
+}
+.cd-timed-stop-tag { font-size: .7rem; line-height: 1; opacity: .85; }
+.cd-timed-pill.stopped { background: rgba(248,113,113,.16); color: #fca5a5; }
+.qa-fmt-row { align-items: center; gap: 8px; }
+.qa-fmt-label { flex-shrink: 0; font-weight: 600; }
+.qa-format {
+  flex: 1; min-width: 180px; background: #0f121a; border: 1px solid #2b3246;
+  border-radius: 8px; padding: 6px 10px; color: #e8ecf5; font-size: .8rem;
+}
+.qa-stop-opt {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  color: #c5cde0; user-select: none; padding: 2px 0;
+}
+.qa-stop-opt input[type="checkbox"] { width: auto; accent-color: #a78bfa; margin: 0; }
 /* Sidebar quick Actions section */
 .sidebar-actions-list { display: flex; flex-direction: column; gap: 2px; }
 .sb-action-row {
@@ -3411,7 +3428,6 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .ib-tick.read { color: #38bdf8; }
 .cd-typing { color: #38bdf8; font-weight: 600; margin-left: 6px; }
 .cd-typing.hidden { display: none; }
-.cd-find { width: 30px; padding: 4px 0 !important; font-size: .88rem; }
 .ct-preview.typing { color: #38bdf8; font-style: italic; font-weight: 500; }
 .ib-typing-bubble { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; padding: 7px 12px; }
 .ib-typing-bubble.hidden { display: none; }

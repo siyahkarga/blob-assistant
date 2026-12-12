@@ -185,6 +185,12 @@ class TelegramAdapter(ChannelAdapter):
                 did = data.split(":", 1)[1]
                 await self.channel_manager.reject_draft(did)
                 reply_text = "❌ Taslak iptal edildi."
+            elif data.startswith("sched_stop:"):
+                parts = data.split(":", 2)
+                if len(parts) == 3:
+                    _, tid, cid = parts
+                    stopped = await self.channel_manager.stop_scheduled_for_contact(cid, task_id=tid, via="button")
+                    reply_text = "⏹️ Durduruldu." if stopped else "ℹ️ Zaten durdurulmuş."
         if self._client and cb_id:
             await self._client.post(
                 self._api("answerCallbackQuery"),

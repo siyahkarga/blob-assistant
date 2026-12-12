@@ -203,6 +203,7 @@ class AssistantRuntime:
         from core.scheduler import Scheduler
 
         self.scheduler = Scheduler(self)
+        self.channels.scheduler = self.scheduler
         self.ai_powered_on: bool = True
         self._active_tasks: set[asyncio.Task] = set()
         self._task_is_remote: dict[asyncio.Task, bool] = {}
@@ -1140,6 +1141,8 @@ class TimedMessagePayload(BaseModel):
     schedule: str = ""
     name: str | None = None
     mode: str = "static"  # "static" (exact text) | "ai" (local Assistant generates each time)
+    msg_format: str = "auto"  # "auto" | "news" | "weather" | "market" | "reminder" | "summary" | "casual"
+    allow_stop: bool | None = None  # default: True for AI mode, False for static word-for-word
 
 
 class SchedulePayload(BaseModel):
@@ -1151,6 +1154,8 @@ class SchedulePayload(BaseModel):
     workspace_dir: str | None = None
     enabled: bool | None = None
     mode: str | None = None  # optional for contact timed messages: "static" | "ai"
+    msg_format: str | None = None
+    allow_stop: bool | None = None
 
 
 class SafetyPayload(BaseModel):
@@ -2571,6 +2576,10 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                 fields["persona_id"] = "ass" if target_is_ai else sch.MESSAGE_RUNNER
             else:
                 fields.pop("persona_id", None)
+            if payload.msg_format is not None:
+                fields["msg_format"] = sch.normalize_msg_format(payload.msg_format)
+            if payload.allow_stop is not None:
+                fields["allow_stop"] = bool(payload.allow_stop)
         if fields.get("enabled") and "next_run_ts" not in fields:
             nxt = sch.next_run(fields.get("schedule") or cur["schedule"], min_seconds=min_sec)
             if not nxt:
@@ -2581,14 +2590,21 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                 sch.validate(cur["schedule"], min_seconds=min_sec)
             except sch.ScheduleError as exc:
                 raise HTTPException(status_code=400, detail=f"Schedule: {exc}") from exc
+        if fields.get("enabled") is True and cur.get("last_status") == "stopped_by_recipient":
+            fields["last_status"] = ""
         updated = rt.db.update_scheduled_task(task_id, **fields)
+        if fields.get("enabled") is False:
+            rt.scheduler.cancel_task(task_id)
         rt.scheduler.wake()
         await rt.bus.publish("schedule_updated", {"id": task_id})
         return _sched_public(updated)
 
     @app.delete("/api/schedules/{task_id}")
     async def delete_schedule(task_id: str, _sess=Depends(_require_auth)):
-        return {"ok": rt.db.delete_scheduled_task(task_id)}
+        rt.scheduler.cancel_task(task_id)
+        ok = rt.db.delete_scheduled_task(task_id)
+        await rt.bus.publish("schedule_updated", {"id": task_id})
+        return {"ok": ok}
 
     @app.post("/api/schedules/{task_id}/run")
     async def run_schedule_now(task_id: str, _sess=Depends(_require_auth)):
@@ -3554,6 +3570,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             schedule=schedule,
             deliver="contacts:" + ",".join(ids),
             next_run_ts=nxt,
+            msg_format=sch.normalize_msg_format(payload.msg_format),
+            allow_stop=(payload.allow_stop if payload.allow_stop is not None else is_ai),
         )
         rt.scheduler.wake()
         await rt.bus.publish("schedule_updated", {"id": task["id"]})

@@ -685,6 +685,179 @@ class AppTests(unittest.TestCase):
         c.delete(f"/api/schedules/{task['id']}", headers=ORIGIN)
         c.delete(f"/api/contacts/{cid}", headers=ORIGIN)
 
+    def test_21d_structured_formats_recipient_stop_and_listening(self):
+        """AI timed messages support structured formats, Turkish/target language matching, cadence+stop footer,
+        recipient self-stop (DURDUR / 'Sus artık' / 'Hayır konuşmayı kes' / 🛑 reaction / AI [[STOP_TASK]]),
+        and listening to recent contact messages."""
+        import asyncio
+        from channels.signal_adapter import SignalAdapter
+        from core import scheduler as sch
+        from core.models import InboundMessage
+
+        rt, c = self.rt, self.client
+
+        # 1. Stop phrase detection (explicit commands + natural Turkish & English)
+        for s in ("DURDUR", "stop", "İPTAL", "Sus artık", "Hayır konuşmayı kes", "Yazma artık", "Stop messaging me", "Shut up", "leave me alone"):
+            self.assertTrue(sch.is_recipient_stop_text(s), f"Should detect stop: {s!r}")
+        for s in ("Yeni Zelanda ekonomisi nasıl?", "Selam nasılsın", "Hava güzel bugün", "Tell me more about tech"):
+            self.assertFalse(sch.is_recipient_stop_text(s), f"Should NOT detect stop: {s!r}")
+
+        # 2. Language detection + localized cadence footer + format rules
+        self.assertEqual(sch.detect_message_lang("Yeni Zelanda ile ilgili önemli haberleri yolla"), "tr")
+        ftr_tr = sch.contact_stop_footer("every 15s", lang="tr", channel="signal")
+        self.assertIn("Her 15 saniyede bir", ftr_tr)
+        self.assertIn("DURDUR", ftr_tr)
+        self.assertIn("🛑", ftr_tr)
+        self.assertIn("📰", sch.format_prompt_rules("news"))
+        self.assertIn("Auto-select", sch.format_prompt_rules("auto"))
+
+        # 3. Signal reaction event parsing + reaction-only envelope ignored by _parse_envelope
+        ad = SignalAdapter()
+        rx_raw = {
+            "method": "receive",
+            "params": {"envelope": {
+                "sourceNumber": "+491700000091",
+                "timestamp": int(time.time() * 1000) + 5000,
+                "dataMessage": {
+                    "message": None,
+                    "reaction": {"emoji": "🛑", "targetSentTimestamp": 1797112000123, "isRemove": False},
+                },
+            }},
+        }
+        rx_ev = ad._parse_event(rx_raw)
+        self.assertEqual(rx_ev, {
+            "channel": "signal", "kind": "reaction", "external_id": "+491700000091",
+            "emoji": "🛑", "target_ts": 1797112000123,
+        })
+        self.assertIsNone(ad._parse_envelope(rx_raw))
+
+        # 4. End-to-end recipient stop (text reply + multi-contact removal + reaction + AI [[STOP_TASK]])
+        a = c.post("/api/contacts", json={"name": "Kişi Alfa", "channel": "signal", "external_id": "+491700000091"}, headers=ORIGIN).json()
+        b = c.post("/api/contacts", json={"name": "Kişi Beta", "channel": "signal", "external_id": "+491700000092"}, headers=ORIGIN).json()
+
+        t_single = c.post(
+            "/api/contacts/timed-message",
+            json={"ids": [a["id"]], "text": "Yeni Zelanda haberleri yolla", "schedule": "every 15s", "mode": "ai", "msg_format": "news", "allow_stop": True},
+            headers=ORIGIN,
+        ).json()
+        self.assertEqual(t_single["msg_format"], "news")
+        self.assertTrue(t_single["allow_stop"])
+
+        t_group = c.post(
+            "/api/contacts/timed-message",
+            json={"ids": [a["id"], b["id"]], "text": "Günlük kısa özet", "schedule": "every 30s", "mode": "ai", "msg_format": "summary", "allow_stop": True},
+            headers=ORIGIN,
+        ).json()
+
+        sent_msgs = []
+
+        async def fake_send_outbound(msg, *, contact_id=None, sender_role="agent"):
+            sent_msgs.append((contact_id, msg.text, dict(msg.meta)))
+            if contact_id:
+                meta = {"status": "sent", "signal_ts": 1797112000123}
+                if msg.meta.get("scheduled_task_id"):
+                    meta["scheduled_task_id"] = msg.meta["scheduled_task_id"]
+                rt.db.add_message(
+                    scope=rt.db.contact_scope(contact_id),
+                    channel=msg.channel,
+                    sender_role=sender_role,
+                    sender_name="Asistan",
+                    content=msg.text,
+                    meta=meta,
+                )
+            return True
+
+        orig_send, orig_prob = rt.channels.send_outbound, rt.channels.send_problem
+        rt.channels.send_outbound = fake_send_outbound
+        rt.channels.send_problem = lambda _ch: ""
+        try:
+            # Verify cadence + stop footer is attached on repeating AI send
+            st_ok, _ = asyncio.run(rt.scheduler._send_timed_message({**rt.db.get_scheduled_task(t_group["id"]), "prompt": "📰 Yeni Zelanda Özeti\n\n• Test haberi."}, sender_role="agent"))
+            self.assertEqual(st_ok, "ok")
+            self.assertTrue(any("Her 30 saniyede bir" in txt and "DURDUR" in txt for _, txt, _ in sent_msgs))
+
+            # Contact A replies "Sus artık" (even with reply_mode='off'): stops t_single AND removes ONLY A from t_group!
+            asyncio.run(rt.channels.handle_inbound(InboundMessage(
+                channel="signal", external_id="+491700000091", sender_name="Kişi Alfa", text="Sus artık",
+            )))
+            s1 = rt.db.get_scheduled_task(t_single["id"])
+            self.assertFalse(s1["enabled"])
+            self.assertEqual(s1["last_status"], "stopped_by_recipient")
+            sg = rt.db.get_scheduled_task(t_group["id"])
+            self.assertTrue(sg["enabled"])
+            self.assertEqual(sg["deliver"], f"contacts:{b['id']}")  # B untouched!
+            self.assertTrue(any(cid == a["id"] and "⏹️" in txt for cid, txt, _ in sent_msgs))
+
+            # Contact B reacts 🛑 to the scheduled message's signal_ts -> stops t_group completely!
+            asyncio.run(rt.channels.handle_channel_event({
+                "channel": "signal", "kind": "reaction", "external_id": "+491700000092",
+                "emoji": "🛑", "target_ts": 1797112000123,
+            }))
+            sg2 = rt.db.get_scheduled_task(t_group["id"])
+            self.assertFalse(sg2["enabled"])
+            self.assertEqual(sg2["last_status"], "stopped_by_recipient")
+
+            # AI [[STOP_TASK]] listening protocol + Turkish language prompt enforcement
+            t_listen = c.post(
+                "/api/contacts/timed-message",
+                json={"ids": [a["id"]], "text": "Kısa sohbet mesajı yaz", "schedule": "every 15s", "mode": "ai", "msg_format": "casual", "allow_stop": True},
+                headers=ORIGIN,
+            ).json()
+            rt.db.add_message(scope=rt.db.contact_scope(a["id"]), channel="signal", sender_role="contact", sender_name="Kişi Alfa", content="Bugünlük bu kadar kâfi, yarın devam etmeyelim")
+
+            captured_prompt = []
+
+            async def fake_start_listen(*, persona, text, session_id, **kw):
+                captured_prompt.append(text)
+                rid = "run_listen_stop"
+                rt._live_runs[rid] = {"persona_id": persona.id, "session_id": session_id}
+
+                async def finish():
+                    await asyncio.sleep(0.05)
+                    rt.db.add_message(
+                        scope=rt.db.persona_scope(persona.id, session_id),
+                        channel="web",
+                        sender_role="assistant",
+                        content=f"{sch.STOP_TASK_TOKEN} Tamam, mesaj göndermeyi durduruyorum. İyi geceler!",
+                    )
+                    rt._live_runs.pop(rid, None)
+
+                asyncio.get_running_loop().create_task(finish())
+                return rid
+
+            orig_start = rt.start_chat_run
+            rt.start_chat_run = fake_start_listen
+            try:
+                async def run_listen():
+                    rt.scheduler.run_now(t_listen["id"])
+                    for _ in range(80):
+                        await asyncio.sleep(0.05)
+                        if not rt.scheduler.is_running(t_listen["id"]):
+                            break
+
+                n_before = len(sent_msgs)
+                asyncio.run(run_listen())
+                self.assertIn("Write your ENTIRE message in Turkish", captured_prompt[0])
+                self.assertIn("Bugünlük bu kadar kâfi", captured_prompt[0])
+                # Sent polite goodbye WITHOUT stop token and WITHOUT cadence footer
+                farewell = sent_msgs[n_before:][0][1]
+                self.assertIn("İyi geceler", farewell)
+                self.assertNotIn(sch.STOP_TASK_TOKEN, farewell)
+                self.assertNotIn("DURDUR", farewell)
+                tl = rt.db.get_scheduled_task(t_listen["id"])
+                self.assertFalse(tl["enabled"])
+                self.assertEqual(tl["last_status"], "stopped_by_recipient")
+            finally:
+                rt.start_chat_run = orig_start
+            c.delete(f"/api/schedules/{t_listen['id']}", headers=ORIGIN)
+        finally:
+            rt.channels.send_outbound, rt.channels.send_problem = orig_send, orig_prob
+
+        c.delete(f"/api/schedules/{t_single['id']}", headers=ORIGIN)
+        c.delete(f"/api/schedules/{t_group['id']}", headers=ORIGIN)
+        c.delete(f"/api/contacts/{a['id']}", headers=ORIGIN)
+        c.delete(f"/api/contacts/{b['id']}", headers=ORIGIN)
+
     def test_22_scheduled_run_and_delivery(self):
         rt = self.rt
         sent: list = []

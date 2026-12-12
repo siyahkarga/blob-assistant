@@ -271,6 +271,19 @@ class SignalAdapter(ChannelAdapter):
             act = str(tm.get("action") or "").upper()
             if act in ("STARTED", "STOPPED"):
                 return {"channel": "signal", "kind": "typing", "external_id": source, "typing": act == "STARTED"}
+        dm = env.get("dataMessage")
+        if isinstance(dm, dict) and not dm.get("groupInfo") and isinstance(dm.get("reaction"), dict):
+            rx = dm["reaction"]
+            emoji = str(rx.get("emoji") or "").strip()
+            target_ts = int(rx.get("targetSentTimestamp") or 0)
+            if emoji and not rx.get("isRemove"):
+                return {
+                    "channel": "signal",
+                    "kind": "reaction",
+                    "external_id": source,
+                    "emoji": emoji,
+                    "target_ts": target_ts,
+                }
         return None
 
     def _parse_envelope(self, raw: dict[str, Any]) -> InboundMessage | None:
@@ -335,7 +348,11 @@ class SignalAdapter(ChannelAdapter):
 
         body = (data_msg.get("message") or "").strip()
         audio, img = self._extract_media(data_msg.get("attachments") or [])
-        quote = (data_msg.get("quote") or {}).get("text") or ""
+        if data_msg.get("reaction") and not body and not audio and not img:
+            return None
+        qobj = data_msg.get("quote") or {}
+        quote = (qobj.get("text") or "") if isinstance(qobj, dict) else ""
+        quote_ts = int(qobj.get("id") or 0) if isinstance(qobj, dict) else 0
 
         is_self = source == self.phone
         return InboundMessage(
@@ -349,6 +366,7 @@ class SignalAdapter(ChannelAdapter):
             image_path=img,
             quote_text=quote,
             raw_timestamp=ts_ms / 1000.0 if ts_ms else time.time(),
+            extra={"quote_ts": quote_ts} if quote_ts else {},
         )
 
     def _extract_media(self, attachments: list[dict[str, Any]]) -> tuple[Path | None, Path | None]:

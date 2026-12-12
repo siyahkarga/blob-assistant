@@ -7644,7 +7644,7 @@ function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-te
   };
 
   barEl.innerHTML = `
-    <span class="chat-find-ico" aria-hidden="true">🔍</span>
+    <span class="chat-find-ico" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></span>
     <input class="chat-find-input" type="search" autocomplete="off" spellcheck="false" />
     <span class="chat-find-count muted small"></span>
     <button class="chat-find-btn chat-find-prev" type="button">▲</button>
@@ -9369,6 +9369,58 @@ function _populateScheduleControls(ctrls, sched) {
   }
 }
 
+const TIMED_FORMAT_OPTIONS = [
+  ["auto", "✨", "qa_fmt_auto"],
+  ["news", "📰", "qa_fmt_news"],
+  ["weather", "🌤️", "qa_fmt_weather"],
+  ["market", "📈", "qa_fmt_market"],
+  ["reminder", "🔔", "qa_fmt_reminder"],
+  ["summary", "📋", "qa_fmt_summary"],
+  ["casual", "💬", "qa_fmt_casual"],
+];
+
+function _timedFormatBadge(fmt) {
+  const f = (fmt || "auto").toLowerCase();
+  const hit = TIMED_FORMAT_OPTIONS.find(([v]) => v === f) || TIMED_FORMAT_OPTIONS[0];
+  return `${hit[1]} ${window.t(hit[2])}`;
+}
+
+function _buildTimedFormatRow(initialFormat = "auto") {
+  const row = document.createElement("div");
+  row.className = "qa-row qa-fmt-row";
+  const lab = document.createElement("span");
+  lab.className = "small muted qa-fmt-label";
+  lab.textContent = window.t("qa_fmt_label");
+  const sel = document.createElement("select");
+  sel.className = "qa-format";
+  for (const [val, emo, key] of TIMED_FORMAT_OPTIONS) {
+    sel.add(new Option(`${emo} ${window.t(key)}`, val));
+  }
+  sel.value = TIMED_FORMAT_OPTIONS.some(([v]) => v === initialFormat) ? initialFormat : "auto";
+  row.append(lab, sel);
+  return { el: row, sel, getFormat: () => sel.value || "auto" };
+}
+
+function _buildAllowStopRow(initialChecked = false) {
+  const lab = document.createElement("label");
+  lab.className = "qa-stop-opt small";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.className = "qa-allow-stop";
+  cb.checked = !!initialChecked;
+  let userTouched = false;
+  cb.addEventListener("change", () => { userTouched = true; });
+  const txt = document.createElement("span");
+  txt.textContent = window.t("qa_allow_stop_label");
+  lab.append(cb, txt);
+  return {
+    el: lab,
+    cb,
+    isChecked: () => !!cb.checked,
+    setDefault: (val) => { if (!userTouched) cb.checked = !!val; },
+  };
+}
+
 function _buildTimedModeSeg(initialMode = "static", onChange = null) {
   const wrap = document.createElement("div");
   wrap.className = "qa-mode-toggle";
@@ -9420,19 +9472,31 @@ function openEditTimedMessageModal(task, onSaved = null) {
   const pane = document.createElement("div");
   pane.className = "qa-pane";
   const initMode = (task.mode === "ai" || task.persona_id !== "msg") ? "ai" : "static";
-  pane.innerHTML = `<div class="qa-mode-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea><div class="qa-row qa-when"></div><div class="qa-row"><button class="btn-primary small qa-go"></button><button class="btn-ghost small qa-cancel"></button></div>`;
+  pane.innerHTML = `<div class="qa-mode-slot"></div><div class="qa-fmt-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea><div class="qa-row qa-when"></div><div class="qa-stop-slot"></div><div class="qa-row"><button class="btn-primary small qa-go"></button><button class="btn-ghost small qa-cancel"></button></div>`;
   const helpEl = pane.querySelector(".qa-help");
   const ta = pane.querySelector(".qa-text");
   ta.value = task.prompt || "";
-  const syncModeUI = (m) => {
+  const fmtCtrl = _buildTimedFormatRow(task.msg_format || "auto");
+  pane.querySelector(".qa-fmt-slot").appendChild(fmtCtrl.el);
+  const initStop = task.allow_stop !== undefined ? !!task.allow_stop : initMode === "ai";
+  const stopCtrl = _buildAllowStopRow(initStop);
+  pane.querySelector(".qa-stop-slot").appendChild(stopCtrl.el);
+  const syncModeUI = (m, isInit = false) => {
     helpEl.textContent = m === "ai" ? window.t("qa_timed_ai_help") : window.t("qa_timed_help");
     ta.placeholder = m === "ai" ? window.t("qa_timed_ai_ph") : window.t("qa_msg_ph");
+    fmtCtrl.el.classList.toggle("hidden", m !== "ai");
+    if (!isInit) stopCtrl.setDefault(m === "ai");
   };
-  const modeSeg = _buildTimedModeSeg(initMode, syncModeUI);
+  const modeSeg = _buildTimedModeSeg(initMode, (m) => syncModeUI(m, false));
   pane.querySelector(".qa-mode-slot").appendChild(modeSeg.el);
-  syncModeUI(initMode);
+  syncModeUI(initMode, true);
   const ctrls = _buildScheduleControls(pane.querySelector(".qa-when"));
+  const syncStopVis = () => stopCtrl.el.classList.toggle("hidden", ctrls.rep.value === "once");
+  const origSyncWhen = ctrls.syncWhen;
+  ctrls.syncWhen = () => { origSyncWhen(); syncStopVis(); };
+  ctrls.rep.onchange = ctrls.syncWhen;
   _populateScheduleControls(ctrls, task.schedule);
+  syncStopVis();
   const saveBtn = pane.querySelector(".qa-go");
   saveBtn.textContent = window.t("save");
   const cancelBtn = pane.querySelector(".qa-cancel");
@@ -9446,7 +9510,16 @@ function openEditTimedMessageModal(task, onSaved = null) {
     try { schedule = _scheduleFrom(pane); } catch (err) { uiToast(err.message, "error", 4000); return; }
     saveBtn.disabled = true;
     try {
-      await api(`/api/schedules/${encodeURIComponent(task.id)}`, { method: "PATCH", body: { prompt, schedule, mode: modeSeg.getMode() } });
+      await api(`/api/schedules/${encodeURIComponent(task.id)}`, {
+        method: "PATCH",
+        body: {
+          prompt,
+          schedule,
+          mode: modeSeg.getMode(),
+          msg_format: fmtCtrl.getFormat(),
+          allow_stop: ctrls.rep.value !== "once" && stopCtrl.isChecked(),
+        },
+      });
       uiToast(window.t("ct_timed_saved"), "success", 3000);
       ov.remove();
       await refreshScheduledTasksCache();
@@ -9470,18 +9543,24 @@ function _renderTimedMessageList(container, tasks, { onChanged = null } = {}) {
     row.className = `cd-timed-row ${t.enabled ? "" : "paused"}`;
     const isAi = t.mode === "ai" || t.persona_id !== "msg";
     const isShort = /\b\d+\s*s\b|seconds/i.test(`${t.schedule || ""} ${t.schedule_text || ""}`);
+    const stoppedByRecip = !t.enabled && t.last_status === "stopped_by_recipient";
     const nextTxt = t.enabled
       ? `${window.t("ct_timed_next")}: ${_schFmt(t.next_run_ts, isShort)}`
-      : window.t("ct_timed_paused");
-    const statusLabel = t.enabled ? window.t("ct_timed_active") : window.t("ct_timed_paused");
+      : (stoppedByRecip ? window.t("ct_timed_stopped_by_recipient") : window.t("ct_timed_paused"));
+    const statusLabel = t.enabled
+      ? window.t("ct_timed_active")
+      : (stoppedByRecip ? `⏹ ${window.t("ct_timed_stopped_by_recipient")}` : window.t("ct_timed_paused"));
     const modeBadge = isAi
-      ? `<span class="cd-timed-mode ai">🤖 ${escapeHtml(window.t("ct_timed_badge_ai"))}</span>`
+      ? `<span class="cd-timed-mode ai">🤖 ${escapeHtml(window.t("ct_timed_badge_ai"))}</span><span class="cd-timed-fmt">${escapeHtml(_timedFormatBadge(t.msg_format))}</span>`
       : `<span class="cd-timed-mode fixed">⏰ ${escapeHtml(window.t("ct_timed_badge_fixed"))}</span>`;
+    const stopBadge = t.allow_stop
+      ? `<span class="cd-timed-stop-tag" title="${escapeHtml(window.t("qa_allow_stop_label"))}">🛑</span>`
+      : "";
     row.innerHTML = `
       <div class="cd-timed-main">
         <div class="cd-timed-top">
-          <span class="cd-timed-pill ${t.enabled ? "active" : "paused"}">${escapeHtml(statusLabel)}</span>
-          ${modeBadge}
+          <span class="cd-timed-pill ${t.enabled ? "active" : (stoppedByRecip ? "stopped" : "paused")}">${escapeHtml(statusLabel)}</span>
+          ${modeBadge}${stopBadge}
           <span class="cd-timed-when"></span>
           <span class="cd-timed-next muted small"></span>
         </div>
@@ -9628,21 +9707,33 @@ function openPeopleActions(ids, group = null, initialTab = "task") {
 
   // Timed message (supports both fixed text and AI-generated dynamic messages!)
   const tTime = addTab("timed", `⏰ ${window.t("qa_timed")}`);
-  tTime.p.innerHTML = `<div class="qa-mode-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
+  tTime.p.innerHTML = `<div class="qa-mode-slot"></div><div class="qa-fmt-slot"></div><div class="small muted qa-help"></div><textarea class="qa-text" rows="3"></textarea>
     <div class="qa-row qa-when"></div>
+    <div class="qa-stop-slot"></div>
     <div class="qa-row"><button class="btn-primary small qa-go"></button></div>
     <div class="qa-timed-existing hidden"><div class="qa-timed-existing-title small muted"></div><div class="qa-timed-existing-list"></div></div>`;
   const tHelp = tTime.p.querySelector(".qa-help");
   const timedText = tTime.p.querySelector(".qa-text");
+  const tFmtCtrl = _buildTimedFormatRow("auto");
+  tTime.p.querySelector(".qa-fmt-slot").appendChild(tFmtCtrl.el);
+  const tStopCtrl = _buildAllowStopRow(false);
+  tTime.p.querySelector(".qa-stop-slot").appendChild(tStopCtrl.el);
   const syncTimedModeUI = (m) => {
     tHelp.textContent = m === "ai" ? window.t("qa_timed_ai_help") : window.t("qa_timed_help");
     timedText.placeholder = m === "ai" ? window.t("qa_timed_ai_ph") : window.t("qa_msg_ph");
+    tFmtCtrl.el.classList.toggle("hidden", m !== "ai");
+    tStopCtrl.setDefault(m === "ai");
   };
   const tModeSeg = _buildTimedModeSeg("static", syncTimedModeUI);
   tTime.p.querySelector(".qa-mode-slot").appendChild(tModeSeg.el);
   syncTimedModeUI("static");
   const tCtrls = _buildScheduleControls(tTime.p.querySelector(".qa-when"));
   const { rep, wd, dateIn, timeIn } = tCtrls;
+  const syncTStopVis = () => tStopCtrl.el.classList.toggle("hidden", rep.value === "once");
+  const origTSync = tCtrls.syncWhen;
+  tCtrls.syncWhen = () => { origTSync(); syncTStopVis(); };
+  rep.onchange = tCtrls.syncWhen;
+  syncTStopVis();
   const existingWrap = tTime.p.querySelector(".qa-timed-existing");
   const existingTitle = tTime.p.querySelector(".qa-timed-existing-title");
   const existingList = tTime.p.querySelector(".qa-timed-existing-list");
@@ -9665,7 +9756,17 @@ function openPeopleActions(ids, group = null, initialTab = "task") {
     try { schedule = _scheduleFrom(tTime.p); } catch (err) { uiToast(err.message, "error", 4000); return; }
     goTime.disabled = true;
     try {
-      const t = await api("/api/contacts/timed-message", { method: "POST", body: { ids, text, schedule, mode: tModeSeg.getMode() } });
+      const t = await api("/api/contacts/timed-message", {
+        method: "POST",
+        body: {
+          ids,
+          text,
+          schedule,
+          mode: tModeSeg.getMode(),
+          msg_format: tFmtCtrl.getFormat(),
+          allow_stop: rep.value !== "once" && tStopCtrl.isChecked(),
+        },
+      });
       const when = rep.value === "every"
         ? (t.schedule_text || schedule)
         : [rep.options[rep.selectedIndex].text, rep.value === "once" ? dateIn.value : rep.value === "weekly" ? wd.options[wd.selectedIndex].text : "", timeIn.value].filter(Boolean).join(" · ");
@@ -9872,9 +9973,10 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     right.className = "cd-right";
     const findBtn = document.createElement("button");
     findBtn.type = "button";
-    findBtn.className = "btn-ghost small cd-find";
-    findBtn.textContent = "🔍";
+    findBtn.className = "hdr-round-btn cd-find";
+    findBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`;
     findBtn.title = window.t("chat_find_btn");
+    findBtn.setAttribute("aria-label", window.t("chat_find_btn"));
     findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.open(); };
     right.appendChild(findBtn);
     right.appendChild(_ctModeControl(contact));

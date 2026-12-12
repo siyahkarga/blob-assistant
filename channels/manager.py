@@ -46,6 +46,7 @@ class ChannelManager:
         self.tts = tts
         self._adapters: dict[str, ChannelAdapter] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self.scheduler: Any = None
 
     def register(self, adapter: ChannelAdapter) -> None:
         self._adapters[adapter.name] = adapter
@@ -71,6 +72,79 @@ class ChannelManager:
                 await self.bus.publish("contact_receipt", {"contact_id": cid, "message_ids": ids, "status": status})
         elif kind == "typing":
             await self.bus.publish("contact_typing", {"contact_id": cid, "typing": bool(ev.get("typing"))})
+        elif kind == "reaction":
+            from core import scheduler as sch
+
+            emoji = str(ev.get("emoji") or "")
+            if not sch.is_stop_reaction(emoji):
+                return
+            target_ts = int(ev.get("target_ts") or 0)
+            tid = self.db.find_scheduled_task_for_signal_ts(cid, target_ts) if target_ts else None
+            # For non-🛑 emojis (like ❌), only stop when reacting specifically to a scheduled message
+            clean_emoji = emoji.replace("\ufe0f", "").strip()
+            if tid or clean_emoji == "🛑":
+                await self.stop_scheduled_for_contact(cid, task_id=tid, via=f"reaction {emoji}")
+
+    async def stop_scheduled_for_contact(
+        self,
+        contact_id: str,
+        *,
+        task_id: str | None = None,
+        via: str = "",
+        lang: str = "",
+    ) -> list[dict[str, Any]]:
+        """Pause (or remove this recipient from) active stoppable scheduled messages targeting `contact_id`."""
+        from core import scheduler as sch
+
+        contact = self.db.get_contact(contact_id)
+        if not contact:
+            return []
+        active: list[dict[str, Any]] = []
+        for t in self.db.list_scheduled_tasks():
+            if not t.get("enabled") or not t.get("allow_stop", True):
+                continue
+            tids = sch.message_targets(t)
+            if contact_id not in tids:
+                continue
+            if task_id and t["id"] != task_id:
+                continue
+            active.append(t)
+        if not active:
+            return []
+        stopped: list[dict[str, Any]] = []
+        who = contact.get("name") or contact_id
+        note = f"Stopped by {who}" + (f" ({via})" if via else "")
+        for t in active:
+            tids = sch.message_targets(t)
+            remaining = [x for x in tids if x != contact_id]
+            if remaining:
+                self.db.update_scheduled_task(t["id"], deliver="contacts:" + ",".join(remaining))
+            else:
+                self.db.update_scheduled_task(
+                    t["id"],
+                    enabled=False,
+                    last_status="stopped_by_recipient",
+                    last_result=note[:2000],
+                )
+                if self.scheduler and hasattr(self.scheduler, "cancel_task"):
+                    self.scheduler.cancel_task(t["id"])
+            await self.bus.publish("schedule_updated", {"id": t["id"], "status": "stopped_by_recipient"})
+            stopped.append(t)
+        ident = (contact.get("identities") or [None])[0]
+        if ident and not self.send_problem(ident["channel"]):
+            ui_lang = str(settings.get("app.language", "en") or "en")
+            confirm_lang = (lang or str(contact.get("lang") or "") or sch.detect_message_lang(active[0].get("prompt") or "", fallback=ui_lang))
+            await self.send_outbound(
+                OutboundMessage(
+                    channel=ident["channel"],
+                    target_external_id=ident["external_id"],
+                    text=sch.stop_confirmation_text(confirm_lang, [t["name"] for t in stopped]),
+                ),
+                contact_id=contact_id,
+                sender_role="agent",
+            )
+        log.info("Recipient %s stopped %d scheduled task(s) via %s", who, len(stopped), via or "command")
+        return stopped
 
     def get_adapter(self, name: str) -> ChannelAdapter | None:
         return self._adapters.get(name)
@@ -147,6 +221,8 @@ class ChannelManager:
             m_meta: dict[str, Any] = {"status": "sent"}
             if msg.meta.get("signal_ts"):
                 m_meta["signal_ts"] = int(msg.meta["signal_ts"])
+            if msg.meta.get("scheduled_task_id"):
+                m_meta["scheduled_task_id"] = str(msg.meta["scheduled_task_id"])
             saved = self.db.add_message(
                 scope=self.db.contact_scope(contact_id),
                 channel=msg.channel,
@@ -481,6 +557,23 @@ class ChannelManager:
         )
         await self.bus.publish("inbox_message", {"contact_id": contact["id"], "message": saved})
         await self.bus.publish("contact_updated", self.db.get_contact(contact["id"]) or contact)
+
+        # Recipient self-stop: works immediately even when contact auto-reply is Off!
+        if msg.text:
+            from core import scheduler as sch
+
+            if sch.is_recipient_stop_text(msg.text):
+                qts = int((msg.extra or {}).get("quote_ts") or 0)
+                tid = self.db.find_scheduled_task_for_signal_ts(contact["id"], qts) if qts else None
+                stop_lang = sch.detect_message_lang(msg.text, fallback=detected or contact.get("lang") or "en")
+                stopped = await self.stop_scheduled_for_contact(
+                    contact["id"],
+                    task_id=tid,
+                    via=f'reply "{msg.text[:60]}"',
+                    lang=stop_lang,
+                )
+                if stopped:
+                    return
 
         mode = contact["reply_mode"]
         if mode == "off" or not msg.text:

@@ -171,6 +171,304 @@ def describe(schedule: str, *, min_seconds: int = MIN_MSG_INTERVAL_SEC) -> str:
 
 CHANNELS = ("telegram", "signal", "whatsapp")
 MESSAGE_RUNNER = "msg"  # a scheduled message: no model, the text goes out as written
+MESSAGE_FORMATS = ("auto", "news", "weather", "market", "reminder", "summary", "casual")
+STOP_TASK_TOKEN = "[[STOP_TASK]]"
+STOP_REACTION_EMOJIS = frozenset({"🛑", "✋", "🚫", "❌", "✖", "⏹"})
+
+_LANG_NAMES = {
+    "tr": "Turkish",
+    "en": "English",
+    "de": "German",
+    "es": "Spanish",
+    "fr": "French",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "ja": "Japanese",
+    "zh": "Chinese",
+}
+
+_TR_HINT_RE = re.compile(
+    r"[ğüşöçıİĞÜŞÖÇ]|\b(haber|haberler|haberleri|yolla|gonder|selam|merhaba|nasil|her|durdur|sus|artik|yeter|"
+    r"konusmayi|lutfen|yeni|onemli|ilgili|hava|durumu|bugun|yarin|saat|saniye|dakika|hayir|evet|tamam|yazma|mesaj)\b",
+    re.I,
+)
+_DE_HINT_RE = re.compile(r"[äöüßÄÖÜ]|\b(nachrichten|wetter|jeden|bitte|stopp|nicht|heute|morgen|stunde)\b", re.I)
+_ES_HINT_RE = re.compile(r"[ñáéíóú¿¡]|\b(noticias|clima|tiempo|cada|por\s+favor|parar|detener|hola|hoy|mañana)\b", re.I)
+_FR_HINT_RE = re.compile(r"[àâçéèêëîïôùûüÿœ]|\b(nouvelles|météo|chaque|bonjour|arrêter|merci|aujourd'hui)\b", re.I)
+_IT_HINT_RE = re.compile(r"\b(notizie|meteo|ogni|ciao|ferma|grazie|oggi|domani|messaggio)\b", re.I)
+_PT_HINT_RE = re.compile(r"[ãõçáéíóúâêô]|\b(notícias|tempo|cada|olá|parar|obrigado|hoje|amanhã)\b", re.I)
+_RU_HINT_RE = re.compile(r"[а-яА-ЯёЁ]")
+_JA_HINT_RE = re.compile(r"[\u3040-\u30ff]")
+_ZH_HINT_RE = re.compile(r"[\u4e00-\u9fff]")
+
+_STOP_EXACT = frozenset({
+    "stop", "unsubscribe", "cancel", "optout", "opt out", "mute", "quiet", "enough", "end",
+    "durdur", "iptal", "dur", "sus", "yeter", "kes", "kapat", "birak", "bitir", "istemiyorum",
+    "stopp", "ende", "abmelden",
+    "parar", "detener", "basta", "cancelar",
+    "arreter", "stoppe", "stopper", "tais toi",
+    "ferma", "basta cosi", "annulla",
+    "chega", "pare",
+    "стоп", "хватит", "отмена", "отписаться",
+    "停止", "ストップ", "やめて", "止めて", "取消", "退订",
+})
+
+_STOP_PHRASE_RE = re.compile(
+    r"(?:"
+    r"\b(?:sus|dur|yeter|kes|birak)\s+(?:artik|lutfen|be|ya|abi|kanka|yeter|bu|mesaj)\b"
+    r"|\bkonusmayi\s+kes\b"
+    r"|\b(?:mesaj|haber|bildirim|bunlari)\s*(?:atma|gonderme|yollama|istemiyorum|kes|durdur|kapat)\b"
+    r"|\b(?:artik|bir\s+daha|bana)\s*(?:yazma|mesaj\s+atma|gonderme|yollama|konusma)\b"
+    r"|\byazma\s+(?:artik|lutfen|bana)\b"
+    r"|\brahatsiz\s+etme\b"
+    r"|\bgondermeyi\s+(?:durdur|kes|birak)\b"
+    r"|\botomatik\s+mesaj\w*\s*(?:durdur|kapat|iptal|kes)\b"
+    r"|\babonelik\w*\s*(?:iptal|durdur|cik)\b"
+    r"|\b(?:hayir|yok)\s*,?\s*(?:konusmayi\s+kes|durdur|yazma|gonderme|istemiyorum|sus|yeter)\b"
+    r"|\bshut\s+up\b"
+    r"|\bstop\s+(?:texting|messaging|sending|chatting|talking|this|it|now|please|updates?|news)\b"
+    r"|\b(?:don'?t|do\s+not)\s+(?:text|message|send|write|talk|bother)\b"
+    r"|\bleave\s+me\s+alone\b"
+    r"|\bno\s+more\s*(?:messages?|news|updates?|texts?)?\b"
+    r"|\bopt\s*-?\s*out\b"
+    r"|\bbe\s+quiet\b"
+    r"|\bplease\s+stop\b"
+    r"|\bturn\s+(?:this|it)\s+off\b"
+    r"|\b(?:hor|hör)\s+auf\b|\bnicht\s+mehr\s+schreiben\b"
+    r"|\bdeja\s+de\s+(?:escribir|enviar)\b|\bno\s+(?:escribas|envies)\b"
+    r"|\barrete\s+d'ecrire\b|\bne\s+m'ecris\s+plus\b"
+    r"|\bsmetti\s+di\s+scrivere\b|\bnon\s+scrivermi\b"
+    r"|\bpare\s+de\s+(?:enviar|escrever)\b"
+    r"|перестань\s+писать|не\s+пиши|замолчи|останови"
+    r"|送らないで|もういい|やめて|止めて|别发了|不要发|停止发送"
+    r")",
+    re.I,
+)
+
+
+def normalize_msg_format(fmt: str | None) -> str:
+    f = (fmt or "auto").strip().lower()
+    return f if f in MESSAGE_FORMATS else "auto"
+
+
+def is_repeating(schedule: str) -> bool:
+    return not bool(_ONCE_RE.match((schedule or "").strip()))
+
+
+def detect_message_lang(text: str, fallback: str = "en") -> str:
+    s = (text or "").strip()
+    fb = (fallback or "en").strip().lower()[:2]
+    if fb not in _LANG_NAMES:
+        fb = "en"
+    if not s:
+        return fb
+    if _JA_HINT_RE.search(s):
+        return "ja"
+    if _ZH_HINT_RE.search(s):
+        return "zh"
+    if _RU_HINT_RE.search(s):
+        return "ru"
+    if _TR_HINT_RE.search(s):
+        return "tr"
+    if _DE_HINT_RE.search(s):
+        return "de"
+    if _ES_HINT_RE.search(s):
+        return "es"
+    if _FR_HINT_RE.search(s):
+        return "fr"
+    if _PT_HINT_RE.search(s):
+        return "pt"
+    if _IT_HINT_RE.search(s):
+        return "it"
+    return fb
+
+
+def _norm_stop_text(text: str) -> str:
+    # Normalize Turkish dotted/dotless I and strip diacritics/punctuation so both ASCII and Unicode variants match
+    s = (text or "").strip()
+    trans = str.maketrans({
+        "İ": "i", "I": "i", "ı": "i", "Ğ": "g", "ğ": "g", "Ü": "u", "ü": "u",
+        "Ş": "s", "ş": "s", "Ö": "o", "ö": "o", "Ç": "c", "ç": "c",
+        "é": "e", "è": "e", "ê": "e", "à": "a", "á": "a", "í": "i", "ó": "o", "ú": "u", "ñ": "n", "ä": "a", "ß": "ss",
+    })
+    s = s.translate(trans).lower()
+    s = re.sub(r"[^\w\s']", " ", s)
+    return " ".join(s.split())
+
+
+def is_recipient_stop_text(text: str) -> bool:
+    raw = (text or "").strip()
+    if not raw or len(raw) > 85:
+        return False
+    norm = _norm_stop_text(raw)
+    if not norm:
+        return False
+    if norm in _STOP_EXACT:
+        return True
+    return bool(_STOP_PHRASE_RE.search(norm))
+
+
+def is_stop_reaction(emoji: str) -> bool:
+    e = (emoji or "").replace("\ufe0f", "").strip()
+    return e in STOP_REACTION_EMOJIS
+
+
+def describe_localized(schedule: str, lang: str = "en", *, min_seconds: int = MIN_MSG_INTERVAL_SEC) -> str:
+    lg = (lang or "en").strip().lower()[:2]
+    if lg not in _LANG_NAMES:
+        lg = "en"
+    if lg == "en":
+        d = describe(schedule, min_seconds=min_seconds)
+        return d[:1].upper() + d[1:] if d else d
+    try:
+        s = validate(schedule, min_seconds=min_seconds)
+    except ScheduleError:
+        return schedule
+    m = _EVERY_RE.match(s)
+    if m:
+        n, u = int(m.group(1)), m.group(2)[0].lower()
+        every_tpl = {
+            "tr": {"s": f"Her {n} saniyede bir", "m": f"Her {n} dakikada bir", "h": f"Her {n} saatte bir", "d": f"Her {n} günde bir"},
+            "de": {"s": f"Alle {n} Sekunden", "m": f"Alle {n} Minuten", "h": f"Alle {n} Stunden", "d": f"Alle {n} Tage"},
+            "es": {"s": f"Cada {n} segundos", "m": f"Cada {n} minutos", "h": f"Cada {n} horas", "d": f"Cada {n} días"},
+            "fr": {"s": f"Toutes les {n} s", "m": f"Toutes les {n} min", "h": f"Toutes les {n} h", "d": f"Tous les {n} jours"},
+            "it": {"s": f"Ogni {n} secondi", "m": f"Ogni {n} minuti", "h": f"Ogni {n} ore", "d": f"Ogni {n} giorni"},
+            "pt": {"s": f"A cada {n} segundos", "m": f"A cada {n} minutos", "h": f"A cada {n} horas", "d": f"A cada {n} dias"},
+            "ru": {"s": f"Каждые {n} сек.", "m": f"Каждые {n} мин.", "h": f"Каждые {n} ч.", "d": f"Каждые {n} дн."},
+            "ja": {"s": f"{n}秒ごと", "m": f"{n}分ごと", "h": f"{n}時間ごと", "d": f"{n}日ごと"},
+            "zh": {"s": f"每 {n} 秒", "m": f"每 {n} 分钟", "h": f"每 {n} 小时", "d": f"每 {n} 天"},
+        }
+        return every_tpl.get(lg, {}).get(u, describe(s, min_seconds=min_seconds))
+    parts = s.split()
+    if len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit() and parts[2] == "*" and parts[3] == "*":
+        hhmm = f"{int(parts[1]):02d}:{int(parts[0]):02d}"
+        if parts[4] == "*":
+            daily = {
+                "tr": f"Her gün {hhmm}", "de": f"Täglich um {hhmm}", "es": f"Cada día a las {hhmm}",
+                "fr": f"Chaque jour à {hhmm}", "it": f"Ogni giorno alle {hhmm}", "pt": f"Todo dia às {hhmm}",
+                "ru": f"Ежедневно в {hhmm}", "ja": f"毎日 {hhmm}", "zh": f"每天 {hhmm}",
+            }
+            return daily.get(lg, f"Every day at {hhmm}")
+        if parts[4] == "1-5":
+            wd = {
+                "tr": f"Hafta içi {hhmm}", "de": f"Werktags um {hhmm}", "es": f"Entre semana a las {hhmm}",
+                "fr": f"En semaine à {hhmm}", "it": f"Giorni feriali alle {hhmm}", "pt": f"Dias úteis às {hhmm}",
+                "ru": f"По будням в {hhmm}", "ja": f"平日 {hhmm}", "zh": f"工作日 {hhmm}",
+            }
+            return wd.get(lg, f"Weekdays at {hhmm}")
+        if parts[4].isdigit():
+            days_tr = ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"]
+            if lg == "tr":
+                return f"Her {days_tr[int(parts[4]) % 7]} {hhmm}"
+    d = describe(s, min_seconds=min_seconds)
+    return d[:1].upper() + d[1:] if d else d
+
+
+def stop_button_label(lang: str = "en") -> str:
+    labels = {
+        "tr": "⏹ Durdur", "en": "⏹ Stop", "de": "⏹ Stoppen", "es": "⏹ Detener",
+        "fr": "⏹ Arrêter", "it": "⏹ Ferma", "pt": "⏹ Parar", "ru": "⏹ Стоп",
+        "ja": "⏹ 停止", "zh": "⏹ 停止",
+    }
+    return labels.get((lang or "en").lower()[:2], "⏹ Stop")
+
+
+def contact_stop_footer(schedule: str, lang: str = "en", channel: str = "signal") -> str:
+    lg = (lang or "en").strip().lower()[:2]
+    if lg not in _LANG_NAMES:
+        lg = "en"
+    cadence = describe_localized(schedule, lg)
+    if channel == "telegram":
+        tpl = {
+            "tr": f'⏱️ {cadence} · Durdurmak için aşağıdaki butona basın veya "DURDUR" yazın',
+            "en": f"⏱️ {cadence} · Tap Stop below or reply STOP",
+            "de": f"⏱️ {cadence} · Unten auf Stoppen tippen oder STOPP antworten",
+            "es": f"⏱️ {cadence} · Pulsa Detener abajo o responde STOP",
+            "fr": f"⏱️ {cadence} · Appuyez sur Arrêter ou répondez STOP",
+            "it": f"⏱️ {cadence} · Tocca Ferma qui sotto o rispondi STOP",
+            "pt": f"⏱️ {cadence} · Toque em Parar abaixo ou responda PARAR",
+            "ru": f"⏱️ {cadence} · Нажмите «Стоп» ниже или ответьте СТОП",
+            "ja": f"⏱️ {cadence} · 下の「停止」を押すか「停止」と返信してください",
+            "zh": f"⏱️ {cadence} · 点击下方停止或回复「停止」",
+        }
+    else:
+        tpl = {
+            "tr": f'⏱️ {cadence} · Durdurmak için "DURDUR" yazın veya 🛑 ile tepki verin',
+            "en": f"⏱️ {cadence} · Reply STOP or react 🛑 to stop",
+            "de": f"⏱️ {cadence} · Zum Beenden STOPP antworten oder mit 🛑 reagieren",
+            "es": f"⏱️ {cadence} · Responde STOP o reacciona con 🛑 para detener",
+            "fr": f"⏱️ {cadence} · Répondez STOP ou réagissez avec 🛑 pour arrêter",
+            "it": f"⏱️ {cadence} · Rispondi STOP o reagisci con 🛑 per fermare",
+            "pt": f"⏱️ {cadence} · Responda PARAR ou reaja com 🛑 para parar",
+            "ru": f"⏱️ {cadence} · Ответьте СТОП или поставьте 🛑, чтобы остановить",
+            "ja": f"⏱️ {cadence} · 停止するには「停止」と返信するか 🛑 でリアクション",
+            "zh": f"⏱️ {cadence} · 回复「停止」或用 🛑 表情回应即可停止",
+        }
+    return f"\n\n───\n{tpl.get(lg, tpl['en'])}"
+
+
+def stop_confirmation_text(lang: str = "en", task_names: list[str] | None = None) -> str:
+    lg = (lang or "en").strip().lower()[:2]
+    tpl = {
+        "tr": "⏹️ Tamam, zamanlı mesaj gönderimi durduruldu.",
+        "en": "⏹️ Done — scheduled messages have been stopped.",
+        "de": "⏹️ Alles klar — geplante Nachrichten wurden gestoppt.",
+        "es": "⏹️ Listo — los mensajes programados se han detenido.",
+        "fr": "⏹️ C'est noté — les messages programmés ont été arrêtés.",
+        "it": "⏹️ Fatto — i messaggi programmati sono stati fermati.",
+        "pt": "⏹️ Pronto — as mensagens agendadas foram interrompidas.",
+        "ru": "⏹️ Готово — запланированные сообщения остановлены.",
+        "ja": "⏹️ 了解しました。定期メッセージの送信を停止しました。",
+        "zh": "⏹️ 好的，定时消息已停止发送。",
+    }
+    return tpl.get(lg, tpl["en"])
+
+
+def format_prompt_rules(msg_format: str) -> str:
+    fmt = normalize_msg_format(msg_format)
+    if fmt == "news":
+        return (
+            "FORMAT (News / Briefing):\n"
+            "Start with a crisp emoji headline (`📰 <Topic> · <Time/Date>`), leave a blank line, then list 2–4 scannable "
+            "bullet points (`• <Short Topic>: <1–2 crisp factual sentences> (<Source>)`). Avoid dense walls of text."
+        )
+    if fmt == "weather":
+        return (
+            "FORMAT (Weather):\n"
+            "Start with `🌤️ <Location> — <Condition>`, then 2–4 short `•` bullet lines covering temperature/range, "
+            "wind/precipitation, and any weather alerts."
+        )
+    if fmt == "market":
+        return (
+            "FORMAT (Finance / Market):\n"
+            "Start with `📈 <Asset or Market>`, then 2–4 crisp `•` bullet lines with current price/level, change (▲/▼ %), "
+            "and the key driver."
+        )
+    if fmt == "reminder":
+        return (
+            "FORMAT (Reminder):\n"
+            "Start with `🔔 <Clear Action / Reminder>`, followed by at most 1–2 short helpful lines."
+        )
+    if fmt == "summary":
+        return (
+            "FORMAT (Digest / Summary):\n"
+            "Start with `📋 <Topic>`, leave a blank line, then 2–4 concise `•` bullet highlights."
+        )
+    if fmt == "casual":
+        return (
+            "FORMAT (Friendly / Casual Chat):\n"
+            "Write a short, warm, natural 1–3 sentence message like a real person texting — no stiff headers or bullet lists."
+        )
+    return (
+        "FORMAT (Auto-select the best structured layout for the instruction):\n"
+        "- News / updates -> `📰 <Short Headline>` + blank line + 2–4 crisp `•` bullets with source names (never a dense paragraph)\n"
+        "- Weather -> `🌤️ <Location> — <Condition>` + short temperature/rain/alert `•` lines\n"
+        "- Finance / crypto / prices -> `📈 <Asset>` + price, ▲/▼ % change, and brief driver\n"
+        "- Reminder / task -> `🔔 <Clear short reminder>`\n"
+        "- Digest / research / tips -> `📋 <Topic>` + concise `•` bullets\n"
+        "- Friendly chat / check-in -> warm natural 1–3 sentences without stiff headers"
+    )
 
 
 def message_targets(task: dict[str, Any]) -> list[str]:
@@ -268,6 +566,58 @@ class Scheduler:
     def is_running(self, task_id: str) -> bool:
         return task_id in self._running
 
+    def cancel_task(self, task_id: str) -> bool:
+        t = self._running.get(task_id)
+        if t and not t.done():
+            t.cancel()
+            return True
+        return False
+
+    def _build_contact_context(self, task: dict[str, Any]) -> tuple[str, str, str]:
+        """Return (who, detected_lang, recent_conversation_block) for an AI contact task."""
+        db = self.rt.db
+        names: list[str] = []
+        contact_lang = ""
+        conv_blocks: list[str] = []
+        prev_run_ts = float(task.get("last_run_ts") or 0)
+        for cid in message_targets(task):
+            c = db.get_contact(cid)
+            if not c:
+                continue
+            names.append(c["name"])
+            if not contact_lang and c.get("lang"):
+                contact_lang = str(c["lang"])
+            recent = db.get_recent_messages(db.contact_scope(cid), limit=8)
+            if not recent:
+                continue
+            lines: list[str] = []
+            has_new_reply = False
+            for m in recent:
+                role = m.get("sender_role") or ""
+                txt = (m.get("content") or "").strip()
+                if not txt:
+                    continue
+                # Strip previous automated footer so it doesn't clutter the AI's context
+                if "\n\n───\n" in txt:
+                    txt = txt.split("\n\n───\n", 1)[0].strip()
+                ts_val = float(m.get("created_ts") or 0)
+                tstr = datetime.fromtimestamp(ts_val).strftime("%H:%M") if ts_val else ""
+                if role == "contact":
+                    is_fresh = prev_run_ts > 0 and ts_val >= (prev_run_ts - 5)
+                    if is_fresh:
+                        has_new_reply = True
+                    tag = f"NEW REPLY FROM {c['name']}" if is_fresh else c["name"]
+                    lines.append(f"- [{tag} {tstr}]: {txt[:300]}")
+                else:
+                    lines.append(f"- [Sent {tstr}]: {txt[:200]}")
+            if lines:
+                hdr = f"Recent conversation with {c['name']}" + (" (RECIPIENT REPLIED — READ CAREFULLY!)" if has_new_reply else "")
+                conv_blocks.append(f"[{hdr}:\n" + "\n".join(lines) + "\n]")
+        who = ", ".join(names) or "contact"
+        ui_lang = str(self.rt_setting("app.language", "en") or "en")
+        lang = detect_message_lang(task.get("prompt") or "", fallback=contact_lang or ui_lang)
+        return who, lang, "\n".join(conv_blocks)
+
     async def _ensure_session(self, task: dict[str, Any]) -> str:
         db = self.rt.db
         sid = task.get("session_id") or ""
@@ -308,29 +658,45 @@ class Scheduler:
             # Contacts wall: dynamic contact tasks always run on the local Assistant ("ass")
             persona = self.rt.personas.get("ass" if contact_delivery else (task.get("persona_id") or "age"))
             if contact_delivery:
-                names = []
-                for cid in message_targets(task):
-                    c = db.get_contact(cid)
-                    if c:
-                        names.append(c["name"])
-                who = ", ".join(names) or "contact"
-                header = (
-                    f"[SCHEDULED AI MESSAGE to {who} — runs {describe(task['schedule'])}. "
-                    "Use your tools (such as web_search) to gather real, fresh information for the instruction below. "
-                    "Do NOT call send_message_to_contact or schedule_contact_message — the scheduler sends your final "
-                    "reply directly to the recipient. Output ONLY the clean, natural message text to send (no meta "
-                    "commentary, no placeholder text). Check earlier messages in this chat and do NOT repeat what you "
-                    "already sent.]"
+                who, msg_lang, conv_block = self._build_contact_context(task)
+                lang_name = _LANG_NAMES.get(msg_lang, "English")
+                fmt_rules = format_prompt_rules(task.get("msg_format", "auto"))
+                allow_stop = bool(task.get("allow_stop", True))
+                stop_rule = (
+                    f"RECIPIENT STOP LISTENING (HIGHEST PRIORITY): Look at the recent conversation with {who} below. "
+                    "If the recipient asked you to stop, be quiet, stop messaging/talking, or expressed irritation/rejection "
+                    "(in ANY language, e.g. 'sus artık', 'konuşmayı kes', 'yazma', 'yeter', 'durdur', 'stop', 'shut up', 'leave me alone'), "
+                    f"output ONLY `{STOP_TASK_TOKEN}` followed by ONE short polite goodbye sentence in {lang_name}. "
+                    "The system will send your goodbye once and immediately stop this scheduled task.\n"
+                    if allow_stop
+                    else ""
                 )
+                header = (
+                    f"[SCHEDULED AI MESSAGE to {who} — runs {describe(task['schedule'])}.\n"
+                    f"CRITICAL LANGUAGE RULE: Write your ENTIRE message in {lang_name} (matching the instruction below) "
+                    "unless the instruction explicitly asks for another language.\n"
+                    f"{fmt_rules}\n"
+                    "MESSENGER STYLE: Use clean emojis, short lines, and `•` bullets. Never use Markdown tables or `###` headers. "
+                    "Do NOT add any schedule/stop footer yourself — the system appends it automatically when enabled.\n"
+                    "TOOLS & FRESHNESS: Use tools (such as web_search) to gather real, fresh information. "
+                    "Do NOT call send_message_to_contact or schedule_contact_message — the scheduler sends your final reply directly. "
+                    "Never repeat an item you already sent.\n"
+                    "CONVERSATION LISTENING: If the recipient replied with a question, preference, or comment in the recent "
+                    "conversation below, acknowledge and respond to it naturally.\n"
+                    f"{stop_rule}"
+                    "Output ONLY the final message text to send (no meta commentary, no placeholder text).]"
+                )
+                run_text = f"{header}\n\n{conv_block}\n\nInstruction:\n{task['prompt']}" if conv_block else f"{header}\n\nInstruction:\n{task['prompt']}"
             else:
                 header = (
                     f"[SCHEDULED TASK \"{task['name']}\" — runs {describe(task['schedule'])}. It started by itself; the "
                     "user is probably not watching. Do the task completely, then reply with a short report of the "
                     "result. Do not ask questions; if something needs a decision, say so in the report.]"
                 )
+                run_text = f"{header}\n\n{task['prompt']}"
             run_id = await self.rt.start_chat_run(
                 persona=persona,
-                text=f"{header}\n\n{task['prompt']}",
+                text=run_text,
                 session_id=sid,
                 permission_mode="auto",
                 sender_name="⏰ Scheduler",
@@ -352,31 +718,71 @@ class Scheduler:
                     if isinstance(meta, dict) and (meta.get("error") or meta.get("cancelled")):
                         status = "error"
                     elif contact_delivery and status == "ok" and result.strip() and result != "(no reply)":
-                        send_status, send_report = await self._send_timed_message(
-                            {**task, "prompt": result.strip()},
-                            sender_role="agent",
+                        cur = db.get_scheduled_task(task_id)
+                        was_stopped = (
+                            not cur
+                            or cur.get("last_status") == "stopped_by_recipient"
+                            or (bool(task.get("enabled")) and nxt > 0 and not cur.get("enabled"))
                         )
-                        if send_status != "ok":
-                            status = "error"
-                            result = f"{result.strip()}\n\n[{send_report}]"
+                        if was_stopped:
+                            status = cur.get("last_status") if cur and cur.get("last_status") else "cancelled"
+                            result = (cur.get("last_result") if cur else "") or "Stopped before sending."
+                        elif STOP_TASK_TOKEN in result and bool(cur.get("allow_stop", True)):
+                            goodbye = result.replace(STOP_TASK_TOKEN, "").strip()
+                            if goodbye:
+                                await self._send_timed_message(
+                                    {**cur, "prompt": goodbye},
+                                    sender_role="agent",
+                                    append_footer=False,
+                                )
+                            db.update_scheduled_task(task_id, enabled=False)
+                            status = "stopped_by_recipient"
+                            result = f"Stopped after recipient reply.{(' ' + goodbye) if goodbye else ''}"
+                        else:
+                            send_status, send_report = await self._send_timed_message(
+                                {**cur, "prompt": result.strip()},
+                                sender_role="agent",
+                                append_footer=True,
+                            )
+                            if send_status != "ok":
+                                status = "error"
+                                result = f"{result.strip()}\n\n[{send_report}]"
         except asyncio.CancelledError:
-            status, result = "cancelled", "Stopped."
+            cur_after = db.get_scheduled_task(task_id)
+            if cur_after and cur_after.get("last_status") == "stopped_by_recipient":
+                status = "stopped_by_recipient"
+                result = cur_after.get("last_result") or "Stopped by recipient."
+            else:
+                status, result = "cancelled", "Stopped."
             raise
         except Exception as exc:
             log.warning("Scheduled task %s failed: %s", task_id, exc)
             status, result = "error", f"{type(exc).__name__}: {exc}"
         finally:
+            cur_fin = db.get_scheduled_task(task_id)
+            if cur_fin and cur_fin.get("last_status") == "stopped_by_recipient" and status != "stopped_by_recipient":
+                status = "stopped_by_recipient"
+                result = cur_fin.get("last_result") or result
             db.update_scheduled_task(task_id, last_status=status, last_result=result[:2000])
             await self.rt.bus.publish("schedule_updated", {"id": task_id, "status": status})
         if not is_contact_task(task) and task.get("persona_id") != MESSAGE_RUNNER:
             await self._deliver(task, status, result)
 
-    async def _send_timed_message(self, task: dict[str, Any], *, sender_role: str = "owner") -> tuple[str, str]:
-        """Send the task's text, exactly as written, to each contact in `deliver` ("contacts:<id>,<id>")."""
+    async def _send_timed_message(
+        self,
+        task: dict[str, Any],
+        *,
+        sender_role: str = "owner",
+        append_footer: bool = True,
+    ) -> tuple[str, str]:
+        """Send the task's text to each contact in `deliver` ("contacts:<id>,<id>")."""
         from core.models import OutboundMessage
 
         ids = message_targets(task)
         sent, problems = 0, []
+        show_footer = bool(append_footer and task.get("allow_stop", True) and is_repeating(task.get("schedule") or ""))
+        ui_lang = str(self.rt_setting("app.language", "en") or "en")
+        task_id = str(task.get("id") or "")
         for cid in ids:
             contact = self.rt.db.get_contact(cid)
             if not contact or not contact.get("identities"):
@@ -387,8 +793,23 @@ class Scheduler:
             if why:
                 problems.append(f"{contact['name']}: {why}")
                 continue
+            body = str(task.get("prompt") or "")
+            msg_lang = detect_message_lang(body, fallback=str(contact.get("lang") or ui_lang))
+            is_tg_bot = ident["channel"] == "telegram" and not str(ident["external_id"]).startswith("tg:")
+            text = body
+            buttons: list[dict[str, str]] = []
+            if show_footer:
+                text = body + contact_stop_footer(task["schedule"], lang=msg_lang, channel="telegram" if is_tg_bot else ident["channel"])
+                if is_tg_bot and task_id:
+                    buttons = [{"text": stop_button_label(msg_lang), "callback_data": f"sched_stop:{task_id}:{cid}"}]
             ok = await self.rt.channels.send_outbound(
-                OutboundMessage(channel=ident["channel"], target_external_id=ident["external_id"], text=task["prompt"]),
+                OutboundMessage(
+                    channel=ident["channel"],
+                    target_external_id=ident["external_id"],
+                    text=text,
+                    reply_buttons=buttons,
+                    meta={"scheduled_task_id": task_id} if task_id else {},
+                ),
                 contact_id=cid,
                 sender_role=sender_role,
             )

@@ -175,6 +175,15 @@ async def send_message_to_contact(
             "enum": ["static", "ai"],
             "description": "'static' (sabit metin, >=15s) veya 'ai' (her seferinde yapay zekâ + web araması ile yeni içerik üretip gönderir, >=15s). Dinamik/güncel içerik için mutlaka 'ai' seç.",
         },
+        "msg_format": {
+            "type": "string",
+            "enum": ["auto", "news", "weather", "market", "reminder", "summary", "casual"],
+            "description": "mode='ai' için mesaj formatı: 'auto' (ajan içeriğe göre otomatik seçer), 'news' (haber bülteni), 'weather' (hava durumu), 'market' (finans/piyasa), 'reminder' (hatırlatma), 'summary' (özet), 'casual' (sohbet).",
+        },
+        "allow_stop": {
+            "type": "boolean",
+            "description": "Alıcıya gönderim sıklığını göster ve alıcının DURDUR / STOP / 🛑 tepkisi ile durdurabilmesine izin ver (mode='ai' için varsayılan true, 'static' için varsayılan false).",
+        },
         "task_id": {"type": "string", "description": "pause / resume / delete için görev kimliği (action=list gösterir)"},
     },
     keywords=[
@@ -188,6 +197,8 @@ async def schedule_contact_message(
     text: str = "",
     schedule: str = "",
     mode: str = "static",
+    msg_format: str = "auto",
+    allow_stop: bool | None = None,
     task_id: str = "",
     ctx: ToolContext | None = None,
 ) -> str:
@@ -233,6 +244,8 @@ async def schedule_contact_message(
             return "⚠️ Belirtilen zaman geçmişte kalıyor."
         runner = "ass" if is_ai else sch.MESSAGE_RUNNER
         prefix = "🤖" if is_ai else "✉️"
+        fmt_val = sch.normalize_msg_format(msg_format)
+        stop_val = is_ai if allow_stop is None else bool(allow_stop)
         t = ctx.db.add_scheduled_task(
             name=f"{prefix} {contact['name']}"[:120],
             prompt=msg[:4000],
@@ -240,6 +253,8 @@ async def schedule_contact_message(
             schedule=s,
             deliver=f"contacts:{contact['id']}",
             next_run_ts=nxt,
+            msg_format=fmt_val,
+            allow_stop=stop_val,
         )
         if ctx.bus:
             await ctx.bus.publish("schedule_updated", {"id": t["id"]})
