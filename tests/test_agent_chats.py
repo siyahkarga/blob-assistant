@@ -53,6 +53,11 @@ SID_C = "33333333-3333-4333-8333-333333333333"
 SID_D = "44444444-4444-4444-8444-444444444444"
 SID_E = "55555555-5555-4555-8555-555555555555"
 SID_F = "66666666-6666-4666-8666-666666666666"
+SID_G = "77777777-7777-4777-8777-777777777777"
+U1 = "aaaaaaaa-0000-4000-8000-000000000001"
+U2 = "aaaaaaaa-0000-4000-8000-000000000002"
+# the smallest PNG there is (1×1), as Claude Code stores a pasted picture
+PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
 
 def _write(folder: str, sid: str, lines: list[dict]) -> Path:
@@ -151,7 +156,8 @@ class ClaudeCodeTests(unittest.TestCase):
             {"type": "user", "cwd": a, "timestamp": "2026-12-01T10:00:00Z", "sessionId": SID_A,
              "message": {"role": "user", "content": "<system-reminder>ignore me</system-reminder>Fix the car physics"}},
             {"type": "assistant", "cwd": a, "message": {"id": "m1", "content": [{"type": "text", "text": "Looking."}]}},
-            {"type": "assistant", "cwd": a, "message": {"id": "m1", "content": [{"type": "tool_use", "name": "Read", "input": {}}]}},
+            {"type": "assistant", "cwd": a, "message": {"id": "m1", "content": [
+                {"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": "/work/game/car.py"}}]}},
             {"type": "user", "cwd": a, "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}},
             {"type": "assistant", "cwd": a, "isSidechain": True, "message": {"id": "s1", "content": [{"type": "text", "text": "sub agent"}]}},
             {"type": "assistant", "cwd": a, "message": {"id": "m2", "content": [{"type": "text", "text": "Done: **fixed**."}]}},
@@ -194,15 +200,15 @@ class ClaudeCodeTests(unittest.TestCase):
         tr = ag.transcript("codex", "cx-1")
         self.assertEqual([(m["role"], m["text"]) for m in tr["messages"]],
                          [("user", "📎 shot.png\n\nFix the jump"), ("assistant", "Fixed.")])
-        self.assertEqual(tr["messages"][1]["tools"], ["Bash"])
+        self.assertEqual([(t["name"], t["kind"], t["detail"]) for t in tr["messages"][1]["tools"]], [("Bash", "command", "ls")])
 
         oc = {x["id"]: x for x in ag.list_chats("opencode")}
         self.assertEqual(set(oc), {"oc-new", "oc-old"})  # sub-chats and empty chats are left out
         self.assertEqual(oc["oc-new"]["title"], "find my project")  # untitled: the first thing you wrote
         self.assertEqual(oc["oc-old"]["title"], "sort words")
         new = ag.transcript("opencode", "oc-new")["messages"]
-        self.assertEqual([(m["role"], m["text"], m.get("tools")) for m in new],
-                         [("user", "find my project", None), ("assistant", "Searching.", ["shell"])])
+        self.assertEqual([(m["role"], m["text"], [t["name"] for t in m.get("tools", [])]) for m in new],
+                         [("user", "find my project", []), ("assistant", "Searching.", ["shell"])])
         old = ag.transcript("opencode", "oc-old")["messages"]
         self.assertEqual([(m["role"], m["text"]) for m in old], [("user", "sort words"), ("assistant", "Done.")])
 
@@ -231,7 +237,8 @@ class ClaudeCodeTests(unittest.TestCase):
         tr = cc.transcript(SID_A)
         self.assertEqual([m["role"] for m in tr["messages"]], ["user", "assistant", "assistant"])
         self.assertEqual(tr["messages"][1]["text"], "Looking.")
-        self.assertEqual(tr["messages"][1]["tools"], ["Read"])  # one reply over two lines stays one message
+        # one reply over two lines stays one message; its step says what it read and what came back
+        self.assertEqual(tr["messages"][1]["tools"], [{"name": "Read", "kind": "read", "detail": "/work/game/car.py", "result": "x"}])
         self.assertNotIn("sub agent", json.dumps(tr))
         self.assertIsNone(cc.transcript("../../etc/passwd"))
 
@@ -285,6 +292,44 @@ class ClaudeCodeTests(unittest.TestCase):
         self.assertEqual(opened.call_args[0][1]["id"], SID_A)
         c.delete("/api/agent-chats/claude_code", headers=ORIGIN)
         self.assertEqual(c.post(f"/api/agent-chats/claude_code/{SID_A}/resume", headers=ORIGIN).status_code, 404)
+
+    def test_steps_pictures_and_times(self):
+        import base64
+
+        a = str(self.proj_a)
+        png = base64.b64decode(PNG_B64)
+        pic = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG_B64}}
+        _write("-work-game", SID_G, [
+            {"type": "user", "cwd": a, "uuid": U1, "timestamp": "2026-12-02T09:00:00Z", "message": {"content": [
+                {"type": "text", "text": "[Image: source: /tmp/x/images/1.png]\n\nLook at this"}, pic]}},
+            {"type": "assistant", "cwd": a, "timestamp": "2026-12-02T09:00:05Z", "message": {"id": "g1", "content": [
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "ls -la", "description": "list"}},
+                {"type": "tool_use", "id": "s1", "name": "mcp__Claude_Browser__computer", "input": {"action": "screenshot"}}]}},
+            {"type": "user", "cwd": a, "uuid": U2, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "b1", "content": "file.txt"},
+                {"type": "tool_result", "tool_use_id": "s1", "is_error": True, "content": [{"type": "text", "text": "shot"}, pic]}]}},
+            {"type": "assistant", "cwd": a, "message": {"id": "g2", "content": [{"type": "text", "text": "Done."}]}},
+        ])
+        msgs = cc.transcript(SID_G)["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "assistant"])
+        # the picture you pasted is shown, not the "[Image: source: …]" note Claude Code wrote next to it
+        self.assertEqual((msgs[0]["text"], msgs[0]["images"], msgs[0]["ts"]), ("Look at this", [{"u": U1, "n": 0}], "2026-12-02T09:00:00Z"))
+        self.assertEqual(msgs[1]["tools"], [
+            {"name": "Bash", "kind": "command", "detail": "ls -la", "result": "file.txt"},
+            {"name": "Claude_Browser · computer", "kind": "browser", "detail": "screenshot", "result": "shot", "error": True,
+             "images": [{"u": U2, "n": 0}]},
+        ])
+        self.assertEqual(cc.image(SID_G, U1, 0), (png, "image/png"))
+        self.assertEqual(cc.image(SID_G, U2, 0), (png, "image/png"))
+        self.assertIsNone(cc.image(SID_G, U2, 1))
+        self.assertIsNone(cc.image(SID_G, "../../etc/passwd", 0))
+        c = self.client
+        c.post("/api/agent-chats/import", headers=ORIGIN)
+        r = c.get(f"/api/agent-chats/claude_code/{SID_G}/image", params={"u": U1, "n": 0})
+        self.assertEqual((r.status_code, r.headers["content-type"], r.content), (200, "image/png", png))
+        self.assertEqual(c.get(f"/api/agent-chats/claude_code/{SID_G}/image", params={"u": U1, "n": 5}).status_code, 404)
+        c.delete("/api/agent-chats/claude_code", headers=ORIGIN)  # closed: its pictures are not served any more
+        self.assertEqual(c.get(f"/api/agent-chats/claude_code/{SID_G}/image", params={"u": U1, "n": 0}).status_code, 404)
 
     def test_system_written_lines_are_not_your_messages(self):
         a = str(self.proj_a)

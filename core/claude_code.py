@@ -13,10 +13,13 @@ import json
 import mmap
 import os
 import re
+import base64
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
+
+from core.agent_tools import result_text, tool_item
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 # Blocks Claude Code or the app adds to your message (not your words)
@@ -207,21 +210,59 @@ def find_session(sid: str) -> dict[str, Any] | None:
     return None
 
 
+_IMG_NOTE = re.compile(r"\[Image(?:: source: [^\]\n]+| #\d+)\]\s*")
+_TOOL_ID = re.compile(rb'"tool_use_id":"([^"]+)"')
+_BIG_LINE = 400_000
+
+
+def _line_images(obj: dict[str, Any]) -> tuple[list[int], dict[str, list[int]]]:
+    """Picture numbers in one stored line: those you attached, and those each tool gave back (by tool call id)."""
+    content = (obj.get("message") or {}).get("content")
+    yours: list[int] = []
+    by_tool: dict[str, list[int]] = {}
+    n = 0
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "image":
+            yours.append(n)
+            n += 1
+        elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+            for c in b["content"]:
+                if isinstance(c, dict) and c.get("type") == "image":
+                    by_tool.setdefault(str(b.get("tool_use_id") or ""), []).append(n)
+                    n += 1
+    return yours, by_tool
+
+
 def transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
-    """The chat's own messages (yours and Claude's text; tool calls as short notes), the last `limit` of them."""
+    """The chat as you saw it: your messages (with the pictures you attached), Claude's replies, and each tool step
+    with what it did and the start of its output; the last `limit` messages."""
     meta = find_session(sid)
     if not meta:
         return None
     msgs: deque = deque(maxlen=max(10, min(limit, 2000)))
+    pending: OrderedDict[str, dict[str, Any]] = OrderedDict()  # tool call id → its step, until its result arrives
     total = 0
+
+    def _remember(tid: str, item: dict[str, Any]) -> None:
+        pending[tid] = item
+        while len(pending) > 400:
+            pending.popitem(last=False)
+
     with open(meta["file"], "rb") as fh:
         for raw in fh:
             if b'"type":"user"' not in raw and b'"type":"assistant"' not in raw:
                 continue
             if b'"isSidechain":true' in raw:
                 continue
-            if len(raw) > 400_000 and b'"tool_result"' in raw:
-                continue  # a large tool output: not a message
+            if len(raw) > _BIG_LINE and b'"tool_result"' in raw and b'"type":"image"' not in raw:
+                # a large tool output: not read whole; its step only learns that the output was long
+                for tid in _TOOL_ID.findall(raw):
+                    item = pending.pop(tid.decode(), None)
+                    if item is not None:
+                        item["result"] = "…"
+                continue
             try:
                 obj = json.loads(raw)
             except ValueError:
@@ -238,16 +279,44 @@ def transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
                         b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
                     msgs.append({"role": "summary", "text": (text or "").strip()[:60000], "ts": ts})
                     continue
+                content = (obj.get("message") or {}).get("content")
+                uuid = str(obj.get("uuid") or "")
+                yours, by_tool = _line_images(obj)
+                if isinstance(content, list):
+                    for b in content:
+                        if isinstance(b, dict) and b.get("type") == "tool_result":
+                            tid = str(b.get("tool_use_id") or "")
+                            item = pending.pop(tid, None)
+                            if item is None:
+                                continue
+                            out = result_text(b.get("content"))
+                            if out:
+                                item["result"] = out
+                            if b.get("is_error"):
+                                item["error"] = True
+                            if by_tool.get(tid) and uuid:
+                                item["images"] = [{"u": uuid, "n": n} for n in by_tool[tid][:8]]
                 text = _user_text(obj)
-                if not text:
+                if yours:
+                    text = _IMG_NOTE.sub("", text).strip()
+                if not text and not yours:
                     continue
-                msgs.append({"role": "user", "text": text[:20000], "ts": ts})
+                msg = {"role": "user", "text": text[:20000], "ts": ts}
+                if yours and uuid:
+                    msg["images"] = [{"u": uuid, "n": n} for n in yours[:12]]
+                msgs.append(msg)
                 total += 1
             elif typ == "assistant":
                 m = obj.get("message") or {}
                 blocks = m.get("content") if isinstance(m.get("content"), list) else []
                 text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
-                tools = [b.get("name", "") for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
+                tools = []
+                for b in blocks:
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        item = tool_item(str(b.get("name") or ""), b.get("input"))
+                        if b.get("id"):
+                            _remember(str(b["id"]), item)
+                        tools.append(item)
                 if not text and not tools:
                     continue
                 mid = m.get("id") or ""
@@ -256,12 +325,12 @@ def transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
                 if last and last["role"] == "assistant" and mid and last.get("mid") == mid:
                     if text:
                         last["text"] = (last["text"] + "\n\n" + text).strip()[:20000]
-                    last["tools"] += [t for t in tools if t]
+                    last["tools"] += tools
                     continue
-                if last and last["role"] == "assistant" and not text and not last["text"]:
-                    last["tools"] += [t for t in tools if t]
+                if last and last["role"] == "assistant" and not text:
+                    last["tools"] += tools  # steps with no words in between are one line, as in Claude's app
                     continue
-                msgs.append({"role": "assistant", "text": text[:20000], "tools": [t for t in tools if t], "ts": ts, "mid": mid})
+                msgs.append({"role": "assistant", "text": text[:20000], "tools": tools, "ts": ts, "mid": mid})
                 total += 1
     items = [{k: v for k, v in x.items() if k != "mid"} for x in msgs]
     return {
@@ -271,3 +340,43 @@ def transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
         "messages": items,
         "omitted": max(0, total - len(items)),
     }
+
+
+_IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+
+def image(sid: str, uuid: str, n: int) -> tuple[bytes, str] | None:
+    """Picture number `n` of one stored line of a chat (one you attached, or one a tool gave back)."""
+    meta = find_session(sid)
+    if not meta or not _UUID.match(uuid or "") or n < 0:
+        return None
+    key = f'"uuid":"{uuid}"'.encode()
+    with open(meta["file"], "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        pos = mm.find(key)
+        if pos < 0:
+            return None
+        start = mm.rfind(b"\n", 0, pos) + 1
+        end = mm.find(b"\n", pos)
+        try:
+            obj = json.loads(mm[start: end if end >= 0 else len(mm)])
+        except ValueError:
+            return None
+    content = (obj.get("message") or {}).get("content")
+    found = []
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "image":
+            found.append(b)
+        elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+            found += [c for c in b["content"] if isinstance(c, dict) and c.get("type") == "image"]
+    if n >= len(found):
+        return None
+    src = found[n].get("source") or {}
+    mtype = str(src.get("media_type") or "")
+    if src.get("type") != "base64" or mtype not in _IMAGE_TYPES:
+        return None
+    try:
+        return base64.b64decode(src.get("data") or ""), mtype
+    except ValueError:
+        return None

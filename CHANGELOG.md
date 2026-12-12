@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.8
+
+- **Imported chats look like the agent's own app.** Replies are plain text, not boxes; only your messages sit in
+  bubbles, and a long one folds to a few lines with *Show more*. Each run of tool steps is one quiet line, such as
+  "Ran 16 commands and messaged an agent", that opens into every step: its command, file or search, and the start
+  of what came back (click a step to see it). A date line shows where the day changes, your messages show their
+  time, and the header says when the chat was last used.
+- **Pictures in imported chats.** Screenshots you pasted into Claude Code show in your message, and pictures a tool
+  took (a browser screenshot, say) show next to its step; click one to see it large. Codex chats show theirs while
+  the file still exists. Pictures are read from the agent's own files, only for chats you imported.
+- Codex and OpenCode steps carry the same details and times; Antigravity keeps no steps or times to show.
+
 ## 1.3.7
 
 - **Local models, Stop and Quit are one group, each explained.** The three controls sit together in the GPU card

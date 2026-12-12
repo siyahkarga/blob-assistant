@@ -1928,6 +1928,18 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         tr["label"] = agent_chats.AGENTS[agent]["label"]
         return tr
 
+    @app.get("/api/agent-chats/{agent}/{cid}/image")
+    async def api_agent_chat_image(agent: str, cid: str, u: str, n: int = 0, _sess=Depends(_require_auth)):
+        """A picture of an imported chat, read from the agent's own storage (only for chats you imported)."""
+        from core import agent_chats
+
+        _ag_item(agent, cid)
+        got = await asyncio.to_thread(agent_chats.image, agent, cid, u, n)
+        if not got:
+            raise HTTPException(status_code=404, detail="Picture not found")
+        data, mtype = got
+        return Response(content=data, media_type=mtype, headers={"Cache-Control": "private, max-age=86400"})
+
     @app.post("/api/agent-chats/{agent}/{cid}/resume")
     async def api_agent_chat_resume(agent: str, cid: str, _sess=Depends(_require_auth)):
         from core import agent_chats

@@ -2414,6 +2414,212 @@ function renderAgentChats() {
   root.appendChild(sec);
 }
 
+/* An imported chat drawn like the agent's own app: your messages in bubbles, the agent's replies as plain text,
+   each run of tool steps as one line ("Ran 2 commands, read 3 files, and 2 more actions") that opens into every
+   step with its command or file and the start of its output; a date line where the day changes. */
+const AG_STEP_ICON = { command: "›_", read: "▤", search: "⌕", edit: "✎", web: "◍", browser: "◫", agent: "◉", plan: "☑", memory: "◈", other: "•" };
+const AG_STEP_ORDER = ["command", "read", "edit", "search", "web", "browser", "agent", "memory", "plan"];
+
+function _agStepsLabel(tools) {
+  const counts = {};
+  const first = {};
+  tools.forEach((x, i) => {
+    const k = AG_STEP_ORDER.includes(x.kind) ? x.kind : "other";
+    counts[k] = (counts[k] || 0) + 1;
+    if (!(k in first)) first[k] = i;
+  });
+  const named = Object.keys(counts).filter((k) => k !== "other")
+    .sort((p, q) => counts[q] - counts[p] || first[p] - first[q]);
+  const shown = named.slice(0, 2);
+  const rest = tools.length - shown.reduce((n, k) => n + counts[k], 0);
+  const bits = shown.map((k) => (counts[k] === 1 ? window.t(`ag_k_${k}_1`) : window.t(`ag_k_${k}_n`).replace("{n}", counts[k])));
+  if (rest > 0) bits.push(rest === 1 ? window.t("ag_k_more_1") : window.t("ag_k_more_n").replace("{n}", rest));
+  const and = window.t("ag_and");
+  let text = bits.length < 3 ? bits.join(` ${and} `) : `${bits.slice(0, -1).join(", ")}${window.getUiLang() === "en" ? "," : ""} ${and} ${bits[bits.length - 1]}`;
+  text = text.charAt(0).toLocaleUpperCase() + text.slice(1);
+  return text;
+}
+
+function _agImgUrl(agent, cid, img) {
+  return `/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}/image?u=${encodeURIComponent(img.u)}&n=${img.n}`;
+}
+
+function _agThumbs(agent, cid, imgs, cls) {
+  const wrap = document.createElement("div");
+  wrap.className = cls;
+  for (const img of imgs) {
+    const el = document.createElement("img");
+    el.loading = "lazy";
+    el.alt = "";
+    el.src = _agImgUrl(agent, cid, img);
+    el.onerror = () => {
+      // the agent kept only a path to the picture and the file is gone (often a temporary paste)
+      const gone = document.createElement("span");
+      gone.className = "ag-img-gone";
+      gone.textContent = "🖼";
+      gone.title = window.t("ag_img_gone");
+      el.replaceWith(gone);
+    };
+    el.onclick = (ev) => { ev.stopPropagation(); openLightbox(el.src); };
+    wrap.appendChild(el);
+  }
+  return wrap;
+}
+
+function _agSteps(tools, agent, cid) {
+  const box = document.createElement("div");
+  box.className = "ag-steps";
+  const head = document.createElement("button");
+  head.type = "button";
+  head.className = "ag-steps-head";
+  head.innerHTML = `<span class="ag-steps-label"></span>${SVG.chevRight}`;
+  head.querySelector(".ag-steps-label").textContent = _agStepsLabel(tools);
+  const list = document.createElement("div");
+  list.className = "ag-steps-list hidden";
+  for (const x of tools) {
+    const row = document.createElement("div");
+    row.className = `ag-step${x.error ? " error" : ""}`;
+    const rh = document.createElement("button");
+    rh.type = "button";
+    rh.className = "ag-step-head";
+    rh.innerHTML = `<span class="ag-step-ico"></span><span class="ag-step-name"></span><span class="ag-step-detail"></span>`;
+    rh.querySelector(".ag-step-ico").textContent = AG_STEP_ICON[x.kind] || AG_STEP_ICON.other;
+    rh.querySelector(".ag-step-name").textContent = x.name || "";
+    rh.querySelector(".ag-step-detail").textContent = x.detail || "";
+    row.appendChild(rh);
+    if (x.images?.length) row.appendChild(_agThumbs(agent, cid, x.images, "ag-step-imgs"));
+    if (x.result) {
+      const out = document.createElement("pre");
+      out.className = "ag-step-out hidden";
+      out.textContent = x.result;
+      rh.classList.add("has-out");
+      rh.onclick = () => out.classList.toggle("hidden");
+      row.appendChild(out);
+    }
+    list.appendChild(row);
+  }
+  head.onclick = () => head.classList.toggle("open", list.classList.toggle("hidden") === false);
+  const top = document.createElement("div");
+  top.className = "ag-steps-top";
+  top.appendChild(head);
+  const pics = tools.flatMap((x) => x.images || []).slice(0, 4);
+  if (pics.length) top.appendChild(_agThumbs(agent, cid, pics, "ag-steps-thumbs"));
+  box.append(top, list);
+  return box;
+}
+
+function _agDayLabel(d) {
+  const lang = window.getUiLang ? window.getUiLang() : undefined;
+  return d.toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
+function _agRenderMessages(box, messages, agent, cid, label) {
+  let lastDay = "";
+  let prevRole = "";
+  for (const m of messages) {
+    if (m.ts) {
+      const d = new Date(m.ts);
+      if (!Number.isNaN(d.getTime())) {
+        const day = d.toDateString();
+        if (day !== lastDay) {
+          const sep = document.createElement("div");
+          sep.className = "ag-day";
+          sep.innerHTML = "<span></span>";
+          sep.querySelector("span").textContent = _agDayLabel(d);
+          box.appendChild(sep);
+          lastDay = day;
+          prevRole = "";
+        }
+      }
+    }
+    const turn = document.createElement("div");
+    if (m.role === "summary") {
+      // the agent summarised the chat so far when it ran out of room: a step line you can open
+      turn.className = "msg-turn assistant-turn ag-turn";
+      const wrap = document.createElement("div");
+      wrap.className = "ag-steps";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ag-steps-head";
+      b.innerHTML = `<span class="ag-steps-label"></span>${SVG.chevRight}`;
+      b.querySelector(".ag-steps-label").textContent = window.t("ag_summary").replace("{agent}", label);
+      const body = document.createElement("div");
+      body.className = "ag-summary-text hidden";
+      body.textContent = m.text;
+      b.onclick = () => { body.classList.toggle("hidden"); b.classList.toggle("open"); };
+      wrap.append(b, body);
+      turn.appendChild(wrap);
+      if (prevRole === "assistant") turn.classList.add("ag-cont");
+      prevRole = "assistant";
+    } else if (m.role === "user") {
+      turn.className = "msg-turn user-turn ag-turn";
+      const bubble = document.createElement("div");
+      bubble.className = "msg-bubble-user ag-user";
+      if (m.images?.length) bubble.appendChild(_agThumbs(agent, cid, m.images, "ag-user-imgs"));
+      if (m.text) {
+        const t = document.createElement("div");
+        t.className = "ag-user-text ag-clamp";
+        t.textContent = m.text;
+        bubble.appendChild(t);
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "ag-more hidden";
+        more.textContent = window.t("ag_show_more_text");
+        more.onclick = () => {
+          const open = t.classList.toggle("ag-clamp") === false;
+          more.textContent = window.t(open ? "ag_show_less_text" : "ag_show_more_text");
+        };
+        bubble.appendChild(more);
+      }
+      turn.appendChild(bubble);
+      const foot = document.createElement("div");
+      foot.className = "msg-foot-actions";
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "msg-icon-btn";
+      copyBtn.title = window.t("copy");
+      copyBtn.innerHTML = SVG.copy;
+      copyBtn.onclick = async () => {
+        await copyText(m.text || "");
+        copyBtn.innerHTML = SVG.check;
+        setTimeout(() => (copyBtn.innerHTML = SVG.copy), 1500);
+      };
+      foot.appendChild(copyBtn);
+      if (m.ts) {
+        const tm = document.createElement("span");
+        tm.className = "msg-time";
+        tm.title = formatFullTimestamp(m.ts);
+        tm.textContent = new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        foot.appendChild(tm);
+      }
+      turn.appendChild(foot);
+      prevRole = "user";
+    } else {
+      turn.className = "msg-turn assistant-turn ag-turn";
+      if (prevRole === "assistant") turn.classList.add("ag-cont");
+      const plain = document.createElement("div");
+      plain.className = "msg-assistant-plain";
+      if (m.ts) plain.title = formatFullTimestamp(m.ts);
+      if (m.text) {
+        const body = document.createElement("div");
+        body.className = "msg-body md";
+        body.innerHTML = renderMarkdown(m.text);
+        plain.appendChild(body);
+      }
+      if ((m.tools || []).length) plain.appendChild(_agSteps(m.tools.map((x) => (typeof x === "string" ? { name: x, kind: "other" } : x)), agent, cid));
+      turn.appendChild(plain);
+      prevRole = "assistant";
+    }
+    box.appendChild(turn);
+  }
+  // long messages of yours fold to a few lines with "Show more", as in the agent's app
+  requestAnimationFrame(() => {
+    box.querySelectorAll(".ag-user-text.ag-clamp").forEach((t) => {
+      if (t.scrollHeight > t.clientHeight + 4) t.parentElement.querySelector(".ag-more")?.classList.remove("hidden");
+    });
+    box.scrollTop = box.scrollHeight;
+  });
+}
+
 async function openAgentChat(agent, cid, limit = 300) {
   const ag = _ag();
   ag.active = { agent, id: cid };
@@ -2425,6 +2631,8 @@ async function openAgentChat(agent, cid, limit = 300) {
   $("ag-view-icon").textContent = AG_ICON[agent] || "◆";
   $("ag-view-title").textContent = it?.title || "";
   $("ag-view-path").textContent = it?.cwd || "";
+  const when = it?.mtime ? new Date(it.mtime * 1000).toISOString() : "";
+  $("ag-view-when").textContent = when ? `${window.t("ag_last_used")}: ${formatFullTimestamp(when)}` : "";
   $("ag-view-note").textContent = window.t("ag_readonly").replace("{agent}", a?.label || "");
   const box = $("ag-view-msgs");
   box.innerHTML = `<div class="muted small ag-loading">${escapeHtml(window.t("ag_loading"))}</div>`;
@@ -2449,43 +2657,7 @@ async function openAgentChat(agent, cid, limit = 300) {
     b.onclick = () => openAgentChat(agent, cid, 2000);
     box.appendChild(om);
   }
-  for (const m of tr.messages || []) {
-    const div = document.createElement("div");
-    div.className = `ag-msg ${m.role}`;
-    if (m.role === "summary") {
-      // the agent summarised the chat so far when it ran out of room: a small note you can open
-      div.className = "ag-summary";
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = window.t("ag_summary").replace("{agent}", a?.label || "");
-      const body = document.createElement("div");
-      body.className = "ag-summary-text hidden";
-      body.textContent = m.text;
-      b.onclick = () => { body.classList.toggle("hidden"); b.classList.toggle("open"); };
-      div.append(b, body);
-    } else if (m.role === "user") {
-      const t = document.createElement("div");
-      t.className = "ag-text";
-      t.textContent = m.text;
-      div.appendChild(t);
-    } else {
-      if (m.text) {
-        const t = document.createElement("div");
-        t.className = "ag-text md";
-        t.innerHTML = renderMarkdown(m.text);
-        div.appendChild(t);
-      }
-      if ((m.tools || []).length) {
-        const counts = {};
-        for (const name of m.tools) counts[name] = (counts[name] || 0) + 1;
-        const tl = document.createElement("div");
-        tl.className = "ag-tools";
-        tl.textContent = `🔧 ${Object.entries(counts).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k)).join(" · ")}`;
-        div.appendChild(tl);
-      }
-    }
-    box.appendChild(div);
-  }
+  _agRenderMessages(box, tr.messages || [], agent, cid, a?.label || "");
   box.scrollTop = box.scrollHeight;
   $("ag-copy-btn").onclick = async () => { await copyText(tr.command); uiToast(window.t("ag_copied"), "success", 2200); };
   $("ag-resume-btn").onclick = async () => {

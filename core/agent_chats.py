@@ -31,9 +31,10 @@ def _claude_list() -> list[dict[str, Any]]:
 AGENTS: dict[str, dict[str, Any]] = {
     "claude_code": {"label": "Claude Code", "exe": "claude", "args": lambda cid: ["--resume", cid],
                     "available": lambda: claude_code.projects_root().is_dir(), "list": _claude_list,
-                    "transcript": claude_code.transcript},
+                    "transcript": claude_code.transcript, "image": claude_code.image},
     "codex": {"label": "Codex", "exe": "codex", "args": lambda cid: ["resume", cid],
-              "available": rd.codex_available, "list": rd.codex_list, "transcript": rd.codex_transcript},
+              "available": rd.codex_available, "list": rd.codex_list, "transcript": rd.codex_transcript,
+              "image": rd.codex_image},
     "antigravity": {"label": "Antigravity", "exe": "agy", "args": lambda cid: ["--conversation", cid],
                     "available": rd.antigravity_available, "list": rd.antigravity_list,
                     "transcript": rd.antigravity_transcript},
@@ -62,6 +63,17 @@ def transcript(agent: str, cid: str, limit: int = 300) -> dict[str, Any] | None:
     try:
         return AGENTS[agent]["transcript"](cid, limit)
     except (KeyError, OSError):
+        return None
+
+
+def image(agent: str, cid: str, ref: str, n: int) -> tuple[bytes, str] | None:
+    """A picture shown in a chat (one you attached, or one a tool gave back); `ref` names where it is stored."""
+    reader = AGENTS.get(agent, {}).get("image")
+    if not reader:
+        return None
+    try:
+        return reader(cid, ref, n)
+    except (OSError, ValueError):
         return None
 
 

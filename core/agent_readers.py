@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, unquote, urlparse
 
+from core.agent_tools import iso_time, tool_item
 from core.claude_code import _clean_prompt as clean_user_text
 
 _NOISE = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions", "<permissions instructions>",
@@ -60,18 +61,23 @@ class _Talk:
         self.msgs: deque = deque(maxlen=max(10, min(int(limit), 2000)))
         self.total = 0
 
-    def user(self, text: str, ts: Any = "") -> None:
+    def user(self, text: str, ts: Any = "", images: list[dict[str, Any]] | None = None) -> None:
         text = clean_user_text((text or "").strip())
-        if not text or text.startswith(_NOISE):
+        if text.startswith(_NOISE) or (not text and not images):
             return
-        self.msgs.append({"role": "user", "text": text[:20000], "ts": ts})
+        msg: dict[str, Any] = {"role": "user", "text": text[:20000], "ts": iso_time(ts)}
+        if images:
+            msg["images"] = images[:12]
+        self.msgs.append(msg)
         self.total += 1
 
-    def reply(self, text: str = "", tools: Iterable[str] = (), ts: Any = "", merge: bool = False) -> None:
+    def reply(self, text: str = "", tools: Iterable[dict[str, Any]] = (), ts: Any = "", merge: bool = False) -> None:
+        """`tools`: steps made with core.agent_tools.tool_item (what was done, and the start of its output)."""
         text = (text or "").strip()
         tools = [t for t in tools if t]
         if not text and not tools:
             return
+        ts = iso_time(ts)
         last = self.msgs[-1] if self.msgs else None
         # tool calls join the reply around them; a reply's text joins tool calls that came just before it
         if last and last["role"] == "assistant" and (merge or not text or not last["text"]):
@@ -189,8 +195,65 @@ def _codex_user(text: str) -> str:
     return t
 
 
-_CODEX_TOOL = {"commandExecution": "Bash", "fileChange": "Edit", "webSearch": "WebSearch", "imageView": "Image",
-               "subAgentActivity": "Agent", "collabAgentToolCall": "Agent", "imageGeneration": "Image"}
+_CODEX_TOOL = {"commandExecution": "Bash", "fileChange": "Edit", "webSearch": "WebSearch", "imageView": "ImageView",
+               "subAgentActivity": "Agent", "collabAgentToolCall": "Agent", "imageGeneration": "ImageGeneration"}
+
+
+def _codex_steps(typ: str, it: dict[str, Any], item_id: str) -> list[dict[str, Any]]:
+    """One Codex history item as the steps the view lists (a file change may touch several files)."""
+    if typ == "commandExecution":
+        code = it.get("exitCode")
+        return [tool_item("Bash", it, result=it.get("aggregatedOutput"), error=code not in (None, 0))]
+    if typ == "fileChange":
+        changes = it.get("changes") if isinstance(it.get("changes"), list) else []
+        steps = [tool_item("Edit", detail=f"{c.get('path', '')}", result=c.get("diff"))
+                 for c in changes if isinstance(c, dict)]
+        return steps or [tool_item("Edit")]
+    if typ == "mcpToolCall":
+        name = f"mcp__{it.get('server') or 'mcp'}__{it.get('tool') or 'tool'}"
+        return [tool_item(name, it.get("arguments"), result=it.get("result"), error=bool(it.get("error")))]
+    if typ == "imageView":
+        step = tool_item("ImageView", it)
+        step["images"] = [{"u": item_id, "n": 0}]
+        return [step]
+    if typ in _CODEX_TOOL:
+        return [tool_item(_CODEX_TOOL[typ], it)]
+    return []
+
+
+_IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def codex_image(tid: str, item_id: str, n: int) -> tuple[bytes, str] | None:
+    """A picture of a Codex chat: one you attached (by its place in your message) or one Codex looked at. The path
+    comes from Codex's own history, never from the request."""
+    hdb = _latest_db(codex_home(), "thread_history")
+    if not hdb:
+        return None
+    con = _ro(hdb)
+    try:
+        row = con.execute("SELECT item_type, item_json FROM thread_items WHERE thread_id=? AND item_id=?",
+                          (tid, item_id)).fetchone()
+    except sqlite3.Error:
+        row = None
+    finally:
+        con.close()
+    if not row:
+        return None
+    it = _json(row[1])
+    if row[0] == "imageView":
+        paths = [str(it.get("path") or "")]
+    elif row[0] == "userMessage":
+        paths = [str(b.get("path") or "") for b in it.get("content") or [] if isinstance(b, dict) and b.get("type") == "localImage"]
+    else:
+        return None
+    if not 0 <= n < len(paths):
+        return None
+    path = Path(paths[n]).expanduser()
+    mtype = _IMAGE_EXT.get(path.suffix.lower())
+    if not mtype or not path.is_file() or path.stat().st_size > 30 * 1024 * 1024:
+        return None
+    return path.read_bytes(), mtype
 
 
 def _codex_rollout_path(home: Path, tid: str) -> Path | None:
@@ -222,7 +285,8 @@ def codex_transcript(tid: str, limit: int = 300) -> dict[str, Any] | None:
         con = _ro(hdb)
         try:
             rows = con.execute(
-                "SELECT item_type, item_json FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal, created_at_ms",
+                "SELECT item_type, item_json, created_at_ms, item_id FROM thread_items WHERE thread_id=? "
+                "ORDER BY rollout_ordinal, created_at_ms",
                 (tid,),
             ).fetchall()
         except sqlite3.Error:
@@ -230,17 +294,19 @@ def codex_transcript(tid: str, limit: int = 300) -> dict[str, Any] | None:
         finally:
             con.close()
     if rows:
-        for typ, raw in rows:
+        for typ, raw, ts, item_id in rows:
             it = _json(raw)
             if typ == "userMessage":
-                parts = [b.get("text", "") for b in it.get("content") or [] if isinstance(b, dict) and b.get("type") == "text"]
-                talk.user(_codex_user("\n".join(parts)))
+                blocks = [b for b in it.get("content") or [] if isinstance(b, dict)]
+                parts = [b.get("text", "") for b in blocks if b.get("type") == "text"]
+                pics = [{"u": item_id, "n": i} for i, b in enumerate(b for b in blocks if b.get("type") == "localImage")]
+                talk.user(_codex_user("\n".join(parts)), ts, pics)
             elif typ == "agentMessage":
-                talk.reply(it.get("text") or "")
-            elif typ == "mcpToolCall":
-                talk.reply(tools=[it.get("tool") or "MCP"])
-            elif typ in _CODEX_TOOL:
-                talk.reply(tools=[_CODEX_TOOL[typ]])
+                talk.reply(it.get("text") or "", ts=ts)
+            else:
+                steps = _codex_steps(typ, it, item_id)
+                if steps:
+                    talk.reply(tools=steps, ts=ts)
         return talk.result(tid, meta["title"], meta["cwd"])
     path = _codex_rollout_path(home, tid)
     if path:
@@ -248,14 +314,18 @@ def codex_transcript(tid: str, limit: int = 300) -> dict[str, Any] | None:
             for raw in fh:
                 o = _json(raw)
                 p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+                ts = o.get("timestamp") or ""
                 if o.get("type") == "event_msg" and p.get("type") == "user_message":
-                    talk.user(_codex_user(str(p.get("message") or "")))
+                    talk.user(_codex_user(str(p.get("message") or "")), ts)
                 elif o.get("type") == "event_msg" and p.get("type") == "agent_message":
-                    talk.reply(str(p.get("message") or ""))
+                    talk.reply(str(p.get("message") or ""), ts=ts)
                 elif o.get("type") == "response_item" and p.get("type") in ("function_call", "custom_tool_call"):
-                    talk.reply(tools=[p.get("name") or "tool"])
+                    args = p.get("arguments") if p.get("arguments") is not None else p.get("input")
+                    args = _json(args) or args
+                    talk.reply(tools=[tool_item(str(p.get("name") or "tool"), args)], ts=ts)
                 elif o.get("type") == "response_item" and p.get("type") == "local_shell_call":
-                    talk.reply(tools=["Bash"])
+                    action = p.get("action") if isinstance(p.get("action"), dict) else {}
+                    talk.reply(tools=[tool_item("Bash", action)], ts=ts)
     return talk.result(tid, meta["title"], meta["cwd"])
 
 
@@ -322,6 +392,16 @@ def opencode_list() -> list[dict[str, Any]]:
     return out
 
 
+def _oc_step(b: dict[str, Any]) -> dict[str, Any]:
+    """An OpenCode tool part (older: tool + state.output; newer: name + state.content) as one step."""
+    st = b.get("state") if isinstance(b.get("state"), dict) else {}
+    name = str(b.get("tool") or b.get("name") or "tool")
+    out = st.get("output") if st.get("output") is not None else st.get("content")
+    err = st.get("error")
+    return tool_item(name, st.get("input") if st.get("input") is not None else b.get("input"),
+                     result=out if out is not None else err, error=bool(err) or st.get("status") == "error")
+
+
 def opencode_transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
     meta = next((x for x in opencode_list() if x["id"] == sid), None)
     if not meta:
@@ -332,7 +412,10 @@ def opencode_transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
         tables = _tables(con)
         rows = []
         if "session_message" in tables:
-            rows = con.execute("SELECT id, type, data FROM session_message WHERE session_id=? ORDER BY seq", (sid,)).fetchall()
+            cols = {r[1] for r in con.execute("PRAGMA table_info(session_message)")}
+            when = "time_created" if "time_created" in cols else "''"
+            rows = con.execute(f"SELECT id, type, data, {when} FROM session_message WHERE session_id=? ORDER BY seq",
+                               (sid,)).fetchall()
         if rows:
             stored: dict[str, list[dict[str, Any]]] = {}
             if "session_part" in tables:
@@ -340,27 +423,32 @@ def opencode_transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
                     "SELECT message_id, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal", (sid,)
                 ):
                     stored.setdefault(mid, []).append(_json(praw))
-            for mid, typ, raw in rows:
+            for mid, typ, raw, ts in rows:
                 d = _json(raw)
                 if typ == "user":
-                    talk.user(str(d.get("text") or (d.get("metadata") or {}).get("displayText") or ""))
+                    talk.user(str(d.get("text") or (d.get("metadata") or {}).get("displayText") or ""), ts)
                 elif typ == "assistant":
                     blocks = d.get("content") if isinstance(d.get("content"), list) and d.get("content") else stored.get(mid, [])
                     text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
-                    tools = [b.get("name", "") for b in blocks if isinstance(b, dict) and b.get("type") == "tool"]
-                    talk.reply(text, tools)
+                    tools = [_oc_step(b) for b in blocks if isinstance(b, dict) and b.get("type") == "tool"]
+                    talk.reply(text, tools, ts=ts)
         elif "message" in tables:
             parts: dict[str, list[dict[str, Any]]] = {}
             for mid, praw in con.execute("SELECT message_id, data FROM part WHERE session_id=? ORDER BY message_id, id", (sid,)):
                 parts.setdefault(mid, []).append(_json(praw))
             for mid, raw in con.execute("SELECT id, data FROM message WHERE session_id=? ORDER BY time_created, id", (sid,)):
-                role = _json(raw).get("role")
+                d = _json(raw)
+                role = d.get("role")
+                ts = (d.get("time") or {}).get("created") if isinstance(d.get("time"), dict) else ""
                 ps = parts.get(mid, [])
                 text = "\n".join(p.get("text", "") for p in ps if p.get("type") == "text" and not p.get("synthetic"))
                 if role == "user":
-                    talk.user(text)
+                    files = [str(p.get("filename") or "") for p in ps if p.get("type") == "file" and p.get("filename")]
+                    if files:
+                        text = f"📎 {', '.join(files)}\n\n{text}".strip()
+                    talk.user(text, ts)
                 elif role == "assistant":
-                    talk.reply(text, [p.get("tool", "") for p in ps if p.get("type") == "tool"])
+                    talk.reply(text, [_oc_step(p) for p in ps if p.get("type") == "tool"], ts=ts)
     except sqlite3.Error:
         pass
     finally:
