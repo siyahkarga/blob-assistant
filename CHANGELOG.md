@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.21
+
+- **Real Interactive PTY Terminal (`/ws/terminal`).** Upgraded Blob Assistant's built-in Terminal on Linux/macOS from
+  blocking one-shot `POST /api/terminal/exec` (which hid output until completion, timed out at 60s, rejected `sudo`, and
+  printed raw ANSI escape codes) to a **real persistent interactive bash PTY over WebSocket**:
+  - **Live streaming output** with clean ANSI colors and in-place `\r` / CSI progress bars (such as `ollama pull`, `curl`,
+    `pip`, `cargo` — zero `[?2026h` escape garbage, no 60s timeout).
+  - **Real `sudo` & password prompt support:** automatically detects PTY `ECHO` disable (`termios`), switches the input to
+    a masked password field (`🔒`), and sends the password directly to the PTY without echoing or storing it in history.
+  - **Interactive input & controls:** supports `[Y/n]` prompts, `■ Ctrl+C` (`SIGINT`) button + shortcut, `↻` shell
+    restart, persistent `cd`/`export`/virtualenvs, and automatic resize.
+
 ## 1.3.20
 
 - **Single direction-aware chat scroll button (`↑` OR `↓`).** Never shows both scroll arrows together: shows only `↑` at

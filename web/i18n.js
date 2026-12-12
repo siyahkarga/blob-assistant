@@ -775,6 +775,9 @@ const I18N_BASE_EN = {
   qa_fmt_casual: "Casual / Chat",
   qa_allow_stop_label: "Show schedule interval & let recipient stop (reply STOP / react 🛑)",
   ct_timed_stopped_by_recipient: "Stopped by recipient",
+  term_ctrlc_tip: "Interrupt running command (Ctrl+C)",
+  term_restart_tip: "Restart shell",
+  term_password_ph: "Enter password…",
 };
 
 const I18N_OVERRIDES = {
@@ -1540,6 +1543,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Sohbet / Doğal",
     qa_allow_stop_label: "Gönderim sıklığını göster ve alıcının durdurabilmesine izin ver (DURDUR / 🛑)",
     ct_timed_stopped_by_recipient: "Alıcı durdurdu",
+    term_ctrlc_tip: "Çalışan komutu durdur (Ctrl+C)",
+    term_restart_tip: "Kabuğu yeniden başlat",
+    term_password_ph: "Şifreyi girin…",
   },
   de: {
     app_title: "Blob Assistant",
@@ -2303,6 +2309,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Lockerer Chat",
     qa_allow_stop_label: "Intervall anzeigen & Empfänger stoppen lassen (STOPP / 🛑)",
     ct_timed_stopped_by_recipient: "Vom Empfänger gestoppt",
+    term_ctrlc_tip: "Laufenden Befehl abbrechen (Ctrl+C)",
+    term_restart_tip: "Shell neu starten",
+    term_password_ph: "Passwort eingeben…",
   },
   es: {
     app_title: "Blob Assistant",
@@ -3066,6 +3075,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Charla natural",
     qa_allow_stop_label: "Mostrar frecuencia y permitir al destinatario detener (STOP / 🛑)",
     ct_timed_stopped_by_recipient: "Detenido por el destinatario",
+    term_ctrlc_tip: "Interrumpir comando en ejecución (Ctrl+C)",
+    term_restart_tip: "Reiniciar shell",
+    term_password_ph: "Introduce la contraseña…",
   },
   fr: {
     app_title: "Blob Assistant",
@@ -3829,6 +3841,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Discussion naturelle",
     qa_allow_stop_label: "Afficher la fréquence et laisser le destinataire arrêter (STOP / 🛑)",
     ct_timed_stopped_by_recipient: "Arrêté par le destinataire",
+    term_ctrlc_tip: "Interrompre la commande (Ctrl+C)",
+    term_restart_tip: "Redémarrer le shell",
+    term_password_ph: "Entrez le mot de passe…",
   },
   it: {
     app_title: "Blob Assistant",
@@ -4592,6 +4607,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Chat naturale",
     qa_allow_stop_label: "Mostra intervallo e consenti al destinatario di fermare (STOP / 🛑)",
     ct_timed_stopped_by_recipient: "Fermato dal destinatario",
+    term_ctrlc_tip: "Interrompi comando in esecuzione (Ctrl+C)",
+    term_restart_tip: "Riavvia shell",
+    term_password_ph: "Inserisci password…",
   },
   pt: {
     app_title: "Blob Assistant",
@@ -5355,6 +5373,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Conversa natural",
     qa_allow_stop_label: "Mostrar frequência e permitir que o destinatário pare (PARAR / 🛑)",
     ct_timed_stopped_by_recipient: "Interrompido pelo destinatário",
+    term_ctrlc_tip: "Interromper comando em execução (Ctrl+C)",
+    term_restart_tip: "Reiniciar shell",
+    term_password_ph: "Digite a senha…",
   },
   ru: {
     app_title: "Blob Assistant",
@@ -6118,6 +6139,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "Обычное общение",
     qa_allow_stop_label: "Показывать интервал и разрешить получателю остановить (СТОП / 🛑)",
     ct_timed_stopped_by_recipient: "Остановлено получателем",
+    term_ctrlc_tip: "Прервать команду (Ctrl+C)",
+    term_restart_tip: "Перезапустить оболочку",
+    term_password_ph: "Введите пароль…",
   },
   ja: {
     app_title: "Blob Assistant",
@@ -6881,6 +6905,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "自然なチャット",
     qa_allow_stop_label: "送信間隔を表示し、受信者が停止できるようにする（停止 / 🛑）",
     ct_timed_stopped_by_recipient: "受信者により停止",
+    term_ctrlc_tip: "実行中のコマンドを中断 (Ctrl+C)",
+    term_restart_tip: "シェルを再起動",
+    term_password_ph: "パスワードを入力…",
   },
   zh: {
     app_title: "Blob Assistant",
@@ -7644,6 +7671,9 @@ const I18N_OVERRIDES = {
     qa_fmt_casual: "自然聊天",
     qa_allow_stop_label: "显示发送频率并允许接收者停止（回复 停止 / 🛑）",
     ct_timed_stopped_by_recipient: "接收者已停止",
+    term_ctrlc_tip: "中断正在运行的命令 (Ctrl+C)",
+    term_restart_tip: "重启终端会话",
+    term_password_ph: "输入密码…",
   },
 };
 

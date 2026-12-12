@@ -75,7 +75,7 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(is_proxied({"host": "127.0.0.1:8090"}))
 
     def test_02_websocket_from_foreign_origin_is_rejected(self):
-        for path in ("/ws", "/ws/browser"):
+        for path in ("/ws", "/ws/browser", "/ws/terminal"):
             with self.assertRaises(WebSocketDisconnect):
                 with self.client.websocket_connect(path, headers={"Origin": EVIL_ORIGIN}) as ws:
                     ws.receive_text()

@@ -1529,10 +1529,208 @@ function renderOsPromptHtml(cwd) {
   return `<span class="os-t-user">${escapeHtml(info.user)}@${escapeHtml(info.host)}</span>:<span class="os-t-cwd">${escapeHtml(shownCwd)}</span><span class="os-t-sym">$</span>`;
 }
 
-function refreshTerminalPrompt() {
+function createPtyRenderer(outputEl, screenEl) {
+  const MAX_LINES = 1500;
+  let cells = [];
+  let col = 0;
+  let curCls = "";
+  let activeLineEl = null;
+  let escBuf = "";
+  let pendingEcho = null;
+  let rafId = null;
+
+  const ensureActiveEl = () => {
+    if (!activeLineEl) {
+      activeLineEl = document.createElement("div");
+      activeLineEl.className = "os-term-line";
+      outputEl.appendChild(activeLineEl);
+      while (outputEl.childElementCount > MAX_LINES) {
+        outputEl.firstElementChild?.remove();
+      }
+    }
+    return activeLineEl;
+  };
+
+  const renderCellsHtml = (arr) => {
+    if (!arr.length) return "";
+    let html = "";
+    let runCls = arr[0].cls;
+    let buf = arr[0].c;
+    const flush = () => {
+      if (!buf) return;
+      html += runCls ? `<span class="${runCls}">${escapeHtml(buf)}</span>` : escapeHtml(buf);
+    };
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i].cls === runCls) buf += arr[i].c;
+      else { flush(); runCls = arr[i].cls; buf = arr[i].c; }
+    }
+    flush();
+    return html;
+  };
+
+  const flushDom = () => {
+    rafId = null;
+    if (cells.length || activeLineEl) {
+      const el = ensureActiveEl();
+      el.innerHTML = renderCellsHtml(cells);
+    }
+    if (screenEl) screenEl.scrollTop = screenEl.scrollHeight;
+  };
+
+  const scheduleFlush = () => {
+    if (!rafId) rafId = requestAnimationFrame(flushDom);
+  };
+
+  const applySgr = (paramsStr) => {
+    const nums = (paramsStr || "0").split(";").map((x) => parseInt(x || "0", 10));
+    let clsSet = new Set(curCls ? curCls.split(" ") : []);
+    for (const n of nums) {
+      if (n === 0 || Number.isNaN(n)) { clsSet.clear(); }
+      else if (n === 1) clsSet.add("ansi-bold");
+      else if (n === 2) clsSet.add("ansi-dim");
+      else if (n === 22) { clsSet.delete("ansi-bold"); clsSet.delete("ansi-dim"); }
+      else if ((n >= 30 && n <= 37) || (n >= 90 && n <= 97)) {
+        for (const c of [...clsSet]) { if (/^ansi-(3|9)\d$/.test(c)) clsSet.delete(c); }
+        clsSet.add(`ansi-${n}`);
+      } else if (n === 39) {
+        for (const c of [...clsSet]) { if (/^ansi-(3|9)\d$/.test(c)) clsSet.delete(c); }
+      }
+    }
+    curCls = [...clsSet].join(" ");
+  };
+
+  const commitLine = () => {
+    const plain = cells.map((x) => x.c).join("");
+    if (pendingEcho !== null) {
+      const expected = pendingEcho;
+      pendingEcho = null;
+      if (plain.trim() === expected.trim()) {
+        cells = [];
+        col = 0;
+        if (activeLineEl) { activeLineEl.remove(); activeLineEl = null; }
+        return;
+      }
+    }
+    const el = ensureActiveEl();
+    el.innerHTML = renderCellsHtml(cells);
+    activeLineEl = null;
+    cells = [];
+    col = 0;
+  };
+
+  const clear = () => {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    outputEl.innerHTML = "";
+    cells = [];
+    col = 0;
+    curCls = "";
+    activeLineEl = null;
+    escBuf = "";
+    pendingEcho = null;
+  };
+
+  const appendPromptCmd = (promptHtml, cmdText) => {
+    if (activeLineEl && cells.length) commitLine();
+    else if (activeLineEl) { activeLineEl.remove(); activeLineEl = null; }
+    const div = document.createElement("div");
+    div.className = "os-term-line";
+    div.innerHTML = `${promptHtml} <span>${escapeHtml(cmdText)}</span>`;
+    outputEl.appendChild(div);
+    while (outputEl.childElementCount > MAX_LINES) outputEl.firstElementChild?.remove();
+    pendingEcho = cmdText;
+    if (screenEl) screenEl.scrollTop = screenEl.scrollHeight;
+  };
+
+  const write = (chunk) => {
+    const s = escBuf + String(chunk || "");
+    escBuf = "";
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\x1b") {
+        const next = s[i + 1];
+        if (!next) { escBuf = s.slice(i); break; }
+        if (next === "[") {
+          // CSI sequence: \x1b[ ... final byte 0x40-0x7e
+          let k = i + 2;
+          while (k < s.length && !/[@-~]/.test(s[k])) k++;
+          if (k >= s.length) { escBuf = s.slice(i); break; }
+          const body = s.slice(i + 2, k);
+          const fin = s[k];
+          if (fin === "m") applySgr(body);
+          else if (fin === "G") {
+            const n = parseInt(body || "1", 10) || 1;
+            col = Math.max(0, n - 1);
+          } else if (fin === "K") {
+            const mode = parseInt(body || "0", 10) || 0;
+            if (mode === 0) cells.length = Math.min(cells.length, col);
+            else if (mode === 2) { cells = []; col = 0; }
+            else if (mode === 1) { for (let p = 0; p < Math.min(col, cells.length); p++) cells[p] = { c: " ", cls: "" }; }
+          } else if (fin === "J" && (body === "2" || body === "3")) {
+            clear();
+          } else if (fin === "A" || fin === "B" || fin === "C" || fin === "D") {
+            if (fin === "D") col = Math.max(0, col - (parseInt(body || "1", 10) || 1));
+            else if (fin === "C") col += (parseInt(body || "1", 10) || 1);
+          }
+          i = k + 1;
+          continue;
+        }
+        if (next === "]") {
+          // OSC sequence terminated by \x07 or \x1b\\
+          const bel = s.indexOf("\x07", i + 2);
+          const st = s.indexOf("\x1b\\", i + 2);
+          let end = -1;
+          let step = 1;
+          if (bel !== -1 && (st === -1 || bel < st)) { end = bel; step = 1; }
+          else if (st !== -1) { end = st; step = 2; }
+          if (end === -1) { escBuf = s.slice(i); break; }
+          i = end + step;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === "\r") { col = 0; i++; continue; }
+      if (ch === "\n") { commitLine(); i++; continue; }
+      if (ch === "\b") { col = Math.max(0, col - 1); i++; continue; }
+      if (ch === "\x07") { i++; continue; }
+      while (cells.length < col) cells.push({ c: " ", cls: "" });
+      cells[col] = { c: ch, cls: curCls };
+      col++;
+      i++;
+    }
+    scheduleFlush();
+  };
+
+  return { write, clear, appendPromptCmd, flush: flushDom };
+}
+
+function syncTerminalInputMode() {
   const promptEl = $("os-term-prompt");
-  if (promptEl) promptEl.innerHTML = renderOsPromptHtml(state.termCwd);
+  const input = $("term-input");
+  const ctrlCBtn = $("term-ctrlc-btn");
+  const running = Boolean(state.termRunning);
+  const secret = Boolean(state.termSecret);
+  if (ctrlCBtn) ctrlCBtn.classList.toggle("hidden", !running);
+  if (promptEl) {
+    if (secret) {
+      promptEl.innerHTML = `<span class="os-term-secret-sym">🔒</span>`;
+    } else if (running) {
+      promptEl.innerHTML = `<span class="os-term-running-sym">›</span>`;
+    } else {
+      promptEl.innerHTML = renderOsPromptHtml(state.termCwd);
+    }
+  }
+  if (input) {
+    const wantType = secret ? "password" : "search";
+    if (input.type !== wantType) input.type = wantType;
+    input.placeholder = secret ? window.t("term_password_ph") : "";
+  }
   if ($("term-cwd-label")) $("term-cwd-label").textContent = formatTermCwd(state.termCwd || "~");
+}
+
+function refreshTerminalPrompt() {
+  syncTerminalInputMode();
 }
 
 function syncTerminalWorkspaceCwd() {
@@ -1545,27 +1743,150 @@ function syncTerminalWorkspaceCwd() {
   refreshTerminalPrompt();
 }
 
+function _calcTermColsRows() {
+  const scr = $("os-term-screen");
+  if (!scr) return { cols: 110, rows: 30 };
+  const r = scr.getBoundingClientRect();
+  const cols = Math.max(48, Math.min(240, Math.floor((r.width - 28) / 7.8) || 110));
+  const rows = Math.max(12, Math.min(100, Math.floor((r.height - 28) / 19.2) || 30));
+  return { cols, rows };
+}
+
+function _ensureTermRenderer() {
+  if (!state.termRenderer && $("term-output")) {
+    state.termRenderer = createPtyRenderer($("term-output"), $("os-term-screen"));
+  }
+  return state.termRenderer;
+}
+
+function connectTerminalWs(forceReconnect = false) {
+  if (state.termPtyUnsupported) return;
+  if (state.termWs && !forceReconnect && (state.termWs.readyState === WebSocket.OPEN || state.termWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  if (state.termWs) {
+    try { state.termWs.close(); } catch (_) {}
+    state.termWs = null;
+  }
+  const renderer = _ensureTermRenderer();
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const sid = getActiveSessionId("age") || "";
+  const { cols, rows } = _calcTermColsRows();
+  const qs = new URLSearchParams({
+    cwd: state.termCwd && state.termCwd !== "~" ? state.termCwd : "",
+    session_id: sid,
+    cols: String(cols),
+    rows: String(rows),
+  });
+  const ws = new WebSocket(`${proto}//${location.host}/ws/terminal?${qs.toString()}`);
+  state.termWs = ws;
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (_) { return; }
+    if (msg.type === "unsupported") {
+      state.termPtyUnsupported = true;
+      state.termPtyReady = false;
+      return;
+    }
+    if (msg.type === "ready") {
+      state.termPtyReady = true;
+      state.termRunning = false;
+      state.termSecret = false;
+      if (msg.cwd) state.termCwd = msg.cwd;
+      syncTerminalInputMode();
+      return;
+    }
+    if (msg.type === "data") {
+      renderer?.write(msg.text || "");
+      return;
+    }
+    if (msg.type === "cwd" && msg.cwd) {
+      state.termCwd = msg.cwd;
+      syncTerminalInputMode();
+      return;
+    }
+    if (msg.type === "prompt") {
+      state.termRunning = false;
+      state.termSecret = false;
+      syncTerminalInputMode();
+      return;
+    }
+    if (msg.type === "secret") {
+      state.termSecret = Boolean(msg.enabled);
+      syncTerminalInputMode();
+      if (state.termSecret) $("term-input")?.focus();
+      return;
+    }
+    if (msg.type === "exit") {
+      state.termRunning = false;
+      state.termSecret = false;
+      renderer?.write(`\r\n[Shell exited with code ${msg.code ?? 0}]\r\n`);
+      syncTerminalInputMode();
+    }
+  };
+  ws.onclose = () => {
+    if (state.termWs === ws) {
+      state.termWs = null;
+      state.termPtyReady = false;
+      state.termRunning = false;
+      state.termSecret = false;
+      syncTerminalInputMode();
+    }
+  };
+
+  if (!state._termResizeObserved && $("os-term-screen") && typeof ResizeObserver !== "undefined") {
+    state._termResizeObserved = true;
+    const ro = new ResizeObserver(() => {
+      if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
+        const sz = _calcTermColsRows();
+        state.termWs.send(JSON.stringify({ type: "resize", ...sz }));
+      }
+    });
+    ro.observe($("os-term-screen"));
+  }
+}
+
+function sendTerminalSignal(seq) {
+  if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
+    state.termWs.send(JSON.stringify({ type: "input", data: seq }));
+  }
+}
+
+function restartTerminalPty() {
+  const renderer = _ensureTermRenderer();
+  renderer?.clear();
+  state.termRunning = false;
+  state.termSecret = false;
+  if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
+    state.termWs.send(JSON.stringify({ type: "restart", cwd: state.termCwd || "" }));
+  } else {
+    state.termPtyUnsupported = false;
+    connectTerminalWs(true);
+  }
+  syncTerminalInputMode();
+  $("term-input")?.focus();
+}
+
 async function initNativeTerminal(forceSyncCwd = false) {
   syncTerminalWorkspaceCwd();
   const ti = $("term-input");
   if (ti && document.activeElement !== ti && !ti.dataset.userTyped) {
     ti.value = "";
   }
-  if (state.termInfoLoaded && !forceSyncCwd) {
-    refreshTerminalPrompt();
-    return;
+  if (!state.termInfoLoaded || forceSyncCwd) {
+    try {
+      const sid = getActiveSessionId("age") || "";
+      const q = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
+      const info = await api(`/api/terminal/info${q}`);
+      state.termInfo = { ...state.termInfo, ...info };
+      state.termInfoLoaded = true;
+      if (!state.termCwd || state.termCwd === "~" || forceSyncCwd) {
+        state.termCwd = info.cwd || state.termCwd;
+      }
+    } catch (_) {}
   }
-  try {
-    const sid = getActiveSessionId("age") || "";
-    const q = sid ? `?session_id=${encodeURIComponent(sid)}` : "";
-    const info = await api(`/api/terminal/info${q}`);
-    state.termInfo = { ...state.termInfo, ...info };
-    state.termInfoLoaded = true;
-    if (!state.termCwd || state.termCwd === "~" || forceSyncCwd) {
-      state.termCwd = info.cwd || state.termCwd;
-    }
-    refreshTerminalPrompt();
-  } catch (_) {}
+  refreshTerminalPrompt();
+  connectTerminalWs(false);
 }
 
 function appendTerminalOutput(entry) {
@@ -1589,7 +1910,48 @@ function appendTerminalOutput(entry) {
 
 async function runTerminalCommand(rawCmd = null) {
   const input = $("term-input");
-  const cmd = (rawCmd !== null ? rawCmd : (input?.value || "")).trim();
+  const rawVal = rawCmd !== null ? rawCmd : (input?.value || "");
+
+  // Real PTY WebSocket path (Linux/macOS: live streaming, sudo password masking, interactive stdin, no 60s timeout)
+  if (!state.termPtyUnsupported) {
+    if (!state.termWs || state.termWs.readyState !== WebSocket.OPEN) {
+      connectTerminalWs(true);
+      await new Promise((res) => setTimeout(res, 220));
+    }
+    if (state.termWs && state.termWs.readyState === WebSocket.OPEN) {
+      const renderer = _ensureTermRenderer();
+      if (input && rawCmd === null) input.value = "";
+      if (state.termSecret) {
+        // Send hidden password verbatim to PTY without echoing or storing in history
+        state.termWs.send(JSON.stringify({ type: "input", data: rawVal + "\n" }));
+        return;
+      }
+      if (state.termRunning) {
+        // Interactive stdin while a command is running (e.g. [Y/n], python, etc.)
+        state.termWs.send(JSON.stringify({ type: "input", data: rawVal + "\n" }));
+        return;
+      }
+      const cmd = rawVal.trim();
+      if (!cmd) return;
+      if (cmd === "clear") {
+        renderer?.clear();
+        syncTerminalInputMode();
+        input?.focus();
+        return;
+      }
+      state.termHistory.unshift(cmd);
+      if (state.termHistory.length > 60) state.termHistory.pop();
+      state.termHistIdx = -1;
+      renderer?.appendPromptCmd(renderOsPromptHtml(state.termCwd), cmd);
+      state.termRunning = true;
+      syncTerminalInputMode();
+      state.termWs.send(JSON.stringify({ type: "input", data: cmd + "\n" }));
+      return;
+    }
+  }
+
+  // Fallback one-shot execution (Windows or non-PTY environments)
+  const cmd = rawVal.trim();
   if (!cmd) return;
   if (input && rawCmd === null) input.value = "";
   if (cmd === "clear") {
@@ -12049,9 +12411,15 @@ function bindStaticEvents() {
   $("logs-clear-btn").onclick = () => { state.toolLogs = []; state.unreadLogs = 0; updateLogBadge(); renderLogsPanel(); };
   $("logs-refresh-btn").onclick = () => { refreshBlenderPill(); loadRecentLogs(); };
 
-  // Pure OS-Native Terminal Controls
+  // Pure OS-Native Interactive PTY Terminal Controls
   $("term-run-btn").onclick = () => runTerminalCommand();
-  $("term-clear-btn").onclick = () => { if ($("term-output")) $("term-output").innerHTML = ""; $("term-input")?.focus(); };
+  if ($("term-ctrlc-btn")) $("term-ctrlc-btn").onclick = () => { sendTerminalSignal("\x03"); $("term-input")?.focus(); };
+  if ($("term-restart-btn")) $("term-restart-btn").onclick = () => restartTerminalPty();
+  $("term-clear-btn").onclick = () => {
+    if (state.termRenderer) state.termRenderer.clear();
+    else if ($("term-output")) $("term-output").innerHTML = "";
+    $("term-input")?.focus();
+  };
   $("term-copy-btn").onclick = () => {
     copyText($("os-term-screen")?.innerText || $("term-output")?.innerText || "");
     uiToast("Copied terminal output", "info", 1500);
@@ -12063,16 +12431,31 @@ function bindStaticEvents() {
   $("term-input").oninput = () => { $("term-input").dataset.userTyped = "1"; };
   $("term-input").onkeydown = (e) => {
     if (e.key === "Enter") { e.preventDefault(); runTerminalCommand(); }
-    else if (e.ctrlKey && e.key.toLowerCase() === "l") {
+    else if (e.ctrlKey && e.key.toLowerCase() === "c") {
+      const sel = window.getSelection?.()?.toString() || "";
+      const inp = $("term-input");
+      const hasInpSel = inp && inp.selectionStart !== inp.selectionEnd;
+      if (!sel && !hasInpSel) {
+        e.preventDefault();
+        if (state.termRunning || state.termSecret) sendTerminalSignal("\x03");
+        else if (inp) inp.value = "";
+      }
+    } else if (e.ctrlKey && e.key.toLowerCase() === "d") {
+      if (state.termRunning && !$("term-input").value) {
+        e.preventDefault();
+        sendTerminalSignal("\x04");
+      }
+    } else if (e.ctrlKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
-      if ($("term-output")) $("term-output").innerHTML = "";
+      if (state.termRenderer) state.termRenderer.clear();
+      else if ($("term-output")) $("term-output").innerHTML = "";
     } else if (e.key === "ArrowUp") {
-      if (!state.termHistory.length) return;
+      if (state.termSecret || state.termRunning || !state.termHistory.length) return;
       e.preventDefault();
       state.termHistIdx = Math.min(state.termHistory.length - 1, state.termHistIdx + 1);
       $("term-input").value = state.termHistory[state.termHistIdx];
     } else if (e.key === "ArrowDown") {
-      if (state.termHistIdx < 0) return;
+      if (state.termSecret || state.termRunning || state.termHistIdx < 0) return;
       e.preventDefault();
       state.termHistIdx -= 1;
       $("term-input").value = state.termHistIdx >= 0 ? state.termHistory[state.termHistIdx] : "";

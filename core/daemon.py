@@ -4129,6 +4129,245 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                     t.cancel()
             browser_ctrl.unsubscribe_binary_frames(q)
 
+    # ── Interactive PTY Terminal WebSocket (Real bash PTY, live streaming, sudo password masking, Ctrl+C) ─
+
+    @app.websocket("/ws/terminal")
+    async def ws_terminal(ws: WebSocket):
+        import os as _os
+        import re as _re
+        import signal as _sig
+        import struct as _struct
+        import subprocess as _sub
+
+        token = ws.cookies.get(SESSION_COOKIE) or ws.query_params.get("token")
+        session = rt.auth.verify_token(token) if settings.get("security.require_auth", True) else {"pin": True}
+        if not session and _is_localhost(ws.client.host if ws.client else "", ws.headers) and bool(rt.db.get_kv("auth_local_bypass", False)):
+            session = {"pin": not rt.auth.has_pin(), "local": True}
+        if not session:
+            await ws.close(code=4401)
+            return
+
+        await ws.accept()
+        if _os.name == "nt":
+            await ws.send_json({"type": "unsupported", "reason": "pty_unavailable_on_windows"})
+            await ws.close()
+            return
+
+        import fcntl as _fcntl
+        import pty as _pty
+        import termios as _termios
+
+        def _resolve_cwd(req_cwd: str, req_sid: str) -> str:
+            wd = (req_cwd or "").strip()
+            if not wd and req_sid:
+                srow = rt.db.get_session(req_sid)
+                if srow and srow.get("workspace_dir"):
+                    wd = srow["workspace_dir"]
+            if not wd:
+                wd = rt.db.get_last_workspace("age") or str(Path.home())
+            p = Path(wd).expanduser()
+            return str(p if p.is_dir() else Path.home())
+
+        init_cwd = _resolve_cwd(ws.query_params.get("cwd", ""), ws.query_params.get("session_id", ""))
+        init_cols = max(40, min(300, int(ws.query_params.get("cols") or 110)))
+        init_rows = max(10, min(120, int(ws.query_params.get("rows") or 30)))
+
+        loop = asyncio.get_running_loop()
+        out_q: asyncio.Queue[bytes | None] = asyncio.Queue()
+        master_fd: int | None = None
+        proc: _sub.Popen | None = None
+        at_prompt = False
+        last_secret = False
+        osc_re = _re.compile(r"\x1b\]777;(CWD|READY);([^\x07]*)\x07")
+        carry = ""
+
+        def _set_winsize(fd: int, rows: int, cols: int) -> None:
+            try:
+                _fcntl.ioctl(fd, _termios.TIOCSWINSZ, _struct.pack("HHHH", rows, cols, 0, 0))
+            except Exception:
+                pass
+
+        def _cleanup_pty() -> None:
+            nonlocal master_fd, proc
+            if master_fd is not None:
+                try:
+                    loop.remove_reader(master_fd)
+                except Exception:
+                    pass
+                try:
+                    _os.close(master_fd)
+                except Exception:
+                    pass
+                master_fd = None
+            if proc is not None:
+                try:
+                    if proc.poll() is None:
+                        try:
+                            _os.killpg(_os.getpgid(proc.pid), _sig.SIGHUP)
+                        except Exception:
+                            proc.terminate()
+                        try:
+                            proc.wait(timeout=0.8)
+                        except Exception:
+                            try:
+                                _os.killpg(_os.getpgid(proc.pid), _sig.SIGKILL)
+                            except Exception:
+                                proc.kill()
+                            try:
+                                proc.wait(timeout=0.5)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+                proc = None
+
+        def _spawn_pty(cwd_path: str, cols: int, rows: int) -> None:
+            nonlocal master_fd, proc, at_prompt, last_secret, carry
+            _cleanup_pty()
+            at_prompt = False
+            last_secret = False
+            carry = ""
+            mfd, sfd = _pty.openpty()
+            _set_winsize(mfd, rows, cols)
+            rc_cmd = (
+                "exec /bin/bash --rcfile <( "
+                "[ -f ~/.bashrc ] && cat ~/.bashrc; "
+                'printf "\\nbind \'set enable-bracketed-paste off\' 2>/dev/null\\n'
+                '__mya_pc() { printf \\"\\033]777;CWD;%%s\\007\\" \\"\\$PWD\\"; }\\n'
+                'PROMPT_COMMAND=\\"__mya_pc\\${PROMPT_COMMAND:+;\\$PROMPT_COMMAND}\\"\\n'
+                'PS1=\\"\\[\\033]777;READY;\\w\\007\\]\\"\\n" ) -i'
+            )
+            env = _os.environ.copy()
+            env["TERM"] = "xterm-256color"
+            env["COLORTERM"] = "truecolor"
+            env["TMPDIR"] = settings.get("app.tmp_dir", "/tmp")
+            proc = _sub.Popen(
+                ["/bin/bash", "-c", rc_cmd],
+                stdin=sfd,
+                stdout=sfd,
+                stderr=sfd,
+                cwd=cwd_path,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+            _os.close(sfd)
+            _os.set_blocking(mfd, False)
+            master_fd = mfd
+
+            def _on_read() -> None:
+                if master_fd is None:
+                    return
+                try:
+                    chunk = _os.read(master_fd, 8192)
+                    if not chunk:
+                        out_q.put_nowait(None)
+                        return
+                    out_q.put_nowait(chunk)
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    out_q.put_nowait(None)
+
+            loop.add_reader(master_fd, _on_read)
+
+        def _check_secret() -> bool:
+            if master_fd is None or at_prompt:
+                return False
+            try:
+                lflag = _termios.tcgetattr(master_fd)[3]
+                echo_on = bool(lflag & _termios.ECHO)
+                icanon = bool(lflag & _termios.ICANON)
+                return (not echo_on) and icanon
+            except Exception:
+                return False
+
+        async def _send_secret_if_changed() -> None:
+            nonlocal last_secret
+            sec = _check_secret()
+            if sec != last_secret:
+                last_secret = sec
+                await ws.send_json({"type": "secret", "enabled": sec})
+
+        async def _pump_output() -> None:
+            nonlocal at_prompt, carry
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(out_q.get(), timeout=0.14)
+                except asyncio.TimeoutError:
+                    await _send_secret_if_changed()
+                    continue
+                if chunk is None:
+                    code = proc.poll() if proc else 0
+                    await ws.send_json({"type": "exit", "code": int(code or 0)})
+                    break
+                text = carry + chunk.decode("utf-8", errors="replace")
+                carry = ""
+                # Hold back an incomplete OSC-777 sequence split across chunks
+                esc_idx = text.rfind("\x1b]777;")
+                if esc_idx != -1 and "\x07" not in text[esc_idx:]:
+                    carry = text[esc_idx:]
+                    text = text[:esc_idx]
+                events: list[dict[str, Any]] = []
+                clean_parts: list[str] = []
+                pos = 0
+                for m in osc_re.finditer(text):
+                    if m.start() > pos:
+                        clean_parts.append(text[pos : m.start()])
+                    kind, val = m.group(1), m.group(2)
+                    if kind == "CWD":
+                        events.append({"type": "cwd", "cwd": val})
+                    elif kind == "READY":
+                        at_prompt = True
+                        events.append({"type": "prompt"})
+                    pos = m.end()
+                if pos < len(text):
+                    clean_parts.append(text[pos:])
+                cleaned = "".join(clean_parts)
+                if cleaned:
+                    await ws.send_json({"type": "data", "text": cleaned})
+                for ev in events:
+                    await ws.send_json(ev)
+                await _send_secret_if_changed()
+
+        pump_task: asyncio.Task | None = None
+        try:
+            _spawn_pty(init_cwd, init_cols, init_rows)
+            await ws.send_json({"type": "ready", "cwd": init_cwd, "pty": True})
+            pump_task = asyncio.create_task(_pump_output())
+            while True:
+                msg = await ws.receive_json()
+                mtype = str((msg or {}).get("type") or "")
+                if mtype == "input" and master_fd is not None:
+                    data = str(msg.get("data") or "")
+                    if data:
+                        if "\n" in data or "\r" in data or data == "\x03":
+                            at_prompt = False
+                        _os.write(master_fd, data.encode("utf-8"))
+                        await _send_secret_if_changed()
+                elif mtype == "resize" and master_fd is not None:
+                    c = max(40, min(300, int(msg.get("cols") or 110)))
+                    r = max(10, min(120, int(msg.get("rows") or 30)))
+                    _set_winsize(master_fd, r, c)
+                elif mtype == "restart":
+                    new_cwd = _resolve_cwd(str(msg.get("cwd") or init_cwd), "")
+                    if pump_task and not pump_task.done():
+                        pump_task.cancel()
+                    while not out_q.empty():
+                        try:
+                            out_q.get_nowait()
+                        except Exception:
+                            break
+                    _spawn_pty(new_cwd, init_cols, init_rows)
+                    await ws.send_json({"type": "ready", "cwd": new_cwd, "pty": True})
+                    pump_task = asyncio.create_task(_pump_output())
+        except (WebSocketDisconnect, asyncio.CancelledError, Exception):
+            pass
+        finally:
+            if pump_task and not pump_task.done():
+                pump_task.cancel()
+            _cleanup_pty()
+
     # ── Real-Time WebSocket (Live Chat Streaming + Live Inbox Push) ─
 
     @app.websocket("/ws")

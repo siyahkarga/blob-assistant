@@ -514,6 +514,61 @@ class ReleaseFeatureTests(unittest.TestCase):
             proc.kill()
             proc.wait(timeout=5)
 
+    def test_45_interactive_pty_terminal_ws(self):
+        if os.name == "nt":
+            self.skipTest("POSIX PTY test")
+        sub = Path(self.tmp.name) / "pty_sub"
+        sub.mkdir(exist_ok=True)
+        with self.client.websocket_connect(
+            f"/ws/terminal?cwd={self.tmp.name}&cols=100&rows=24",
+            headers={"Origin": "http://testserver"},
+        ) as ws:
+            ready = ws.receive_json()
+            self.assertEqual(ready.get("type"), "ready")
+            self.assertTrue(ready.get("pty"))
+            # Wait for initial prompt
+            seen_prompt = False
+            for _ in range(30):
+                ev = ws.receive_json()
+                if ev.get("type") == "prompt":
+                    seen_prompt = True
+                    break
+            self.assertTrue(seen_prompt)
+
+            # Run a real command + cd inside persistent PTY and verify live output & CWD update
+            ws.send_json({"type": "input", "data": f"cd {sub} && echo PTY_LIVE_OK\n"})
+            out_buf = ""
+            new_cwd = ""
+            for _ in range(40):
+                ev = ws.receive_json()
+                if ev.get("type") == "data":
+                    out_buf += ev.get("text", "")
+                elif ev.get("type") == "cwd":
+                    new_cwd = ev.get("cwd", "")
+                elif ev.get("type") == "prompt":
+                    break
+            self.assertIn("PTY_LIVE_OK", out_buf)
+            self.assertEqual(Path(new_cwd).resolve(), sub.resolve())
+
+            # Secret password detection (`read -s` disables PTY ECHO while ICANON stays enabled)
+            ws.send_json({"type": "input", "data": 'read -s -p "Secret:" pw; echo "GOT:$pw"\n'})
+            saw_secret_on = False
+            for _ in range(30):
+                ev = ws.receive_json()
+                if ev.get("type") == "secret" and ev.get("enabled"):
+                    saw_secret_on = True
+                    break
+            self.assertTrue(saw_secret_on)
+            ws.send_json({"type": "input", "data": "hunter2\n"})
+            out2 = ""
+            for _ in range(40):
+                ev = ws.receive_json()
+                if ev.get("type") == "data":
+                    out2 += ev.get("text", "")
+                elif ev.get("type") == "prompt":
+                    break
+            self.assertIn("GOT:hunter2", out2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
