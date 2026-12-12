@@ -547,5 +547,175 @@ class AppTests(unittest.TestCase):
         self.assertTrue(local["security"]["outbound_guard"])
 
 
+# ── Signal setup, contact import and send errors (fake signal-cli, never the real account) ──
+
+
+class SignalSetupTests(unittest.TestCase):
+    def test_known_accounts_contact_names_and_qr(self):
+        from channels import signal_setup as ss
+
+        with _tmpdir() as t:
+            d = Path(t) / "signal-cli" / "data"
+            d.mkdir(parents=True)
+            (d / "accounts.json").write_text(
+                '{"accounts":[{"path":"1","environment":"LIVE","number":"+491700000001"},'
+                '{"path":"2","environment":"LIVE","number":"+491700000003"}],"version":2}'
+            )
+            (d / "2").write_text('{"registered": false, "deviceId": 3}')
+            old = _os.environ.get("XDG_DATA_HOME")
+            _os.environ["XDG_DATA_HOME"] = t
+            try:
+                self.assertEqual(ss.known_accounts(), ["+491700000001", "+491700000003"])
+                self.assertTrue(ss.account_registered("+491700000001"))
+                self.assertFalse(ss.account_registered("+491700000003"))
+                # An unlinked account fails fast with a clear reason instead of a 60-second timeout
+                from channels.signal_adapter import SignalAdapter
+
+                settings._data.setdefault("channels", {}).setdefault("signal", {})["enabled"] = True
+                cli = Path(t) / "fake-cli"
+                cli.write_text("#!/bin/sh\nexit 1\n")
+                cli.chmod(0o755)
+                ad = SignalAdapter()
+                ad.cli_bin = cli
+                ad.phone = "+491700000003"
+
+                async def inbound(_m):
+                    return None
+
+                t0 = time.time()
+                self.assertFalse(asyncio.run(ad.start(inbound)))
+                self.assertLess(time.time() - t0, 3)
+                self.assertIn("no longer linked", ad.last_error)
+            finally:
+                settings._data["channels"]["signal"]["enabled"] = False
+                if old is None:
+                    _os.environ.pop("XDG_DATA_HOME", None)
+                else:
+                    _os.environ["XDG_DATA_HOME"] = old
+        self.assertEqual(ss.contact_name({"name": "Kaya  Ergül"}), "Kaya Ergül")
+        self.assertEqual(ss.contact_name({"name": "", "profile": {"givenName": "Ada", "familyName": "L"}}), "Ada L")
+        self.assertEqual(ss.contact_name({"number": "+49"}), "")
+        try:
+            import qrcode  # noqa: F401
+        except ImportError:
+            self.skipTest("qrcode not installed")
+        self.assertIn("<svg", ss.qr_svg("sgnl://linkdevice?uuid=a&pub_key=b"))
+
+    def test_link_flow_with_fake_cli(self):
+        from channels import signal_setup as ss
+
+        with _tmpdir() as t:
+            cli = Path(t) / "signal-cli"
+            cli.write_text(
+                "#!/bin/sh\n"
+                'echo "sgnl://linkdevice?uuid=abc&pub_key=xyz"\n'
+                "sleep 1\n"
+                'echo "Associated with: +491700000002"\n'
+            )
+            cli.chmod(0o755)
+            settings._data.setdefault("channels", {}).setdefault("signal", {})["signal_cli_bin"] = str(cli)
+            try:
+                async def go():
+                    st = await ss.start_link("Test")
+                    self.assertEqual(st["status"], "waiting", st)
+                    self.assertTrue(st["uri"].startswith("sgnl://linkdevice"))
+                    for _ in range(50):
+                        await asyncio.sleep(0.1)
+                        if ss.link_state()["status"] == "done":
+                            break
+                    st = ss.link_state()
+                    self.assertEqual((st["status"], st["number"]), ("done", "+491700000002"), st)
+                    self.assertEqual(st["uri"], "")
+                    await ss.cancel_link()
+                    self.assertEqual(ss.link_state()["status"], "none")
+
+                asyncio.run(go())
+            finally:
+                settings._data["channels"]["signal"].pop("signal_cli_bin", None)
+
+
+class SignalAppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from core.daemon import AssistantRuntime, create_app
+
+        cls.tmp = _tmpdir()
+        cls.rt = AssistantRuntime(db_path=Path(cls.tmp.name) / "sig.sqlite3", start_channels=False)
+        cls.app = create_app(cls.rt)
+        cls.client_cm = TestClient(cls.app)
+        cls.client = cls.client_cm.__enter__()
+        c = cls.client
+        if c.get("/api/auth/status").json().get("needs_setup"):
+            c.post("/api/auth/setup", json={"password": "Correct-Horse-9"}, headers=ORIGIN)
+        assert c.post("/api/auth/login", json={"password": "Correct-Horse-9"}, headers=ORIGIN).status_code == 200
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.client_cm.__exit__(None, None, None)
+        cls.tmp.cleanup()
+
+    def test_send_without_connection_says_why(self):
+        c = self.client
+        ct = c.post("/api/contacts", json={"name": "Kaya", "channel": "signal", "external_id": "+491700000009", "reply_mode": "draft"}, headers=ORIGIN).json()
+        r = c.post(f"/api/contacts/{ct['id']}/send", json={"text": "hi"}, headers=ORIGIN)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("Signal is not connected", r.json()["detail"])
+        st = c.get("/api/channels/signal").json()
+        self.assertFalse(st["status"]["connected"])
+        self.assertIn("accounts", st)
+        self.assertEqual(c.post("/api/channels/signal/import-contacts", headers=ORIGIN).status_code, 409)
+        self.assertEqual(c.post("/api/channels/signal/connect", json={"account": "12"}, headers=ORIGIN).status_code, 400)
+
+    def test_import_and_send_with_fake_connection(self):
+        rt = self.rt
+        ad = rt.channels.get_adapter("signal")
+        sent = []
+
+        async def fake_list():
+            return [
+                {"number": "+491700000011", "name": "Ali Veli", "isBlocked": False},
+                {"number": "+491700000012", "name": "", "profile": {"givenName": "Ayşe"}},
+                {"number": "+491700000013", "name": "Ali Veli"},  # same name, different person: stays separate
+                {"number": "+491700000014", "name": "Blocked", "isBlocked": True},
+                {"number": "+491700000015", "name": ""},  # no name at all
+                {"number": ad.phone or "+491700000099", "name": "Me"},
+            ]
+
+        async def fake_rpc(method, params=None, timeout=20.0):
+            sent.append((method, params))
+            return {"jsonrpc": "2.0", "id": 1, "result": {"timestamp": 1}}
+
+        orig = (ad.list_contacts, ad._rpc, ad._connected, ad._writer, ad.phone)
+        ad.phone = ad.phone or "+491700000099"
+        ad.list_contacts, ad._rpc, ad._connected, ad._writer = fake_list, fake_rpc, True, object()
+        try:
+            r = self.client.post("/api/channels/signal/import-contacts", headers=ORIGIN)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json(), {"added": 3, "updated": 0, "skipped": 3})
+            again = self.client.post("/api/channels/signal/import-contacts", headers=ORIGIN).json()
+            self.assertEqual((again["added"], again["updated"]), (0, 3))
+            contacts = [x for x in rt.db.list_contacts() if any(i["channel"] == "signal" and i["external_id"].startswith("+4917000000") for i in x["identities"])]
+            alis = [x for x in contacts if x["name"] == "Ali Veli"]
+            self.assertEqual(len(alis), 2)
+            self.assertTrue(all(x["reply_mode"] == "off" for x in contacts if x["name"] in ("Ali Veli", "Ayşe")))
+            cid = alis[0]["id"]
+            r = self.client.post(f"/api/contacts/{cid}/send", json={"text": "Selam"}, headers=ORIGIN)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(sent[-1][0], "send")
+            self.assertEqual(sent[-1][1]["message"], "Selam")
+            msgs = self.client.get(f"/api/contacts/{cid}/messages").json()
+            self.assertEqual(msgs[-1]["content"], "Selam")
+
+            async def err_rpc(method, params=None, timeout=20.0):
+                return {"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "Unregistered user"}}
+
+            ad._rpc = err_rpc
+            r = self.client.post(f"/api/contacts/{cid}/send", json={"text": "x"}, headers=ORIGIN)
+            self.assertEqual(r.status_code, 502)
+            self.assertIn("Unregistered user", r.json()["detail"])
+        finally:
+            ad.list_contacts, ad._rpc, ad._connected, ad._writer, ad.phone = orig
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

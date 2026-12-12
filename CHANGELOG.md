@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.1
+
+- **Connect Signal without editing files.** *Contacts → Connect Signal* (also in *Settings → Messaging*) finds a
+  Signal account already on this computer, or links Blob Assistant to your phone with a QR code (Signal →
+  Settings → Linked devices → +), like Signal Desktop. If Signal has removed an old link, it says so and offers the
+  QR code.
+- **Your Signal contacts come over by themselves.** After connecting, every named contact is added (blocked and
+  unnamed ones are skipped; two different people with the same name stay separate). They all start on *Off*, so
+  nobody gets an automatic reply until you choose. *Import contacts* refreshes the list later.
+- **Messages that cannot be sent say why.** If Signal is not connected, or Signal refuses a message, you see the
+  reason, and the text stays in the box instead of disappearing. Enter sends; Shift+Enter starts a new line. The
+  inbox shows whether each channel is connected.
+- **Contacts search.** The inbox list has a search box (name or number); the sidebar shows only the contacts you
+  talk to (at most 8) and an "All contacts" link.
+- **Clearer sidebar and header.** New Chat and New Project are the same kind of button; the open project and chat
+  stand out more; the + next to a project is bigger and always visible. Voice and Memory are two round icons next
+  to the chat title, apart from the buttons that open side panels (Side chat now sits with those). In narrow windows
+  the panel buttons show only their icons.
+
 ## 1.3.0
 
 - **Undo for the Agent's file changes.** Before each Agent turn the project folder is snapshotted (a hidden git

@@ -317,6 +317,24 @@
   </div>
 
   <!-- Pro Unified Confirm / Prompt Dialog Modal (Replaces ugly browser alert/confirm/prompt) -->
+  <!-- Connect Signal: use an account signal-cli already has, or link to the phone with a QR code -->
+  <div id="signal-modal" class="overlay hidden">
+    <div class="pro-dialog-card sig-card" role="dialog" aria-modal="true">
+      <div class="pro-dialog-head">
+        <span class="pro-dialog-icon">🔗</span>
+        <div class="pro-dialog-title-wrap">
+          <h3 data-i18n="sig_title">Connect Signal</h3>
+          <p class="muted small" data-i18n="sig_desc">Blob Assistant joins your Signal as a linked device, like Signal Desktop. Your phone stays the main device; your contacts come over by themselves.</p>
+        </div>
+      </div>
+      <div id="sig-body" class="stack"></div>
+      <div id="sig-msg" class="small hidden"></div>
+      <div class="pro-dialog-actions">
+        <button id="sig-close" class="btn-ghost small" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="ui-dialog-modal" class="overlay hidden">
     <div class="pro-dialog-card" role="dialog" aria-modal="true">
       <div class="pro-dialog-head">
@@ -622,14 +640,11 @@
 
           <!-- Minimalist Right Action Bar -->
           <div class="header-actions">
-            <button id="btn-side-chat" class="tool-pill" type="button" data-i18n-title="side_chat_title" title="Side chat — ask about this chat without disturbing it">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
-              <span data-i18n="side_chat_short">Side chat</span>
-            </button>
+            <!-- Chat settings (popovers): voice and persona memory — kept apart from the buttons that open side panels -->
+            <div class="hdr-chat-icons">
             <div class="popover-anchor">
-              <button id="btn-voice-popover" class="tool-pill" title="Voice & Reply Language">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-                <span data-i18n="btn_voice">Voice</span>
+              <button id="btn-voice-popover" class="hdr-round-btn" type="button" data-i18n-title="voice_popover_title" title="Voice &amp; Reply Settings" aria-label="Voice">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
                 <span id="voice-auto-dot" class="mini-dot hidden"></span>
               </button>
               <div id="voice-popover" class="popover-panel hidden">
@@ -672,10 +687,9 @@
             </div>
 
             <div class="popover-anchor">
-              <button id="btn-persona-facts" class="tool-pill" data-i18n-title="facts_title" title="Global Persona Memory (shared across all chats of this persona)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 2.5 1.3 4.7 3.3 6 .4.3.7.8.7 1.3V18h6v-1.7c0-.5.3-1 .7-1.3 2-1.3 3.3-3.5 3.3-6a7 7 0 0 0-7-7z"/><line x1="9" y1="22" x2="15" y2="22"/></svg>
-                <span data-i18n="btn_memory">Memory</span>
-                <span id="facts-count-badge" class="badge hidden">0</span>
+              <button id="btn-persona-facts" class="hdr-round-btn" type="button" data-i18n-title="facts_title" title="Persona Memory" aria-label="Memory">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a7 7 0 0 0-7 7c0 2.5 1.3 4.7 3.3 6 .4.3.7.8.7 1.3V18h6v-1.7c0-.5.3-1 .7-1.3 2-1.3 3.3-3.5 3.3-6a7 7 0 0 0-7-7z"/><line x1="9" y1="22" x2="15" y2="22"/></svg>
+                <span id="facts-count-badge" class="badge hdr-round-badge hidden">0</span>
               </button>
               <div id="facts-drawer" class="popover-panel facts-popover hidden">
                 <div class="facts-pop-head">
@@ -693,9 +707,15 @@
               </div>
             </div>
 
+            </div>
+
             <span class="hdr-vdiv"></span>
 
             <div class="hdr-drawer-seg">
+              <button id="btn-side-chat" class="hdr-seg-btn" type="button" data-i18n-title="side_chat_title" title="Side chat — ask about this chat without disturbing it">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
+                <span data-i18n="side_chat_short">Side chat</span>
+              </button>
               <button id="btn-open-media" class="hdr-seg-btn" title="Chat Media (Input / Output)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
                 <span>Media</span>
@@ -1165,9 +1185,12 @@
           </div>
           <div class="row-gap">
             <button id="inbox-back-chat-btn" class="btn-ghost small">← <span data-i18n="ed_back_chat">Back to Chat</span></button>
+            <button id="btn-signal-import" class="btn-ghost small hidden">⟳ <span data-i18n="sig_import">Import Signal contacts</span></button>
+            <button id="btn-signal-connect" class="btn-ghost small">🔗 <span data-i18n="sig_connect">Connect Signal</span></button>
             <button id="btn-add-contact" class="btn-primary small">+ <span data-i18n="add_contact">Add Contact</span></button>
           </div>
         </header>
+        <div id="inbox-channels" class="inbox-channels"></div>
 
         <div id="drafts-panel" class="drafts-panel hidden">
           <div class="panel-title">📝 <span data-i18n="pending_drafts">Pending Drafts</span></div>
@@ -1175,7 +1198,10 @@
         </div>
 
         <div class="inbox-grid">
-          <div id="contacts-list" class="contacts-list"></div>
+          <div class="contacts-col">
+            <div class="contacts-search-wrap"><input id="contacts-search" type="search" autocomplete="off" data-i18n-placeholder="contacts_search" placeholder="Search contacts…" /></div>
+            <div id="contacts-list" class="contacts-list"></div>
+          </div>
           <div id="resizer-inbox" class="pane-resizer" title="Drag to resize contacts list (double-click to reset)"></div>
           <div id="contact-detail" class="contact-detail">
             <div class="empty-state" data-i18n="inbox_select_contact">Select a contact to inspect messages, toggle auto-reply, and manage AI style.</div>
@@ -1490,6 +1516,7 @@
               <div class="card">
                 <h3>📡 <span data-i18n="channels_card_title">Messaging Channels</span></h3>
                 <div id="channels-detail" class="stack"></div>
+                <button id="btn-settings-signal" class="btn-ghost small mt-8">🔗 <span data-i18n="sig_connect">Connect Signal</span></button>
                 <button id="btn-wa-qr" class="btn-ghost small mt-8">📱 <span data-i18n="wa_qr_btn">Show WhatsApp QR</span></button>
                 <pre id="wa-qr-box" class="code-box hidden"></pre>
               </div>

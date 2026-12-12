@@ -65,7 +65,17 @@ class ChannelManager:
             except Exception as exc:
                 log.warning("Channel '%s' start failed: %s", name, exc)
                 results[name] = False
+        # New Signal contacts (added on the phone since last time) show up by themselves
+        if results.get("signal") and settings.get("channels.signal.sync_contacts", True):
+            asyncio.create_task(self._quiet_signal_import())
         return results
+
+    async def _quiet_signal_import(self) -> None:
+        await asyncio.sleep(5)
+        try:
+            await self.import_signal_contacts()
+        except Exception as exc:
+            log.info("Signal contact sync skipped: %s", exc)
 
     async def stop_all(self) -> None:
         for adapter in self._adapters.values():
@@ -123,6 +133,49 @@ class ChannelManager:
             )
             await self.bus.publish("inbox_message", {"contact_id": contact_id, "message": saved})
         return ok
+
+    def send_problem(self, channel: str) -> str:
+        """Why a message on `channel` cannot go out right now ("" when it can)."""
+        adapter = self._adapters.get(channel)
+        if not adapter:
+            return f"{channel} is not available in this app"
+        st = adapter.status()
+        if st.get("dry_run"):
+            return ""
+        if not st.get("connected"):
+            if channel == "signal" and not st.get("enabled"):
+                return "Signal is not connected yet. Connect it under Contacts → Connect Signal."
+            return f"{channel.capitalize()} is not connected right now."
+        return ""
+
+    async def import_signal_contacts(self) -> dict[str, int]:
+        """Add every named Signal contact as a contact here (reply mode Off, so nobody gets automatic replies)."""
+        from channels.signal_setup import contact_name
+
+        adapter = self._adapters.get("signal")
+        if not adapter or not adapter.status().get("connected"):
+            raise RuntimeError("Signal is not connected")
+        own = str(getattr(adapter, "phone", "") or "")
+        added = updated = skipped = 0
+        for c in await adapter.list_contacts():  # type: ignore[attr-defined]
+            ext = str(c.get("number") or c.get("uuid") or "").strip()
+            if not ext or ext == own or c.get("isBlocked") or c.get("isHidden") or c.get("unregistered"):
+                skipped += 1
+                continue
+            name = contact_name(c)
+            if not name:
+                skipped += 1
+                continue
+            existed = self.db.has_contact_identity("signal", ext)
+            self.db.upsert_contact(channel="signal", external_id=ext, name=name, default_reply_mode="off", merge_by_name=False)
+            if existed:
+                updated += 1
+            else:
+                added += 1
+        if added or updated:
+            await self.bus.publish("contact_updated", {"imported": added})
+        log.info("Signal contacts imported: %d new, %d updated, %d skipped", added, updated, skipped)
+        return {"added": added, "updated": updated, "skipped": skipped}
 
     # ── Draft Approval Execution ───────────────────────────────────
 

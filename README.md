@@ -89,7 +89,8 @@ outside the program folder.
   own chat, with the result optionally sent to you on Telegram, Signal or WhatsApp (*Settings → Scheduled*).
 - **MCP server (opt-in):** let Claude Code, Codex, OpenCode and other agents use Blob Assistant's desktop, Blender,
   image and browser tools (*Settings → Add-ons → MCP server* shows the command or config for each).
-- **Messaging channels (optional):** Signal, WhatsApp and Telegram.
+- **Messaging channels (optional):** Signal, WhatsApp and Telegram. Signal connects from *Contacts → Connect Signal*
+  with a QR code, and your Signal contacts come over by themselves (all on *Off* until you choose).
 - **Voice (add-on):** spoken replies with Piper (small, CPU only; the voice for a language downloads the first time it
   speaks) and voice input with faster-whisper. GPU voices such as Chatterbox are used automatically if you install
   them yourself.

@@ -1136,6 +1136,7 @@ async function openSideChat() {
   }
   $("side-chat-panel").classList.remove("hidden");
   $("resizer-side")?.classList.remove("hidden");
+  $("btn-side-chat")?.classList.add("active");
   try {
     const res = await api(`/api/personas/age/sessions/${encodeURIComponent(sid)}/side`, { method: "POST" });
     state.sideChat = { parentId: sid, sessionId: res.session.id, busy: false, pending: [], uploading: 0 };
@@ -1157,6 +1158,7 @@ function syncSideChat() {
 function closeSideChat() {
   $("side-chat-panel").classList.add("hidden");
   $("resizer-side")?.classList.add("hidden");
+  $("btn-side-chat")?.classList.remove("active");
   state.sideChat = null;
   renderSideAttach();
 }
@@ -4560,6 +4562,8 @@ function handleLiveEvent(evt) {
     loadContacts();
   } else if (type === "contact_updated") {
     loadContacts();
+  } else if (type === "channels_updated") {
+    refreshInboxChannels();
   } else if (type === "draft_created" || type === "draft_resolved") {
     loadDrafts();
   } else if (type === "approval_required") {
@@ -7032,7 +7036,18 @@ function renderSidebarContacts() {
     el.appendChild(emptyBtn);
     return;
   }
-  for (const c of state.contacts) {
+  const SB_MAX = 8;
+  const busy = state.contacts.filter((c) => (c.message_count || 0) > 0 || (c.reply_mode && c.reply_mode !== "off") || c.id === state.selectedContactId);
+  const shown = busy.slice(0, SB_MAX);
+  let allBtn = null;
+  if (!shown.length || state.contacts.length > shown.length) {
+    allBtn = document.createElement("button");
+    allBtn.className = "sb-contact-row sb-contact-all";
+    allBtn.innerHTML = `<span class="muted small">${escapeHtml(window.t("all_contacts").replace("{n}", state.contacts.length))} →</span>`;
+    allBtn.onclick = () => switchView("inbox");
+    if (!shown.length) { el.appendChild(allBtn); return; }
+  }
+  for (const c of shown) {
     const btn = document.createElement("button");
     const isSel = state.activeView === "inbox" && state.selectedContactId === c.id;
     btn.className = `sb-contact-row ${isSel ? "active" : ""}`;
@@ -7052,6 +7067,7 @@ function renderSidebarContacts() {
     };
     el.appendChild(btn);
   }
+  if (allBtn) el.appendChild(allBtn);
 }
 
 function renderContactsList() {
@@ -7062,7 +7078,15 @@ function renderContactsList() {
     el.innerHTML = `<div class="muted small" style="padding:12px;">${escapeHtml(window.t("inbox_empty_contacts"))}</div>`;
     return;
   }
-  for (const c of state.contacts) {
+  const q = ($("contacts-search")?.value || "").trim().toLocaleLowerCase();
+  const list = q
+    ? state.contacts.filter((c) => (c.name || "").toLocaleLowerCase().includes(q) || (c.identities || []).some((i) => (i.external_id || "").includes(q)))
+    : state.contacts;
+  if (!list.length) {
+    el.innerHTML = `<div class="muted small" style="padding:12px;">${escapeHtml(window.t("contacts_no_match"))}</div>`;
+    return;
+  }
+  for (const c of list) {
     const row = document.createElement("div");
     row.className = `contact-row ${state.selectedContactId === c.id ? "active" : ""}`;
     const chans = [...new Set((c.identities || []).map((i) => i.channel))];
@@ -7130,11 +7154,27 @@ async function renderContactDetail(contact, fetchMsgs = true) {
       await loadContacts();
       await selectContact(contact.id);
     };
-    $("inbox-reply-send").onclick = async () => {
-      const val = $("inbox-reply-input").value.trim();
-      if (!val) return;
-      $("inbox-reply-input").value = "";
-      await api(`/api/contacts/${contact.id}/send`, { method: "POST", body: { text: val } });
+    const sendInbox = async () => {
+      const input = $("inbox-reply-input");
+      const btn = $("inbox-reply-send");
+      const val = input.value.trim();
+      if (!val || btn.disabled) return;
+      btn.disabled = true;
+      input.value = "";
+      try {
+        await api(`/api/contacts/${contact.id}/send`, { method: "POST", body: { text: val } });
+      } catch (err) {
+        input.value = val;
+        uiToast(err.message || String(err), "error", 6000);
+        if (err.status === 409 && /signal/i.test(err.message || "")) refreshInboxChannels();
+      } finally {
+        btn.disabled = false;
+        input.focus();
+      }
+    };
+    $("inbox-reply-send").onclick = sendInbox;
+    $("inbox-reply-input").onkeydown = (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendInbox(); }
     };
     const msgs = await api(`/api/contacts/${contact.id}/messages`);
     const list = $("inbox-msgs");
@@ -8234,6 +8274,7 @@ async function resolveSecretPrompt(cancelled = false) {
 }
 
 function switchView(viewName) {
+  if (viewName === "inbox") setTimeout(refreshInboxChannels, 0);
   state.activeView = viewName;
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
   $(`view-${viewName}`)?.classList.add("active");
@@ -9108,6 +9149,22 @@ function bindStaticEvents() {
   $("new-fact-input").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); submitNewFact(); } };
 
   // Contacts
+  $("btn-signal-connect").onclick = () => openSignalModal();
+  $("btn-settings-signal").onclick = () => openSignalModal();
+  $("btn-signal-import").onclick = async () => {
+    const b = $("btn-signal-import");
+    b.disabled = true;
+    try {
+      const r = await api("/api/channels/signal/import-contacts", { method: "POST" });
+      uiToast(window.t("sig_imported").replace("{added}", r.added).replace("{updated}", r.updated), "success", 4000);
+      loadContacts();
+    } catch (err) {
+      uiToast(err.message || String(err), "error");
+    } finally {
+      b.disabled = false;
+    }
+  };
+  $("contacts-search").oninput = () => renderContactsList();
   $("btn-add-contact").onclick = async () => {
     const vals = await uiDialog({
       title: window.t("add_contact"),
@@ -9696,4 +9753,182 @@ function _initScheduleForm() {
       uiToast(err.message || String(err), "error");
     }
   };
+}
+
+/* ── Contacts: channel status strip + Connect Signal dialog ── */
+
+async function refreshInboxChannels() {
+  const strip = $("inbox-channels");
+  if (!strip) return;
+  let sig;
+  try { sig = await api("/api/channels/signal"); } catch (_) { return; }
+  state.signal = sig;
+  const st = sig.status || {};
+  const on = Boolean(st.connected);
+  $("btn-signal-connect").classList.toggle("hidden", on);
+  $("btn-signal-import").classList.toggle("hidden", !on);
+  strip.innerHTML = "";
+  const chip = document.createElement("span");
+  chip.className = `chan-chip ${on ? "ok" : "off"}`;
+  chip.textContent = on
+    ? `🟢 Signal · ${st.account || ""}`
+    : st.enabled ? `🟡 Signal · ${window.t("sig_not_running")}` : `⚪ Signal · ${window.t("sig_not_connected")}`;
+  strip.appendChild(chip);
+  if (!on && st.last_error) {
+    const err = document.createElement("span");
+    err.className = "muted small";
+    err.textContent = st.last_error;
+    strip.appendChild(err);
+  }
+}
+
+let _sigPoll = null;
+
+function _sigMsg(text, kind = "info") {
+  const m = $("sig-msg");
+  m.textContent = text || "";
+  m.className = `small sig-msg ${kind}${text ? "" : " hidden"}`;
+}
+
+async function _sigConnect(number) {
+  _sigMsg(window.t("sig_connecting"));
+  $("sig-body").querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    const r = await api("/api/channels/signal/connect", { method: "POST", body: { account: number } });
+    const imp = r.imported || {};
+    _sigMsg(imp.error
+      ? `${window.t("sig_connected")} ${window.t("sig_import_failed")}: ${imp.error}`
+      : `${window.t("sig_connected")} ${window.t("sig_imported").replace("{added}", imp.added || 0).replace("{updated}", imp.updated || 0)}`, "ok");
+    loadContacts();
+    refreshInboxChannels();
+    renderSignalModal(r);
+  } catch (err) {
+    _sigMsg(err.message || String(err), "error");
+    $("sig-body").querySelectorAll("button").forEach((b) => (b.disabled = false));
+  }
+}
+
+function renderSignalModal(sig) {
+  const body = $("sig-body");
+  body.innerHTML = "";
+  const st = sig.status || {};
+  if (!sig.cli_installed) {
+    body.innerHTML = `<div class="small">${escapeHtml(window.t("sig_no_cli"))}</div>`;
+    return;
+  }
+  if (st.connected) {
+    const row = document.createElement("div");
+    row.className = "sig-row";
+    row.innerHTML = `<span>🟢 <strong></strong></span><button class="btn-ghost small danger"></button>`;
+    row.querySelector("strong").textContent = `${window.t("sig_connected_as")} ${st.account}`;
+    const b = row.querySelector("button");
+    b.textContent = window.t("sig_disconnect");
+    b.onclick = async () => {
+      const r = await api("/api/channels/signal/disconnect", { method: "POST" });
+      refreshInboxChannels();
+      renderSignalModal(r);
+    };
+    body.appendChild(row);
+    return;
+  }
+  const accounts = sig.accounts || [];
+  if (accounts.length) {
+    const h = document.createElement("div");
+    h.className = "small sig-h";
+    h.textContent = window.t("sig_found");
+    body.appendChild(h);
+    for (const num of accounts) {
+      const row = document.createElement("div");
+      row.className = "sig-row";
+      row.innerHTML = `<span class="mono"></span><button class="btn-primary small"></button>`;
+      row.querySelector("span").textContent = num;
+      const b = row.querySelector("button");
+      b.textContent = window.t("sig_use");
+      b.onclick = () => _sigConnect(num);
+      body.appendChild(row);
+    }
+  }
+  for (const num of sig.stale_accounts || []) {
+    const warn = document.createElement("div");
+    warn.className = "small sig-msg error";
+    warn.textContent = window.t("sig_stale").replace("{num}", num);
+    body.appendChild(warn);
+  }
+  const h2 = document.createElement("div");
+  h2.className = "small sig-h";
+  h2.textContent = accounts.length ? window.t("sig_or_link") : window.t("sig_link_intro");
+  body.appendChild(h2);
+  const link = sig.link || {};
+  if (link.status === "waiting" && link.uri) {
+    const box = document.createElement("div");
+    box.className = "sig-qr-wrap";
+    box.innerHTML = `${link.qr_svg ? `<div class="sig-qr">${link.qr_svg}</div>` : ""}<ol class="small sig-steps"></ol>`;
+    const ol = box.querySelector("ol");
+    for (const k of ["sig_step1", "sig_step2", "sig_step3"]) {
+      const li = document.createElement("li");
+      li.textContent = window.t(k);
+      ol.appendChild(li);
+    }
+    if (!link.qr_svg) {
+      const code = document.createElement("code");
+      code.className = "sig-uri";
+      code.textContent = link.uri;
+      box.appendChild(code);
+    }
+    body.appendChild(box);
+    const cancel = document.createElement("button");
+    cancel.className = "btn-ghost small";
+    cancel.textContent = window.t("cancel");
+    cancel.onclick = async () => { await api("/api/channels/signal/link", { method: "DELETE" }); openSignalModal(); };
+    body.appendChild(cancel);
+    _sigStartPoll();
+    return;
+  }
+  if (link.status === "error") _sigMsg(`${window.t("sig_link_failed")}: ${link.error || ""}`, "error");
+  const b = document.createElement("button");
+  b.className = accounts.length ? "btn-ghost small" : "btn-primary small";
+  b.textContent = window.t("sig_link_btn");
+  b.onclick = async () => {
+    b.disabled = true;
+    _sigMsg(window.t("sig_link_starting"));
+    try {
+      const r = await api("/api/channels/signal/link", { method: "POST" });
+      _sigMsg("");
+      renderSignalModal(r);
+    } catch (err) {
+      _sigMsg(err.message || String(err), "error");
+      b.disabled = false;
+    }
+  };
+  body.appendChild(b);
+}
+
+function _sigStartPoll() {
+  if (_sigPoll) return;
+  _sigPoll = setInterval(async () => {
+    if ($("signal-modal").classList.contains("hidden")) { clearInterval(_sigPoll); _sigPoll = null; return; }
+    let r;
+    try { r = await api("/api/channels/signal"); } catch (_) { return; }
+    const ls = (r.link || {}).status;
+    if (ls === "done" && r.link.number) {
+      clearInterval(_sigPoll); _sigPoll = null;
+      _sigConnect(r.link.number);
+    } else if (ls !== "waiting") {
+      clearInterval(_sigPoll); _sigPoll = null;
+      renderSignalModal(r);
+    }
+  }, 2000);
+}
+
+async function openSignalModal() {
+  const modal = $("signal-modal");
+  modal.classList.remove("hidden");
+  _sigMsg("");
+  $("sig-close").onclick = () => modal.classList.add("hidden");
+  modal.onclick = (e) => { if (e.target === modal) modal.classList.add("hidden"); };
+  try {
+    renderSignalModal(await api("/api/channels/signal"));
+  } catch (err) {
+    _sigMsg(err.message || String(err), "error");
+  }
 }

@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -44,7 +43,10 @@ class SignalAdapter(ChannelAdapter):
     name = "signal"
 
     def __init__(self) -> None:
-        self.phone = settings.env("SIGNAL_PHONE", "").strip()
+        # The account set up in Settings (channels.signal.account) or, as before, SIGNAL_PHONE in the env file
+        self.phone = (str(settings.get("channels.signal.account", "") or "") or settings.env("SIGNAL_PHONE", "")).strip()
+        self.last_error = ""
+        self._log_path: Path | str = ""
         self.cli_bin = Path(settings.get("channels.signal.signal_cli_bin", "~/.signal-cli/bin/signal-cli")).expanduser()
         self.host = settings.get("channels.signal.daemon_host", "127.0.0.1")
         self.port = int(settings.get("channels.signal.daemon_port", 7583))
@@ -67,39 +69,62 @@ class SignalAdapter(ChannelAdapter):
             "enabled": bool(settings.get("channels.signal.enabled", False) and self.phone),
             "connected": self._connected,
             "phone_configured": bool(self.phone),
+            "account": self.phone,
+            "cli_installed": self.cli_bin.exists(),
+            "last_error": self.last_error,
             "dry_run": self.dry_run,
         }
 
+    async def connect(self, account: str, on_inbound: InboundHandler | None = None) -> bool:
+        """(Re)start with `account` while the app runs (Settings → Connect Signal)."""
+        await self.stop()
+        self.phone = account.strip()
+        self.cli_bin = Path(settings.get("channels.signal.signal_cli_bin", "~/.signal-cli/bin/signal-cli")).expanduser()
+        return await self.start(on_inbound or self._on_inbound)  # type: ignore[arg-type]
+
     async def start(self, on_inbound: InboundHandler) -> bool:
         self._on_inbound = on_inbound
+        self.last_error = ""
         if not settings.get("channels.signal.enabled", False) or not self.phone:
             return False
         if not self.cli_bin.exists():
             log.warning("signal-cli binary not found at %s", self.cli_bin)
+            self.last_error = f"signal-cli not found at {self.cli_bin}"
+            return False
+        from channels.signal_setup import account_registered
+
+        if not account_registered(self.phone):
+            self.last_error = (
+                f"{self.phone} is no longer linked on this computer (Signal removed this device). "
+                "Link it again: Contacts → Connect Signal → Show QR code."
+            )
+            log.warning("Signal account %s is not registered in signal-cli", self.phone)
             return False
 
         # Start daemon only if TCP port isn't already listening
         if not await self._try_connect():
             await self._launch_daemon()
-            for _ in range(30):
+            for _ in range(40):
                 await asyncio.sleep(1.5)
                 if await self._try_connect():
                     break
+                if self._proc and self._proc.returncode is not None:  # signal-cli gave up: show its reason
+                    self.last_error = self._daemon_log_tail() or f"signal-cli stopped (exit {self._proc.returncode})"
+                    log.error("signal-cli daemon exited: %s", self.last_error)
+                    return False
 
         if not self._connected:
             log.error("Signal daemon did not become reachable on %s:%s", self.host, self.port)
+            self.last_error = "signal-cli did not start (is the account still linked or registered?)"
             return False
 
         self._listen_task = asyncio.create_task(self._read_loop())
         return True
 
     async def _launch_daemon(self) -> None:
-        env = os.environ.copy()
-        local_java = Path.home() / ".local/java/jdk-25.0.3+9-jre"
-        if (local_java / "bin/java").exists():
-            env["JAVA_HOME"] = str(local_java)
-            env["PATH"] = f"{local_java / 'bin'}:{env.get('PATH', '')}"
-        env["SIGNAL_CLI_OPTS"] = "-Djava.net.preferIPv4Stack=true"
+        from channels.signal_setup import java_env
+
+        env = java_env()
 
         cmd = [
             str(self.cli_bin),
@@ -109,12 +134,27 @@ class SignalAdapter(ChannelAdapter):
             "--no-receive-stdout",
         ]
         log.info("Starting signal-cli daemon on %s:%s", self.host, self.port)
-        self._proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            env=env,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        self._log_path = settings.data_path("logs", "signal-cli.log")
+        logf = open(self._log_path, "ab")  # noqa: SIM115 — handed to the child process
+        try:
+            logf.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
+            logf.flush()
+            self._proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                env=env,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=logf,
+            )
+        finally:
+            logf.close()
+
+    def _daemon_log_tail(self) -> str:
+        try:
+            text = Path(self._log_path).read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            return ""
+        lines = [ln.strip() for ln in text.split("--- start")[-1].splitlines()[1:] if ln.strip()]
+        return " · ".join(lines[-2:])[:300]
 
     async def _try_connect(self) -> bool:
         try:
@@ -244,15 +284,37 @@ class SignalAdapter(ChannelAdapter):
                 image = p
         return audio, image
 
+    async def _rpc(self, method: str, params: dict[str, Any] | None = None, timeout: float = 20.0) -> dict[str, Any]:
+        if not self._connected or not self._writer:
+            raise ConnectionError("Signal is not connected")
+        self._rpc_id += 1
+        rid = self._rpc_id
+        req = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending_rpc[rid] = fut
+        try:
+            self._writer.write((json.dumps(req) + "\n").encode("utf-8"))
+            await self._writer.drain()
+            return await asyncio.wait_for(fut, timeout=timeout)
+        finally:
+            self._pending_rpc.pop(rid, None)
+
+    async def list_contacts(self) -> list[dict[str, Any]]:
+        """Your Signal contacts (synced from the phone when Blob Assistant is a linked device)."""
+        resp = await self._rpc("listContacts", {}, timeout=60.0)
+        if "error" in resp:
+            raise RuntimeError(str((resp.get("error") or {}).get("message") or resp["error"]))
+        res = resp.get("result")
+        return res if isinstance(res, list) else []
+
     async def send(self, msg: OutboundMessage) -> bool:
         if self.dry_run:
             log.info("[Signal DRY-RUN] -> %s: %s", msg.target_external_id, msg.text[:80])
             return True
         if not self._connected or not self._writer:
+            self.last_error = "Signal is not connected"
             return False
 
-        self._rpc_id += 1
-        rid = self._rpc_id
         params: dict[str, Any] = {"message": msg.text or ""}
         if msg.target_external_id == self.phone:
             params["noteToSelf"] = True
@@ -260,28 +322,39 @@ class SignalAdapter(ChannelAdapter):
             params["recipient"] = [msg.target_external_id]
         if msg.attachment_path and msg.attachment_path.exists():
             params["attachments"] = [str(msg.attachment_path)]
-
-        req = {"jsonrpc": "2.0", "id": rid, "method": "send", "params": params}
-        fut: asyncio.Future = asyncio.get_running_loop().create_future()
-        self._pending_rpc[rid] = fut
         try:
-            self._writer.write((json.dumps(req) + "\n").encode("utf-8"))
-            await self._writer.drain()
-            resp = await asyncio.wait_for(fut, timeout=20.0)
-            return "error" not in resp
+            resp = await self._rpc("send", params)
         except Exception as exc:
-            self._pending_rpc.pop(rid, None)
             log.error("Signal send failed: %s", exc)
+            self.last_error = f"send failed: {exc or type(exc).__name__}"
             return False
+        if "error" in resp:
+            err = resp.get("error") or {}
+            self.last_error = str(err.get("message") if isinstance(err, dict) else err)[:300]
+            log.warning("Signal send rejected: %s", self.last_error)
+            return False
+        self.last_error = ""
+        return True
 
     async def stop(self) -> None:
         self._connected = False
         if self._listen_task:
             self._listen_task.cancel()
+            self._listen_task = None
         if self._writer:
             try:
                 self._writer.close()
             except Exception:
                 pass
+        self._writer = None
+        self._reader = None
         if self._proc and self._proc.returncode is None:
             self._proc.terminate()
+            try:
+                await asyncio.wait_for(self._proc.wait(), timeout=10)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+        self._proc = None

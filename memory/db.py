@@ -1093,6 +1093,7 @@ class MemoryDB:
         role: str = "user",
         default_reply_mode: str = "off",
         lang: str = "",
+        merge_by_name: bool = True,
     ) -> dict[str, Any]:
         """Find or create a unified contact for (channel, external_id)."""
         ext = external_id.strip()
@@ -1127,7 +1128,7 @@ class MemoryDB:
                 ).fetchone()
                 if same_phone:
                     cid = same_phone["contact_id"]
-            if cid is None and name:
+            if cid is None and name and merge_by_name:
                 same_name = self._conn.execute(
                     "SELECT id FROM contacts WHERE lower(name)=lower(?)",
                     (name.strip(),),
@@ -1155,6 +1156,13 @@ class MemoryDB:
             )
             self._conn.commit()
             return self.get_contact(cid)  # type: ignore[return-value]
+
+    def has_contact_identity(self, channel: str, external_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM contact_identities WHERE channel=? AND external_id=?", (channel, external_id.strip())
+            ).fetchone()
+        return row is not None
 
     def link_contact_identity(self, contact_id: str, channel: str, external_id: str, display_name: str = "") -> bool:
         with self._lock:

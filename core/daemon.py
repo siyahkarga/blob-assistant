@@ -15,6 +15,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import signal
@@ -1108,6 +1109,10 @@ class LocalEnterPayload(BaseModel):
 
 class LockModePayload(BaseModel):
     enabled: bool
+
+
+class SignalConnectPayload(BaseModel):
+    account: str
 
 
 class MCPServerPayload(BaseModel):
@@ -3252,11 +3257,18 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         chosen = next((i for i in idents if i["channel"] == payload.channel), None) if payload.channel else (idents[0] if idents else None)
         if not chosen:
             raise HTTPException(status_code=400, detail="Kişiye bağlı kanal yok.")
+        problem = rt.channels.send_problem(chosen["channel"])
+        if problem:
+            raise HTTPException(status_code=409, detail=problem)
         ok = await rt.channels.send_outbound(
             OutboundMessage(channel=chosen["channel"], target_external_id=chosen["external_id"], text=payload.text),
             contact_id=cid,
             sender_role="owner",
         )
+        if not ok:
+            ad = rt.channels.get_adapter(chosen["channel"])
+            why = (ad.status().get("last_error") if ad else "") or "the message could not be sent"
+            raise HTTPException(status_code=502, detail=f"Not sent: {why}")
         return {"ok": ok, "channel": chosen["channel"]}
 
     @app.post("/api/contacts/{cid}/profile/refresh")
@@ -3430,6 +3442,77 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         body = await request.json()
         ok = await rt.whatsapp_adapter.ingest_webhook(body)
         return {"ok": ok}
+
+    # ── Signal setup: connect an account signal-cli already knows, or link to the phone with a QR code ──
+
+    def _signal_state() -> dict[str, Any]:
+        from channels import signal_setup as ss
+
+        ad = rt.channels.get_adapter("signal")
+        return {
+            "status": ad.status() if ad else {},
+            "cli_installed": ss.cli_installed(),
+            "accounts": [a["number"] for a in ss.account_details() if a["registered"]],
+            "stale_accounts": [a["number"] for a in ss.account_details() if not a["registered"]],
+            "link": ss.link_state(),
+        }
+
+    @app.get("/api/channels/signal")
+    async def signal_state(_sess=Depends(_require_auth)):
+        return _signal_state()
+
+    @app.post("/api/channels/signal/connect")
+    async def signal_connect(payload: SignalConnectPayload, _sess=Depends(_require_auth)):
+        account = re.sub(r"[\s()-]", "", payload.account or "")
+        if not re.fullmatch(r"\+\d{6,15}", account):
+            raise HTTPException(status_code=400, detail="Give the Signal number in international form, e.g. +4917012345678.")
+        ad = rt.channels.get_adapter("signal")
+        if not ad:
+            raise HTTPException(status_code=404, detail="Signal is not available in this app.")
+        settings.set_local("channels.signal.account", account)
+        settings.set_local("channels.signal.enabled", True)
+        ok = await ad.connect(account, rt.channels.handle_inbound)  # type: ignore[attr-defined]
+        if not ok:
+            raise HTTPException(status_code=502, detail=ad.status().get("last_error") or "Signal could not start.")
+        try:
+            imported: dict[str, Any] = await rt.channels.import_signal_contacts()
+        except Exception as exc:
+            imported = {"error": str(exc)}
+        await rt.bus.publish("channels_updated", {"signal": ad.status()})
+        return {**_signal_state(), "imported": imported}
+
+    @app.post("/api/channels/signal/disconnect")
+    async def signal_disconnect(_sess=Depends(_require_auth)):
+        ad = rt.channels.get_adapter("signal")
+        settings.set_local("channels.signal.enabled", False)
+        if ad:
+            await ad.stop()
+        await rt.bus.publish("channels_updated", {"signal": ad.status() if ad else {}})
+        return _signal_state()
+
+    @app.post("/api/channels/signal/link")
+    async def signal_link_start(_sess=Depends(_require_auth)):
+        from channels import signal_setup as ss
+
+        try:
+            await ss.start_link("Blob Assistant")
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _signal_state()
+
+    @app.delete("/api/channels/signal/link")
+    async def signal_link_cancel(_sess=Depends(_require_auth)):
+        from channels import signal_setup as ss
+
+        await ss.cancel_link()
+        return _signal_state()
+
+    @app.post("/api/channels/signal/import-contacts")
+    async def signal_import_contacts(_sess=Depends(_require_auth)):
+        try:
+            return await rt.channels.import_signal_contacts()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/api/channels/whatsapp/qr")
     async def api_whatsapp_qr(_sess=Depends(_require_auth)):
