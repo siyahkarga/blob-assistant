@@ -2391,7 +2391,18 @@ async function openAgentChat(agent, cid, limit = 300) {
   for (const m of tr.messages || []) {
     const div = document.createElement("div");
     div.className = `ag-msg ${m.role}`;
-    if (m.role === "user") {
+    if (m.role === "summary") {
+      // the agent summarised the chat so far when it ran out of room: a small note you can open
+      div.className = "ag-summary";
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = window.t("ag_summary").replace("{agent}", a?.label || "");
+      const body = document.createElement("div");
+      body.className = "ag-summary-text hidden";
+      body.textContent = m.text;
+      b.onclick = () => { body.classList.toggle("hidden"); b.classList.toggle("open"); };
+      div.append(b, body);
+    } else if (m.role === "user") {
       const t = document.createElement("div");
       t.className = "ag-text";
       t.textContent = m.text;

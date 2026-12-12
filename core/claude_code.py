@@ -19,7 +19,19 @@ from pathlib import Path
 from typing import Any
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# Blocks Claude Code or the app adds to your message (not your words)
+_CONTEXT = re.compile(
+    r"<(system-reminder|artifact-view-context|preview-annotation-context|ide_selection|ide_opened_file|ide_diagnostics)"
+    r"\b[^>]*>.*?</\1>",
+    re.S,
+)
+_PASTE_TAG = re.compile(r"</?pasted_content\b[^>]*>")
+_TAG = lambda name: re.compile(rf"<{name}>(.*?)</{name}>", re.S)  # noqa: E731
+_CMD_NAME, _CMD_ARGS, _BASH_IN = _TAG("command-name"), _TAG("command-args"), _TAG("bash-input")
+# Whole messages the system writes in your name: background-task notices, command output, interruptions
+_NOT_YOURS = ("<task-notification", "<local-command", "Caveat:", "<bash-stdout", "<bash-stderr",
+              "<user-prompt-submit-hook", "[Request interrupted", "<cross-session-message", "<side-sessions-event",
+              "<ci-monitor-event", "<teammate-message", "<agent-notification", "<scheduled-task", "<channel-message")
 _HEAD_BYTES = 512 * 1024
 _TAIL_BYTES = 4 * 1024 * 1024
 _cache: dict[str, dict[str, Any]] = {}
@@ -36,10 +48,18 @@ def is_session_id(sid: str) -> bool:
 
 
 def _clean_prompt(text: str) -> str:
-    t = _REMINDER.sub("", text or "").strip()
-    if t.startswith(("<command-", "<local-command", "Caveat:", "<bash-", "<user-prompt-submit-hook")):
+    """Your own words in a user line: "" for lines the system wrote in your name."""
+    t = _CONTEXT.sub("", text or "").strip()
+    if not t or t.startswith(_NOT_YOURS):
         return ""
-    return t
+    if "<command-name>" in t:  # a slash command you typed
+        name = (_CMD_NAME.search(t).group(1) if _CMD_NAME.search(t) else "").strip()
+        args = (_CMD_ARGS.search(t).group(1) if _CMD_ARGS.search(t) else "").strip()
+        return f"{name} {args}".strip()
+    if t.startswith("<bash-input>"):  # a `!` shell command you ran
+        m = _BASH_IN.search(t)
+        return f"! {m.group(1).strip()}" if m else ""
+    return _PASTE_TAG.sub("", t).strip()
 
 
 def _user_text(msg: dict[str, Any]) -> str:
@@ -118,7 +138,8 @@ def _read_meta(path: Path) -> dict[str, Any]:
             meta["cwd"] = obj["cwd"]
         if not meta["started"] and isinstance(obj.get("timestamp"), str):
             meta["started"] = obj["timestamp"]
-        if typ == "user" and not meta["first_prompt"] and not obj.get("isMeta") and not obj.get("isSidechain"):
+        if (typ == "user" and not meta["first_prompt"] and not obj.get("isMeta") and not obj.get("isSidechain")
+                and not obj.get("isCompactSummary")):
             meta["first_prompt"] = _user_text(obj)[:300]
         if meta["cwd"] and meta["first_prompt"] and meta["started"]:
             break
@@ -208,6 +229,13 @@ def transcript(sid: str, limit: int = 300) -> dict[str, Any] | None:
             ts = obj.get("timestamp") or ""
             if typ == "user":
                 if obj.get("isMeta"):
+                    continue
+                if obj.get("isCompactSummary"):
+                    # Claude Code ran out of room and summarised the chat so far: a note, not your message
+                    content = (obj.get("message") or {}).get("content")
+                    text = content if isinstance(content, str) else "\n".join(
+                        b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+                    msgs.append({"role": "summary", "text": (text or "").strip()[:60000], "ts": ts})
                     continue
                 text = _user_text(obj)
                 if not text:

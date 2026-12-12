@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.5
+
+- **Claude Code chats show only your own messages as yours.** When Claude Code runs out of room it summarises the
+  chat and stores that summary as if you had written it; these now appear as a small *summarised here · show* note
+  you can open. Background-task notices, messages from other sessions, app events, command output and
+  interruption notices are no longer shown as your messages; slash commands you typed appear as `/name args` and
+  `!` shell commands as `! command`. Chats are titled from your first real message.
+
 ## 1.3.4
 
 - **Your Claude Code chats, in their own section.** If Claude Code is on this computer, a *Claude Code* section

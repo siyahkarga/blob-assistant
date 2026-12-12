@@ -3180,3 +3180,9 @@ body.hide-thinking .work-thinking-box { display: none !important; }
 .ag-tools { margin-top: 4px; font-size: .72rem; color: #8b93a6; }
 .ag-omitted { align-self: center; font-size: .76rem; color: var(--muted); display: flex; gap: 8px; align-items: center; }
 .ag-loading { padding: 20px; }
+.ag-summary { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 4px 0; }
+.ag-summary > button { width: auto; padding: 3px 12px; border-radius: 999px; background: rgba(255,255,255,.04); border: 1px dashed #343a49; color: #8f98ab; font-size: .72rem; }
+.ag-summary > button::after { content: " ▸"; }
+.ag-summary > button.open::after { content: " ▾"; }
+.ag-summary > button:hover { color: #e5e7eb; }
+.ag-summary-text { max-width: min(92%, 860px); max-height: 46vh; overflow: auto; padding: 10px 14px; border-radius: 10px; background: #151922; border: 1px solid #262b38; color: #aab2c3; font-size: .78rem; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }

@@ -5,7 +5,7 @@ Each agent keeps its chats in its own files. Importing reads the list once (titl
 Blob Assistant; the chats themselves stay where they are and are never changed, copied or moved. Opening one reads
 it from the agent's files at that moment; continuing one opens the agent itself in a terminal.
 
-Only Claude Code for now; another agent is one more entry in AGENTS with its own list/transcript readers.
+Another agent is one more entry in AGENTS with its own readers (core/claude_code.py, core/agent_readers.py).
 """
 
 from __future__ import annotations
@@ -21,35 +21,44 @@ from typing import Any
 
 from core import claude_code
 
+
+def _claude_list() -> list[dict[str, Any]]:
+    return [{"id": x["id"], "title": x["title"], "cwd": x["cwd"], "mtime": x["mtime"]} for x in claude_code.list_sessions()]
+
+
+# label, the command that continues a chat (and its arguments), and the readers
 AGENTS: dict[str, dict[str, Any]] = {
-    "claude_code": {"label": "Claude Code", "exe": "claude"},
+    "claude_code": {"label": "Claude Code", "exe": "claude", "args": lambda cid: ["--resume", cid],
+                    "available": lambda: claude_code.projects_root().is_dir(), "list": _claude_list,
+                    "transcript": claude_code.transcript},
 }
 
 
 def available(agent: str) -> bool:
-    if agent == "claude_code":
-        return claude_code.projects_root().is_dir()
-    return False
+    try:
+        return bool(AGENTS[agent]["available"]())
+    except (KeyError, OSError):
+        return False
 
 
 def list_chats(agent: str) -> list[dict[str, Any]]:
     """[{id, title, cwd, mtime}], newest first."""
-    if agent == "claude_code":
-        items = claude_code.list_sessions()
-        return [{"id": x["id"], "title": x["title"], "cwd": x["cwd"], "mtime": x["mtime"]} for x in items]
-    return []
+    try:
+        items = AGENTS[agent]["list"]()
+    except (KeyError, OSError):
+        return []
+    return sorted(items, key=lambda x: x.get("mtime") or 0, reverse=True)
 
 
 def transcript(agent: str, cid: str, limit: int = 300) -> dict[str, Any] | None:
-    if agent == "claude_code":
-        return claude_code.transcript(cid, limit)
-    return None
+    try:
+        return AGENTS[agent]["transcript"](cid, limit)
+    except (KeyError, OSError):
+        return None
 
 
 def resume_args(agent: str, cid: str) -> list[str]:
-    if agent == "claude_code":
-        return ["--resume", cid]
-    return []
+    return list(AGENTS[agent]["args"](cid)) if agent in AGENTS else []
 
 
 def base_folder(cwd: str) -> str:

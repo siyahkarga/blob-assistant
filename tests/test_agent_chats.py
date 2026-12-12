@@ -47,6 +47,7 @@ SID_B = "22222222-2222-4222-8222-222222222222"
 SID_C = "33333333-3333-4333-8333-333333333333"
 SID_D = "44444444-4444-4444-8444-444444444444"
 SID_E = "55555555-5555-4555-8555-555555555555"
+SID_F = "66666666-6666-4666-8666-666666666666"
 
 
 def _write(folder: str, sid: str, lines: list[dict]) -> Path:
@@ -168,6 +169,34 @@ class ClaudeCodeTests(unittest.TestCase):
         self.assertEqual(opened.call_args[0][1]["id"], SID_A)
         c.delete("/api/agent-chats/claude_code", headers=ORIGIN)
         self.assertEqual(c.post(f"/api/agent-chats/claude_code/{SID_A}/resume", headers=ORIGIN).status_code, 404)
+
+    def test_system_written_lines_are_not_your_messages(self):
+        a = str(self.proj_a)
+        _write("-work-game", SID_F, [
+            {"type": "user", "cwd": a, "message": {"content": "Make the clouds softer"}},
+            {"type": "assistant", "cwd": a, "message": {"id": "r1", "content": [{"type": "text", "text": "On it."}]}},
+            {"type": "user", "cwd": a, "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+             "message": {"content": "This session is being continued from a previous conversation. Summary: clouds."}},
+            {"type": "user", "cwd": a, "message": {"content": "<task-notification><task-id>b1</task-id></task-notification>"}},
+            {"type": "user", "cwd": a, "message": {"content": "<cross-session-message from=\"x\">hi</cross-session-message>"}},
+            {"type": "user", "cwd": a, "message": {"content": "<side-sessions-event>done</side-sessions-event>"}},
+            {"type": "user", "cwd": a, "message": {"content": "[Request interrupted by user]"}},
+            {"type": "user", "cwd": a, "message": {"content": "<command-message>review</command-message>\n"
+                                                               "<command-name>/review</command-name>\n<command-args>fast</command-args>"}},
+            {"type": "user", "cwd": a, "message": {"content": "<bash-input>ls -la</bash-input>"}},
+            {"type": "user", "cwd": a, "message": {"content": "<bash-stdout>file</bash-stdout><bash-stderr></bash-stderr>"}},
+            {"type": "user", "cwd": a, "message": {"content": [{"type": "text", "text":
+                "<artifact-view-context artifact=\"1\">seen</artifact-view-context><pasted_content id=\"7\">log line</pasted_content id=\"7\">\nlook at this"}]}},
+        ])
+        tr = cc.transcript(SID_F)
+        self.assertEqual([(m["role"], m["text"]) for m in tr["messages"] if m["role"] != "assistant"], [
+            ("user", "Make the clouds softer"),
+            ("summary", "This session is being continued from a previous conversation. Summary: clouds."),
+            ("user", "/review fast"),
+            ("user", "! ls -la"),
+            ("user", "log line\nlook at this"),
+        ])
+        self.assertEqual(next(x for x in cc.list_sessions() if x["id"] == SID_F)["first_prompt"], "Make the clouds softer")
 
     def test_terminal_command_on_linux(self):
         item = {"id": SID_A, "cwd": str(self.proj_a)}
