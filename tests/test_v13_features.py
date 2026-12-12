@@ -702,14 +702,36 @@ class AppTests(unittest.TestCase):
         for s in ("Yeni Zelanda ekonomisi nasıl?", "Selam nasılsın", "Hava güzel bugün", "Tell me more about tech"):
             self.assertFalse(sch.is_recipient_stop_text(s), f"Should NOT detect stop: {s!r}")
 
-        # 2. Language detection + localized cadence footer + format rules
+        # 2. Language detection (never trips on English 'her') + recipient-first language resolution + UI lang sync
         self.assertEqual(sch.detect_message_lang("Yeni Zelanda ile ilgili önemli haberleri yolla"), "tr")
+        self.assertEqual(sch.detect_message_lang("Tell her the latest updates from New Zealand today."), "en")
         ftr_tr = sch.contact_stop_footer("every 15s", lang="tr", channel="signal")
         self.assertIn("Her 15 saniyede bir", ftr_tr)
         self.assertIn("DURDUR", ftr_tr)
         self.assertIn("🛑", ftr_tr)
         self.assertIn("📰", sch.format_prompt_rules("news"))
         self.assertIn("Auto-select", sch.format_prompt_rules("auto"))
+
+        # Recipient language priority: recipient's own messages > stored lang > sent text > UI language
+        self.assertEqual(c.post("/api/system/ui-lang", json={"lang": "en"}, headers=ORIGIN).json()["lang"], "en")
+        en_person = c.post("/api/contacts", json={"name": "English Friend", "channel": "signal", "external_id": "+491700000095"}, headers=ORIGIN).json()
+        # Even if contact had stale lang="tr", their own English messages win!
+        rt.db.update_contact(en_person["id"], lang="tr")
+        rt.db.add_message(scope=rt.db.contact_scope(en_person["id"]), channel="signal", sender_role="contact", sender_name="English Friend", content="Hey! Thanks for sharing the updates with me.")
+        self.assertEqual(
+            sch.resolve_recipient_lang(rt.db, rt.db.get_contact(en_person["id"]), prompt_text="Yeni Zelanda haberleri yolla", ui_lang="en"),
+            "en",
+        )
+        # Brand-new contact with no replies + ambiguous text falls back to user's active UI language
+        fresh_person = c.post("/api/contacts", json={"name": "Fresh Contact", "channel": "signal", "external_id": "+491700000096"}, headers=ORIGIN).json()
+        self.assertEqual(c.post("/api/system/ui-lang", json={"lang": "de"}, headers=ORIGIN).json()["lang"], "de")
+        self.assertEqual(
+            sch.resolve_recipient_lang(rt.db, rt.db.get_contact(fresh_person["id"]), sent_text="12345", ui_lang=rt.scheduler._ui_lang()),
+            "de",
+        )
+        self.assertEqual(c.post("/api/system/ui-lang", json={"lang": "en"}, headers=ORIGIN).json()["lang"], "en")
+        c.delete(f"/api/contacts/{en_person['id']}", headers=ORIGIN)
+        c.delete(f"/api/contacts/{fresh_person['id']}", headers=ORIGIN)
 
         # 3. Signal reaction event parsing + reaction-only envelope ignored by _parse_envelope
         ad = SignalAdapter()

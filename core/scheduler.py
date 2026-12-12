@@ -188,19 +188,20 @@ _LANG_NAMES = {
     "zh": "Chinese",
 }
 
-_TR_HINT_RE = re.compile(
-    r"[ğüşöçıİĞÜŞÖÇ]|\b(haber|haberler|haberleri|yolla|gonder|selam|merhaba|nasil|her|durdur|sus|artik|yeter|"
-    r"konusmayi|lutfen|yeni|onemli|ilgili|hava|durumu|bugun|yarin|saat|saniye|dakika|hayir|evet|tamam|yazma|mesaj)\b",
-    re.I,
+_IT_WORDS_RE = re.compile(r"\b(ciao|grazie|notizie|meteo|ferma|oggi|domani|messaggio|buongiorno|buonasera)\b", re.I)
+_PT_WORDS_RE = re.compile(r"\b(olá|obrigado|obrigada|notícias|parar|amanhã|hoje|bom\s+dia|boa\s+noite|você)\b", re.I)
+_EXPLICIT_LANG_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("en", re.compile(r"\b(?:in\s+english|speak\s+english|ingilizce(?:\s+olarak|\s+yaz|\s+gönder|\s+gonder|\s+yolla|\s+özetle|\s+ozetle)?)\b", re.I)),
+    ("tr", re.compile(r"\b(?:in\s+turkish|türkçe(?:\s+olarak|\s+yaz|\s+gönder|\s+yolla|\s+özetle)?|turkce(?:\s+olarak|\s+yaz|\s+gonder|\s+yolla|\s+ozetle)?)\b", re.I)),
+    ("de", re.compile(r"\b(?:in\s+german|auf\s+deutsch|almanca)\b", re.I)),
+    ("es", re.compile(r"\b(?:in\s+spanish|en\s+español|en\s+espanol|ispanyolca)\b", re.I)),
+    ("fr", re.compile(r"\b(?:in\s+french|en\s+français|en\s+francais|fransızca|fransizca)\b", re.I)),
+    ("it", re.compile(r"\b(?:in\s+italian|in\s+italiano|italyanca)\b", re.I)),
+    ("pt", re.compile(r"\b(?:in\s+portuguese|em\s+português|em\s+portugues|portekizce)\b", re.I)),
+    ("ru", re.compile(r"\b(?:in\s+russian|по-русски|rusça|rusca)\b", re.I)),
+    ("ja", re.compile(r"\b(?:in\s+japanese|日本語で|japonca)\b", re.I)),
+    ("zh", re.compile(r"\b(?:in\s+chinese|用中文|çince|cince)\b", re.I)),
 )
-_DE_HINT_RE = re.compile(r"[äöüßÄÖÜ]|\b(nachrichten|wetter|jeden|bitte|stopp|nicht|heute|morgen|stunde)\b", re.I)
-_ES_HINT_RE = re.compile(r"[ñáéíóú¿¡]|\b(noticias|clima|tiempo|cada|por\s+favor|parar|detener|hola|hoy|mañana)\b", re.I)
-_FR_HINT_RE = re.compile(r"[àâçéèêëîïôùûüÿœ]|\b(nouvelles|météo|chaque|bonjour|arrêter|merci|aujourd'hui)\b", re.I)
-_IT_HINT_RE = re.compile(r"\b(notizie|meteo|ogni|ciao|ferma|grazie|oggi|domani|messaggio)\b", re.I)
-_PT_HINT_RE = re.compile(r"[ãõçáéíóúâêô]|\b(notícias|tempo|cada|olá|parar|obrigado|hoje|amanhã)\b", re.I)
-_RU_HINT_RE = re.compile(r"[а-яА-ЯёЁ]")
-_JA_HINT_RE = re.compile(r"[\u3040-\u30ff]")
-_ZH_HINT_RE = re.compile(r"[\u4e00-\u9fff]")
 
 _STOP_EXACT = frozenset({
     "stop", "unsubscribe", "cancel", "optout", "opt out", "mute", "quiet", "enough", "end",
@@ -256,32 +257,78 @@ def is_repeating(schedule: str) -> bool:
     return not bool(_ONCE_RE.match((schedule or "").strip()))
 
 
-def detect_message_lang(text: str, fallback: str = "en") -> str:
+def _norm_lang_code(code: str | None) -> str:
+    c = (code or "").strip().lower().split("-")[0][:2]
+    return c if c in _LANG_NAMES else ""
+
+
+def explicit_lang_request(text: str) -> str:
     s = (text or "").strip()
-    fb = (fallback or "en").strip().lower()[:2]
-    if fb not in _LANG_NAMES:
-        fb = "en"
+    if not s:
+        return ""
+    for code, pat in _EXPLICIT_LANG_PATTERNS:
+        if pat.search(s):
+            return code
+    return ""
+
+
+def detect_message_lang(text: str, fallback: str = "en") -> str:
+    """Detect language reliably via voice.language.detect_language (never trips on English 'her' etc.)."""
+    from voice.language import detect_language as _vdetect
+
+    fb = _norm_lang_code(fallback) if fallback else ""
+    s = (text or "").strip()
     if not s:
         return fb
-    if _JA_HINT_RE.search(s):
-        return "ja"
-    if _ZH_HINT_RE.search(s):
-        return "zh"
-    if _RU_HINT_RE.search(s):
-        return "ru"
-    if _TR_HINT_RE.search(s):
-        return "tr"
-    if _DE_HINT_RE.search(s):
-        return "de"
-    if _ES_HINT_RE.search(s):
-        return "es"
-    if _FR_HINT_RE.search(s):
-        return "fr"
-    if _PT_HINT_RE.search(s):
+    code = _norm_lang_code(_vdetect(s, fallback="und"))
+    if code:
+        return code
+    if _PT_WORDS_RE.search(s):
         return "pt"
-    if _IT_HINT_RE.search(s):
+    if _IT_WORDS_RE.search(s):
         return "it"
     return fb
+
+
+def resolve_recipient_lang(
+    db: Any,
+    contact: dict[str, Any] | None,
+    *,
+    sent_text: str = "",
+    prompt_text: str = "",
+    ui_lang: str = "en",
+) -> str:
+    """Resolve the best language for a recipient:
+    1. Recipient's own incoming messages in chat history (what language they actually speak!)
+    2. Contact's stored `lang` (when previously detected from them)
+    3. The actual message text being sent (or prompt text)
+    4. The user's active UI language (`ui_lang`, default 'en')
+    """
+    ui_fb = _norm_lang_code(ui_lang) or "en"
+    if db and contact and contact.get("id"):
+        recent = db.get_recent_messages(db.contact_scope(contact["id"]), limit=20)
+        their_texts = [
+            (m.get("content") or "").strip()
+            for m in recent
+            if m.get("sender_role") == "contact" and (m.get("content") or "").strip() not in ("", "(medya)", "(media)")
+        ]
+        if their_texts:
+            sample = "\n".join(their_texts[-8:])[:800]
+            heard = detect_message_lang(sample, fallback="")
+            if heard:
+                return heard
+    stored = _norm_lang_code((contact or {}).get("lang"))
+    if stored:
+        return stored
+    if sent_text:
+        d = detect_message_lang(sent_text, fallback="")
+        if d:
+            return d
+    if prompt_text:
+        d = detect_message_lang(prompt_text, fallback="")
+        if d:
+            return d
+    return ui_fb
 
 
 def _norm_stop_text(text: str) -> str:
@@ -573,20 +620,28 @@ class Scheduler:
             return True
         return False
 
+    def _ui_lang(self) -> str:
+        kv = ""
+        try:
+            kv = str(self.rt.db.get_kv("ui_language", "") or "")
+        except Exception:
+            pass
+        return _norm_lang_code(kv) or _norm_lang_code(str(self.rt_setting("app.language", "en") or "en")) or "en"
+
     def _build_contact_context(self, task: dict[str, Any]) -> tuple[str, str, str]:
-        """Return (who, detected_lang, recent_conversation_block) for an AI contact task."""
+        """Return (who, target_lang, recent_conversation_block) for an AI contact task."""
         db = self.rt.db
         names: list[str] = []
-        contact_lang = ""
+        primary_contact: dict[str, Any] | None = None
         conv_blocks: list[str] = []
         prev_run_ts = float(task.get("last_run_ts") or 0)
         for cid in message_targets(task):
             c = db.get_contact(cid)
             if not c:
                 continue
+            if primary_contact is None:
+                primary_contact = c
             names.append(c["name"])
-            if not contact_lang and c.get("lang"):
-                contact_lang = str(c["lang"])
             recent = db.get_recent_messages(db.contact_scope(cid), limit=8)
             if not recent:
                 continue
@@ -614,8 +669,13 @@ class Scheduler:
                 hdr = f"Recent conversation with {c['name']}" + (" (RECIPIENT REPLIED — READ CAREFULLY!)" if has_new_reply else "")
                 conv_blocks.append(f"[{hdr}:\n" + "\n".join(lines) + "\n]")
         who = ", ".join(names) or "contact"
-        ui_lang = str(self.rt_setting("app.language", "en") or "en")
-        lang = detect_message_lang(task.get("prompt") or "", fallback=contact_lang or ui_lang)
+        ui_lang = self._ui_lang()
+        prompt = task.get("prompt") or ""
+        # Language priority: explicit language request in prompt > recipient's own language > prompt language > UI language
+        lang = (
+            explicit_lang_request(prompt)
+            or resolve_recipient_lang(db, primary_contact, prompt_text=prompt, ui_lang=ui_lang)
+        )
         return who, lang, "\n".join(conv_blocks)
 
     async def _ensure_session(self, task: dict[str, Any]) -> str:
@@ -781,7 +841,7 @@ class Scheduler:
         ids = message_targets(task)
         sent, problems = 0, []
         show_footer = bool(append_footer and task.get("allow_stop", True) and is_repeating(task.get("schedule") or ""))
-        ui_lang = str(self.rt_setting("app.language", "en") or "en")
+        ui_lang = self._ui_lang()
         task_id = str(task.get("id") or "")
         for cid in ids:
             contact = self.rt.db.get_contact(cid)
@@ -794,7 +854,8 @@ class Scheduler:
                 problems.append(f"{contact['name']}: {why}")
                 continue
             body = str(task.get("prompt") or "")
-            msg_lang = detect_message_lang(body, fallback=str(contact.get("lang") or ui_lang))
+            # Footer & Stop button strictly follow the recipient's own language (falling back to sent message -> UI language)
+            msg_lang = resolve_recipient_lang(self.rt.db, contact, sent_text=body, ui_lang=ui_lang)
             is_tg_bot = ident["channel"] == "telegram" and not str(ident["external_id"]).startswith("tg:")
             text = body
             buttons: list[dict[str, str]] = []

@@ -1001,6 +1001,7 @@ async function handleAuthSubmit() {
 
 async function enterApp() {
   $("app-shell").classList.remove("hidden");
+  api("/api/system/ui-lang", { method: "POST", body: { lang: window.getUiLang ? window.getUiLang() : "en" } }).catch(() => {});
   const savedLang = localStorage.getItem("my_assistant_language") || "auto";
   if ($("global-language") && [...$("global-language").options].some((o) => o.value === savedLang)) {
     $("global-language").value = savedLang;
@@ -7627,10 +7628,14 @@ function _bindScrollNav(box, topBtn, bottomBtn) {
 
 /* ── Universal In-Chat Search (Project/Standalone Chats, Contact Chats, Imported Agent Chats) ─ */
 
-function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-text, .ag-msg-body, .msg-text") {
+function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-text, .ag-msg-body, .msg-text", triggerBtn = null) {
   if (!barEl || !containerEl) return null;
   let marks = [];
   let idx = -1;
+  let btnEl = triggerBtn || null;
+  const syncBtnActive = (isOn) => {
+    if (btnEl) btnEl.classList.toggle("active", !!isOn);
+  };
 
   const clearMarks = () => {
     for (const m of containerEl.querySelectorAll("mark.chat-find-hl")) {
@@ -7733,6 +7738,7 @@ function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-te
   const open = () => {
     syncLabels();
     barEl.classList.remove("hidden");
+    syncBtnActive(true);
     input.focus();
     input.select();
     if (input.value.trim()) runSearch();
@@ -7742,6 +7748,11 @@ function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-te
     input.value = "";
     countEl.textContent = "";
     barEl.classList.add("hidden");
+    syncBtnActive(false);
+  };
+  const toggle = () => {
+    if (barEl.classList.contains("hidden")) open();
+    else close();
   };
 
   input.oninput = runSearch;
@@ -7752,7 +7763,15 @@ function createChatFinder(barEl, containerEl, textSelectors = ".msg-body, .ib-te
   prevBtn.onclick = () => jumpTo(idx - 1);
   nextBtn.onclick = () => jumpTo(idx + 1);
   closeBtn.onclick = close;
-  return { open, close, clear: clearMarks, syncLabels, isOpen: () => !barEl.classList.contains("hidden") };
+  return {
+    open,
+    close,
+    toggle,
+    clear: clearMarks,
+    syncLabels,
+    setTrigger: (el) => { btnEl = el || null; syncBtnActive(!barEl.classList.contains("hidden")); },
+    isOpen: () => !barEl.classList.contains("hidden"),
+  };
 }
 
 /* ── Right-Edge Conversation Turn Minimap (Screenshots #6 & #7) ─ */
@@ -9977,7 +9996,7 @@ async function renderContactDetail(contact, fetchMsgs = true) {
     findBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>`;
     findBtn.title = window.t("chat_find_btn");
     findBtn.setAttribute("aria-label", window.t("chat_find_btn"));
-    findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.open(); };
+    findBtn.onclick = (e) => { e.stopPropagation(); state._inboxFinder?.toggle(); };
     right.appendChild(findBtn);
     right.appendChild(_ctModeControl(contact));
     const more = document.createElement("button");
@@ -10040,7 +10059,7 @@ async function renderContactDetail(contact, fetchMsgs = true) {
       </div>`;
     box.appendChild(streamWrap);
     const msgs = $("inbox-msgs");
-    state._inboxFinder = createChatFinder($("ib-find-bar"), msgs, ".ib-text");
+    state._inboxFinder = createChatFinder($("ib-find-bar"), msgs, ".ib-text", box.querySelector(".cd-find"));
     state._syncInboxScrollNav = _bindScrollNav(msgs, $("ib-scroll-top-btn"), $("ib-scroll-bottom-btn"));
     const comp = document.createElement("div");
     comp.className = "ib-composer";
@@ -11510,7 +11529,8 @@ function bindStaticEvents() {
 
   // UI Language switcher (10 languages, live instant switch)
   $("ui-language-select").onchange = () => {
-    window.setUiLang($("ui-language-select").value);
+    const lang = window.setUiLang($("ui-language-select").value);
+    api("/api/system/ui-lang", { method: "POST", body: { lang } }).catch(() => {});
     refreshActivePersonaHeader();
     renderSidebarFilterUI();
     renderProjectsTree();
@@ -11675,10 +11695,10 @@ function bindStaticEvents() {
   if ($("sidebar-actions-open-icon")) $("sidebar-actions-open-icon").onclick = openSchedulesView;
 
   // In-chat search & Jump-to-Top / Jump-to-Bottom across Chat + Imported Agent Chat
-  state._chatFinder = createChatFinder($("chat-find-bar"), $("chat-messages"), ".msg-body, .msg-text, .assistant-prose, .user-bubble");
-  if ($("btn-chat-find")) $("btn-chat-find").onclick = () => state._chatFinder?.open();
-  state._agFinder = createChatFinder($("ag-find-bar"), $("ag-view-msgs"), ".ag-text, .ag-bubble");
-  if ($("ag-find-btn")) $("ag-find-btn").onclick = () => state._agFinder?.open();
+  state._chatFinder = createChatFinder($("chat-find-bar"), $("chat-messages"), ".msg-body, .msg-text, .assistant-prose, .user-bubble", $("btn-chat-find"));
+  if ($("btn-chat-find")) $("btn-chat-find").onclick = () => state._chatFinder?.toggle();
+  state._agFinder = createChatFinder($("ag-find-bar"), $("ag-view-msgs"), ".ag-text, .ag-bubble", $("ag-find-btn"));
+  if ($("ag-find-btn")) $("ag-find-btn").onclick = () => state._agFinder?.toggle();
   _bindScrollNav($("ag-view-msgs"), $("ag-scroll-top-btn"), $("ag-scroll-bottom-btn"));
 
   document.addEventListener("keydown", (e) => {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.16
+
+- **Recipient-language-first cadence & stop footers.** Fixed false-positive Turkish detection on English messages
+  (e.g. containing `"her"`) and hardcoded `"tr"` fallbacks on incoming contacts. Automated schedule footers and stop
+  confirmations now follow the **recipient's own chat language** first, falling back to the sent message's language and
+  then the user's active UI language (synced via `/api/system/ui-lang`).
+- **In-chat search button now toggles open/close.** Clicking the search button a second time in main chat, contact chat,
+  or imported agent chat now closes the search bar and clears highlights (with an active indicator while open).
+
 ## 1.3.15
 
 - **Structured formats & language matching for AI timed messages.** AI contact messages now enforce the exact language of

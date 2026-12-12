@@ -61,6 +61,8 @@ _EN_WORDS = {
     "do", "does", "did", "dont", "don't", "cant", "can't", "i'm", "im", "we", "they",
     "here", "there", "really", "very", "okay", "sure", "write", "make", "give",
     "show", "help", "english", "speak", "explain", "check", "open", "create",
+    "news", "today", "tomorrow", "update", "updates", "latest", "weather", "report",
+    "message", "messages", "stop", "reply", "every", "important", "summary", "briefing",
 }
 
 _DE_WORDS = {
@@ -79,7 +81,10 @@ _TR_WORDS = {
     "ve", "bir", "bu", "şu", "su", "ben", "sen", "biz", "siz", "ama", "fakat", "için", "icin",
     "ile", "gibi", "daha", "çok", "cok", "nasıl", "nasil", "nasılsın", "nasilsin",
     "ne", "neden", "niye", "nerede", "nerde", "kim", "evet", "hayır", "hayir", "tamam", "tmam",
-    "selam", "merhaba", "naber", "haber", "iyiyim", "iyi", "kötü", "kotu", "güzel", "guzel",
+    "selam", "merhaba", "naber", "haber", "haberi", "haberler", "haberleri", "yeni",
+    "özet", "ozet", "özeti", "ozeti", "güncel", "guncel", "önemli", "onemli", "ilgili",
+    "yolla", "saniye", "saniyede", "dakika", "dakikada", "saat", "mesaj", "mesajlar",
+    "iyiyim", "iyi", "kötü", "kotu", "güzel", "guzel",
     "var", "yok", "değil", "degil", "olur", "olmaz", "oldu", "olmus", "olan", "olsun",
     "yap", "yapar", "yapabilir", "yapiyor", "yapmiyor", "yapalım", "yapalim",
     "yaz", "yazdi", "yazdı", "yazma", "anlat", "söyle", "soyle", "gel", "git", "bak", "ver",

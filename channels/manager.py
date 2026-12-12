@@ -132,8 +132,8 @@ class ChannelManager:
             stopped.append(t)
         ident = (contact.get("identities") or [None])[0]
         if ident and not self.send_problem(ident["channel"]):
-            ui_lang = str(settings.get("app.language", "en") or "en")
-            confirm_lang = (lang or str(contact.get("lang") or "") or sch.detect_message_lang(active[0].get("prompt") or "", fallback=ui_lang))
+            ui_lang = str(self.db.get_kv("ui_language", "") or settings.get("app.language", "en") or "en")
+            confirm_lang = (lang or sch.resolve_recipient_lang(self.db, contact, ui_lang=ui_lang))
             await self.send_outbound(
                 OutboundMessage(
                     channel=ident["channel"],
@@ -541,7 +541,9 @@ class ChannelManager:
             default_reply_mode=default_mode,
             lang=lang,
         )
-        detected = lang or self.tts.detect_language(msg.text or "", fallback=contact.get("lang") or "tr")
+        from core import scheduler as sch
+
+        detected = lang or sch.detect_message_lang(msg.text or "", fallback="") or str(contact.get("lang") or "")
         if detected and detected != contact.get("lang"):
             self.db.update_contact(contact["id"], lang=detected)
 
@@ -565,7 +567,11 @@ class ChannelManager:
             if sch.is_recipient_stop_text(msg.text):
                 qts = int((msg.extra or {}).get("quote_ts") or 0)
                 tid = self.db.find_scheduled_task_for_signal_ts(contact["id"], qts) if qts else None
-                stop_lang = sch.detect_message_lang(msg.text, fallback=detected or contact.get("lang") or "en")
+                ui_lang = str(self.db.get_kv("ui_language", "") or settings.get("app.language", "en") or "en")
+                stop_lang = (
+                    sch.detect_message_lang(msg.text, fallback="")
+                    or sch.resolve_recipient_lang(self.db, contact, ui_lang=ui_lang)
+                )
                 stopped = await self.stop_scheduled_for_contact(
                     contact["id"],
                     task_id=tid,

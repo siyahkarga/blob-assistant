@@ -1730,6 +1730,14 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         cached = _CACHE.get("result") or {}
         return {**version_info(), "install_kind": install_kind(), "update": cached, "boot_id": BOOT_ID}
 
+    @app.post("/api/system/ui-lang")
+    async def api_system_ui_lang(payload: dict[str, Any], _sess=Depends(_require_auth)):
+        from core import scheduler as sch
+
+        code = sch._norm_lang_code(str((payload or {}).get("lang") or "")) or "en"
+        rt.db.set_kv("ui_language", code)
+        return {"ok": True, "lang": code}
+
     @app.post("/api/system/update/check")
     async def api_system_update_check(_sess=Depends(_require_auth)):
         from core.updater import check
