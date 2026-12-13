@@ -148,6 +148,28 @@ def start(wait: float = 120.0) -> bool:
     return False
 
 
+def _should_use_software_gpu() -> bool:
+    """
+    Use a zero-VRAM software-composited Chromium window when explicitly requested OR automatically
+    on Linux Wayland + NVIDIA, where Chromium's Skia/Viz Wayland tile pool can corrupt/duplicate tiles
+    when local LLMs + 3D apps saturate VRAM (>90%).
+    """
+    val = settings.get("app.launcher_software_gpu", "auto")
+    if isinstance(val, bool):
+        return val
+    s = str(val or "auto").strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off"):
+        return False
+    # "auto": enable on Linux Wayland with an NVIDIA GPU
+    if sys.platform.startswith("linux"):
+        is_wayland = os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+        has_nvidia = Path("/dev/nvidia0").exists()
+        return is_wayland and has_nvidia
+    return False
+
+
 def _app_window_cmd() -> list[str] | None:
     """A chromeless app window (Chromium-based --app mode) when such a browser is available."""
     preferred = str(settings.get("app.launcher_browser", "") or "").strip()
@@ -178,7 +200,7 @@ def _app_window_cmd() -> list[str] | None:
     elif "chromium" in default:
         candidates.append("chromium")
     candidates += ["brave-browser", "google-chrome", "chromium", "microsoft-edge"]
-    sw_gpu = bool(settings.get("app.launcher_software_gpu", False))
+    sw_gpu = _should_use_software_gpu()
     for c in candidates:
         if c and shutil.which(c):
             cmd = [c, f"--app={URL}"]

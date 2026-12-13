@@ -110,8 +110,13 @@ def _prune_inflight_messages(
     if not force and estimate_messages_tokens(messages) <= budget_tokens:
         return 0
 
+    # Hysteresis target: reclaim ~28% headroom in one batch so local KV prefix caches
+    # (llama.cpp / Ollama) stay warm across the next ~10-15 tool steps instead of being
+    # invalidated on every single step by 1-item trimming.
+    target_tokens = min(budget_tokens, max(2048, int(budget_tokens * 0.72)))
+
     def _ok() -> bool:
-        return (not force) and estimate_messages_tokens(messages) <= budget_tokens
+        return (not force) and estimate_messages_tokens(messages) <= target_tokens
 
     pruned = 0
     tool_idx = [i for i, m in enumerate(messages) if m.get("role") == "tool"]

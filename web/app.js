@@ -6246,9 +6246,17 @@ function handleLiveEvent(evt) {
         }
         bodyEl.dataset.rawText = (bodyEl.dataset.rawText || "") + data.delta;
         bodyEl.className = "msg-body md";
-        bodyEl.innerHTML = renderMarkdown(bodyEl.dataset.rawText);
+        if (!bodyEl._mdFlushTimer) {
+          bodyEl._mdFlushTimer = setTimeout(() => {
+            bodyEl._mdFlushTimer = null;
+            if (!bodyEl.isConnected) return;
+            const box = $("chat-messages");
+            const nearBottom = _isNearChatBottom(box);
+            bodyEl.innerHTML = renderMarkdown(bodyEl.dataset.rawText || "");
+            if (nearBottom) scrollChatBottom(true);
+          }, 64);
+        }
       }
-      scrollChatBottom(false);
     }
   } else if (type === "stream_done") {
     const activeSid = state.activePersonaId === "age" ? getActiveSessionId("age") : null;
@@ -6311,6 +6319,10 @@ function handleLiveEvent(evt) {
       }
       const bodyEl = plain.querySelector(".msg-body");
       if (bodyEl) {
+        if (bodyEl._mdFlushTimer) {
+          clearTimeout(bodyEl._mdFlushTimer);
+          bodyEl._mdFlushTimer = null;
+        }
         bodyEl.dataset.working = "0";
         bodyEl.dataset.rawText = data.text || "";
         bodyEl.className = "msg-body md";
@@ -7971,13 +7983,22 @@ function ensureStreamingBubble() {
   return state.streamingMsgEl;
 }
 
+function _isNearChatBottom(box, threshold = 140) {
+  if (!box) return true;
+  return (box.scrollHeight - box.scrollTop - box.clientHeight) <= threshold;
+}
+
 function updateWorkingIndicator(label) {
   const el = state.streamingMsgEl;
   if (!el) return;
   const titleEl = el.querySelector(".work-acc-title");
-  if (titleEl) {
+  if (titleEl && titleEl.textContent !== label) {
     titleEl.textContent = label;
-    scrollChatBottom(false);
+    const box = $("chat-messages");
+    if (box && _isNearChatBottom(box) && box.scrollHeight !== box._lastAutoScrollH) {
+      box._lastAutoScrollH = box.scrollHeight;
+      scrollChatBottom(true);
+    }
   }
 }
 
@@ -7995,12 +8016,9 @@ function scrollChatBottom(instant = false) {
   const box = $("chat-messages");
   if (!box) return;
   if (instant) {
-    const prev = box.style.scrollBehavior;
-    box.style.scrollBehavior = "auto";
     box.scrollTop = box.scrollHeight;
-    box.style.scrollBehavior = prev;
   } else {
-    box.scrollTop = box.scrollHeight;
+    box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
   }
   updateScrollBottomBtn();
 }
@@ -11672,6 +11690,8 @@ function updateGpuDisplay(gpu, loadedDetails = []) {
   state.lastGpu = gpu;
   state.lastGpuLoaded = loadedDetails;
   const pct = Math.min(100, gpu.used_pct || 0);
+  const vramTight = Boolean(gpu.available && (pct >= 88 || (typeof gpu.free_mb === "number" && gpu.free_mb <= 1500)));
+  document.body.classList.toggle("vram-tight", vramTight);
   if ($("gpu-mini")) {
     const loadedNames = (loadedDetails || []).map((d) => d.name).filter(Boolean);
     const activeSuffix = loadedNames.length ? ` · ${loadedNames[0]}` : "";

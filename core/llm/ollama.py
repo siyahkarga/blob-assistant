@@ -280,7 +280,7 @@ class OllamaBackend(LLMBackend):
         stream: bool = False,
         num_ctx_override: int | None = None,
         effort: str | None = None,
-        think_override: bool | None = None,
+        think_override: bool | str | None = None,
     ) -> dict[str, Any]:
         eff = (effort or "medium").strip().lower()
         target_name = model or self.model or ""
@@ -294,14 +294,20 @@ class OllamaBackend(LLMBackend):
         # there is real headroom left, otherwise the model burns it all and returns empty output.
         est_prompt_tok = estimate_messages_tokens(messages) + (len(tools or []) * 160)
         headroom_tok = max(0, base_ctx - est_prompt_tok)
+        think_levels = prof.get("think_levels") if isinstance(prof.get("think_levels"), dict) else None
+        want_think: bool | str
         if eff == "low":
             want_think = False
+        elif headroom_tok < 6000:
+            want_think = False
+        elif think_levels and prof.get("think") is not False:
+            want_think = think_levels.get(eff, True)
         elif eff in ("high", "extra", "max"):
-            want_think = headroom_tok >= 6000
+            want_think = True
         else:
-            want_think = bool(prof.get("think")) and headroom_tok >= 6000
+            want_think = bool(prof.get("think"))
         if think_override is not None:
-            want_think = bool(think_override)
+            want_think = think_override if isinstance(think_override, str) else bool(think_override)
         opts.update(local_sampling_options(target_name, temperature))
         payload: dict[str, Any] = {
             "model": model or self.model,
@@ -457,13 +463,23 @@ class OllamaBackend(LLMBackend):
         else:
             status_code, data, err_text = await _send(payload)
 
+        # Retry with boolean think if an older Ollama server rejects string think levels (e.g. "low"/"high")
+        if (
+            status_code != 200
+            and isinstance(payload.get("think"), str)
+            and ("think" in err_text.lower() or (status_code == 400 and "does not support tools" not in err_text.lower()))
+        ):
+            log.info("Model %s rejected string think=%r (%s); retrying with think=True", target_model, payload.get("think"), err_text[:120])
+            payload["think"] = True
+            status_code, data, err_text = await _send(payload)
+
         # Retry with think=False if a non-thinking model (e.g. gemma3:4b) rejects `think: true`
         if (
             status_code != 200
             and payload.get("think")
             and ("think" in err_text.lower() or (status_code == 400 and "does not support tools" not in err_text.lower()))
         ):
-            log.info("Model %s rejected think=True (%s); retrying with think=False", target_model, err_text[:120])
+            log.info("Model %s rejected think=%r (%s); retrying with think=False", target_model, payload.get("think"), err_text[:120])
             payload["think"] = False
             status_code, data, err_text = await _send(payload)
 

@@ -100,17 +100,70 @@ class BackgroundProfiler:
 
         return {"contacts": updated_contacts, "personas": updated_personas}
 
+    async def _resolve_background_model(self) -> str | None:
+        raw = str(settings.get("llm.background_model", "auto") or "auto").strip()
+        ollama = self.llm_factory.get("ollama")
+        if raw and raw.lower() != "auto" and raw not in getattr(self, "_missing_bg_models", set()):
+            return raw
+        # Prefer a chat model ALREADY loaded in VRAM so background profiling never evicts the user's active model!
+        try:
+            r = await ollama._client.get(f"{ollama.base_url}/api/ps", timeout=3.0)
+            if r.status_code == 200:
+                for m in r.json().get("models") or []:
+                    nm = str(m.get("name") or "")
+                    low = nm.lower()
+                    if nm and "embed" not in low and "bge-" not in low:
+                        return nm
+        except Exception:
+            pass
+        # Otherwise pick the smallest installed non-embedding model
+        try:
+            models = await ollama.list_models()
+        except Exception:
+            models = []
+        candidates = [
+            m for m in models
+            if m.get("name") and "embed" not in str(m.get("name", "")).lower() and "bge-" not in str(m.get("name", "")).lower()
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda m: float(m.get("size_gb") or 999.0))
+        return str(candidates[0]["name"])
+
     async def _chat_background(self, system: str, prompt: str) -> str:
-        bg_model = settings.get("llm.background_model", "gemma3:4b")
+        bg_model = await self._resolve_background_model()
+        if not bg_model:
+            return ""
         backend = self.llm_factory.get("ollama", model=bg_model)
-        resp = await backend.chat(
-            [
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.2,
-        )
-        return resp.content or ""
+        try:
+            resp = await backend.chat(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.2,
+                effort="low",
+            )
+            return resp.content or ""
+        except Exception as exc:
+            if "404" in str(exc) or "not found" in str(exc).lower():
+                if not hasattr(self, "_missing_bg_models"):
+                    self._missing_bg_models = set()
+                self._missing_bg_models.add(bg_model)
+                fallback = await self._resolve_background_model()
+                if fallback and fallback != bg_model:
+                    log.info("Background model %s unavailable; falling back to %s", bg_model, fallback)
+                    resp = await self.llm_factory.get("ollama", model=fallback).chat(
+                        [
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": prompt},
+                        ],
+                        temperature=0.2,
+                        effort="low",
+                    )
+                    return resp.content or ""
+                return ""
+            raise
 
     async def profile_contact(self, contact_id: str) -> bool:
         contact = self.db.get_contact(contact_id)

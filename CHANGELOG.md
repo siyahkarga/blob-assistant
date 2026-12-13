@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.23
+
+- **Zero-flicker UI under heavy VRAM load (Linux Wayland + NVIDIA).**
+  - Fixed three frontend compositor triggers during live streaming: removed global `scroll-behavior: smooth` on
+    `.chat-messages` (smooth scrolling now applies only to explicit Jump-to-Top/Bottom clicks), stopped
+    `updateWorkingIndicator()` from firing scroll animations on every 280 ms progress tick when height hasn't grown,
+    coalesced `stream_delta` Markdown renders (~64 ms), and replaced per-frame `box-shadow` animations with cheap
+    `opacity` keyframes.
+  - Added automatic Low-VRAM Safe Compositor mode (`body.vram-tight`) when GPU VRAM reaches `≥88%` or `≤1.5 GB` free,
+    pausing decorative infinite CSS animations so Chromium's GPU tile pool stays calm.
+  - Defaulted `app.launcher_software_gpu` to `"auto"` in `scripts/my_assistant_ctl.py`, automatically launching Blob
+    Assistant's standalone app window with `--disable-gpu --disable-gpu-compositing` (0 MiB VRAM) on Linux Wayland +
+    NVIDIA systems to eliminate Wayland GPU tile duplication/corruption completely (override anytime with `false`).
+- **Faster `qwen4` multi-level thinking & KV-cache-preserving context pruning.**
+  - Wired `qwen4`'s native Ollama thinking levels (`low` → `false`, `medium` → `"low"`, `high` → `"high"`,
+    `extra` → `"xhigh"`) in `core/llm/model_profiles.py` and `core/llm/ollama.py` (with automatic boolean fallback for
+    older Ollama builds), cutting routine `Medium` / `Low` wall-clock latency dramatically.
+  - Added hysteresis pruning to `_prune_inflight_messages()` (reclaims ~28% headroom in one batch instead of trimming 1
+    item on every single step), keeping llama.cpp's KV prefix cache warm across long tool loops.
+  - Fixed `memory/profiler.py` background profiling when `llm.background_model` is `"auto"` or points to a deleted model:
+    prefers a chat model already resident in VRAM (avoiding model swaps) and always runs with `effort="low"`.
+
 ## 1.3.22
 
 - **Multi-line terminal TUI progress bars redraw cleanly in place.** Upgraded the PTY terminal renderer to support

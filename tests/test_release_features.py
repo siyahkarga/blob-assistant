@@ -569,6 +569,51 @@ class ReleaseFeatureTests(unittest.TestCase):
                     break
             self.assertIn("GOT:hunter2", out2)
 
+    def test_qwen4_multilevel_think_and_hysteresis_pruning_and_wayland_gpu(self):
+        """v1.3.23: qwen4 think levels, KV-cache hysteresis pruning, and Wayland+NVIDIA auto software GPU."""
+        from unittest import mock
+        from core.llm.ollama import OllamaBackend, estimate_messages_tokens
+        from core.orchestrator import _prune_inflight_messages
+        import scripts.my_assistant_ctl as ctl
+
+        ob = OllamaBackend(model="qwen4:latest")
+        msg = [{"role": "user", "content": "hi"}]
+        self.assertIs(ob._build_payload(msg, effort="low")["think"], False)
+        self.assertEqual(ob._build_payload(msg, effort="medium")["think"], "low")
+        self.assertEqual(ob._build_payload(msg, effort="high")["think"], "high")
+        self.assertEqual(ob._build_payload(msg, effort="extra")["think"], "xhigh")
+        # Gemma4 still uses boolean True/False
+        ob_g = OllamaBackend(model="gemma4:26b")
+        self.assertIs(ob_g._build_payload(msg, effort="low")["think"], False)
+        self.assertIs(ob_g._build_payload(msg, effort="medium")["think"], True)
+        self.assertIs(ob_g._build_payload(msg, effort="high")["think"], True)
+
+        # Hysteresis pruning: once triggered, leaves enough headroom that the next step does NOT prune immediately
+        msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "do it"}]
+        for i in range(12):
+            msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "function": {"name": "read_file", "arguments": {"path": f"f{i}"}}}]})
+            msgs.append({"role": "tool", "tool_call_id": f"c{i}", "name": "read_file", "content": f"R{i} " + "x" * 6000})
+        n1 = _prune_inflight_messages(msgs, budget_tokens=16000, keep_recent_tool_results=3)
+        self.assertGreaterEqual(n1, 2)
+        after_tok = estimate_messages_tokens(msgs)
+        self.assertLessEqual(after_tok, int(16000 * 0.78))
+        # Adding one small follow-up tool result must NOT trigger another prune immediately
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c_next", "function": {"name": "read_file", "arguments": {"path": "next"}}}]})
+        msgs.append({"role": "tool", "tool_call_id": "c_next", "name": "read_file", "content": "ok " + "z" * 1200})
+        n2 = _prune_inflight_messages(msgs, budget_tokens=16000, keep_recent_tool_results=3)
+        self.assertEqual(n2, 0)
+
+        # Auto software GPU detection on Linux Wayland + NVIDIA
+        with mock.patch.object(ctl.settings, "get", return_value="auto"), \
+             mock.patch.object(ctl.sys, "platform", "linux"), \
+             mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False), \
+             mock.patch.object(ctl.Path, "exists", return_value=True):
+            self.assertTrue(ctl._should_use_software_gpu())
+        with mock.patch.object(ctl.settings, "get", return_value=False):
+            self.assertFalse(ctl._should_use_software_gpu())
+        with mock.patch.object(ctl.settings, "get", return_value=True):
+            self.assertTrue(ctl._should_use_software_gpu())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

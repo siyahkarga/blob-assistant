@@ -27,7 +27,12 @@ from config.settings import settings
 _LOCAL_FAMILIES: list[tuple[tuple[str, ...], dict[str, Any]]] = [
     (("gemma4",), {"family": "gemma", "num_ctx": 65536, "think": True}),
     (("gemma3", "gemma2", "gemma"), {"family": "gemma", "num_ctx": 32768, "think": False}),
-    (("qwen4",), {"family": "qwen4", "num_ctx": 32768, "think": True}),
+    (("qwen4",), {
+        "family": "qwen4",
+        "num_ctx": 32768,
+        "think": True,
+        "think_levels": {"low": False, "medium": "low", "high": "high", "extra": "xhigh", "max": "xhigh"},
+    }),
     (("inkling",), {"family": "inkling", "num_ctx": 32768, "think": True}),
     (("qwen3.8", "qwen3.5", "qwen35", "qwen3:", "qwen3-"), {"family": "qwen3", "num_ctx": 32768, "think": True, "min_temperature": 0.6}),
     (("qwen2.5",), {"family": "qwen2", "num_ctx": 32768, "think": False}),
