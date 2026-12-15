@@ -2628,7 +2628,7 @@ body.vram-tight .update-dot {
 }
 .up-popover.wide-lg .up-menu-item { flex-shrink: 0; }
 .model-src-seg {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px;
   padding: 3px; margin: 6px 8px 6px; border-radius: 8px;
   background: #0b0d14; border: 1px solid #232736; flex-shrink: 0;
 }

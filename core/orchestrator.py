@@ -1039,7 +1039,11 @@ class Orchestrator:
         summary_body = ""
         if use_llm and transcript:
             try:
+                from core.cli_harnesses import is_cli_harness
+
                 _cb, _cm = self._resolve_session_model(persona, sid)
+                if is_cli_harness(_cb):
+                    raise RuntimeError("CLI harness sessions use deterministic local compaction")
                 backend = self.llm_factory.get(_cb, model=_cm)
                 focus_note = f"\nPriority focus requested by user: {focus.strip()}" if focus.strip() else ""
                 prompt = [
@@ -1579,134 +1583,166 @@ class Orchestrator:
             messages.append(entry)
             prev_chat_role = role
 
-        backend = self.llm_factory.get(eff_backend, model=eff_model)
-        # Ensure TTS isn't occupying GPU VRAM when using a local Ollama LLM!
-        if eff_backend == "ollama" and self.tts and hasattr(self.tts, "release_vram"):
-            await self.tts.release_vram()
-        recent_text = " ".join(str(m.get("content", "")) for m in recent[-6:])
-        if (user_meta or {}).get("agent_message"):
-            recent_text += " send_agent_message"
-        if persona.max_tool_calls > 0:
-            if persona.id == "age" and eff_harness == "freehand":
-                tools = select_freehand_tools(
-                    persona.tool_groups,
-                    stored_text + file_context[:300],
-                    recent_text=recent_text,
-                    workspace_dir=workspace_dir,
-                )
-            else:
-                tools = select_tools_for_turn(
-                    persona.tool_groups,
-                    stored_text + file_context[:300],
-                    recent_text=recent_text,
-                    workspace_dir=workspace_dir,
-                    is_remote=(eff_backend != "ollama"),
-                    max_tools=24 if ctx_window >= 32768 else 18,
-                )
-        else:
-            tools = []
-        # Skills: make sure the skill tools are callable whenever skills are installed (or can be saved)
-        if tools and persona.max_tool_calls > 0:
-            try:
-                from core.skills import discover as _discover_skills
+        from core.cli_harnesses import is_cli_harness, run_cli_harness_turn
 
-                _have = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
-                _want = ["save_skill"] + (["load_skill"] if _discover_skills(workspace_dir) else [])
-                for _tn in _want:
-                    _spec = registry.get(_tn)
-                    if _spec and _tn not in _have and (_spec.group in persona.tool_groups or not persona.tool_groups):
-                        tools.append(_spec.to_ollama_schema())
-            except Exception as exc_skt:
-                log.debug("Skill tools not added: %s", exc_skt)
-        if (perm_clean == "plan" or readonly_turn) and tools:
-            _READONLY_TOOLS = {
-                "read_file", "search_files", "list_dir", "glob_files", "grep_code", "get_file_outline",
-                "git_tool", "verify_code", "web_search", "fetch_url", "render_ui_widget", "manage_tasks",
-                "ask_user", "spawn_subagent", "spawn_subagents_parallel",
-                "browser_navigate", "browser_snapshot",
-                "blender_scene_info", "blender_inspect_addons", "blender_viewport_capture", "blender_verify_animation",
-                "discover_app_api", "query_app_schema", "get_app_playbook",
-                "list_installed_apps", "list_windows", "inspect_ui_tree",
-                "load_tools", "blender_api_docs", "ask_advisor", "list_project_agents", "load_skill",
-            }
-            tools = [t for t in tools if isinstance(t, dict) and t.get("function", {}).get("name") in _READONLY_TOOLS]
-
-        ctx = ToolContext(
-            db=self.db,
-            bus=self.bus,
-            vram=self.vram,
-            llm_factory=self.llm_factory,
-            channel_manager=self.channel_manager,
-            persona_id=persona.id,
-            scope=scope,
-            workspace_dir=workspace_dir,
-            sender_id="owner",
-            is_admin=True,
-            approvals=self.approvals,
-            permission_mode=loop_perm,
-            active_backend=eff_backend,
-            active_model=eff_model,
-            target_lang=target_lang,
-            output_budget_chars=tool_output_budget_chars(eff_backend, eff_model),
-            allowed_groups=list(persona.tool_groups),
-            user_request=stored_text[:4000],
-            session_id=sid or "",
-            agent_chain=dict((user_meta or {}).get("agent_message") or {}),
-            taint=(
-                ["a message from another agent that had read outside content"]
-                if ((user_meta or {}).get("agent_message") or {}).get("tainted") else []
-            ),
-        )
-
-        append_trace_log(
-            persona_id=persona.id,
-            session_id=sid,
-            workspace_dir=workspace_dir,
-            event={"kind": "user_turn", "tool": "user", "status": "done", "step": 0, "preview": stored_text[:2000]},
-        )
-
-        # Checkpoint: snapshot the project folder before a turn that may change files (undo with /undo or the UI)
-        if tools and persona.id == "age" and workspace_dir and not side_parent_id and loop_perm != "plan":
-            await self._checkpoint_before_turn(
-                scope=scope, persona_id=persona.id, session_id=sid or "", workspace_dir=workspace_dir,
-                message_id=str(user_msg.get("id") or ""), label=stored_text,
-            )
-
-        # Tool-free personas (no tool groups) use the plain streaming path
-        if not tools:
-            import inspect as _insp
-
-            real_backend = getattr(backend, "_inner", backend)
-            if stream_callback:
-                parts: list[str] = []
-                stream_kwargs: dict[str, Any] = {"temperature": persona.temperature}
-                if "effort" in _insp.signature(real_backend.chat_stream).parameters:
-                    stream_kwargs["effort"] = effort_clean
-                async for delta in backend.chat_stream(messages, **stream_kwargs):
-                    parts.append(delta)
-                    await stream_callback(delta)
-                final_res = ToolResult(text=_clean_reply("".join(parts)) or "...")
-            else:
-                chat_kwargs: dict[str, Any] = {"temperature": persona.temperature}
-                if "effort" in _insp.signature(real_backend.chat).parameters:
-                    chat_kwargs["effort"] = effort_clean
-                resp = await backend.chat(messages, **chat_kwargs)
-                final_res = ToolResult(text=_clean_reply(resp.content) or "...")
-        else:
-            final_res = await self._run_tool_loop(
-                backend=backend,
-                messages=messages,
-                tools=tools,
-                persona=persona,
-                ctx=ctx,
-                user_text=stored_text,
+        if is_cli_harness(eff_backend):
+            append_trace_log(
+                persona_id=persona.id,
                 session_id=sid,
-                stream_callback=stream_callback,
-                effort=effort_clean,
-                permission_mode=loop_perm,
-                active_model=eff_model,
-                harness_mode=eff_harness,
+                workspace_dir=workspace_dir,
+                event={"kind": "user_turn", "tool": "user", "status": "done", "step": 0, "preview": stored_text[:2000]},
             )
+            if persona.id == "age" and workspace_dir and not side_parent_id and loop_perm != "plan":
+                await self._checkpoint_before_turn(
+                    scope=scope, persona_id=persona.id, session_id=sid or "", workspace_dir=workspace_dir,
+                    message_id=str(user_msg.get("id") or ""), label=stored_text,
+                )
+            cli_prompt = stored_text
+            if all_images or all_files:
+                att_lines = [f"- Image: {p}" for p in all_images] + [f"- File ({fn}): {fp}" for fp, fn in all_files]
+                cli_prompt = (cli_prompt + "\n\nAttached local files:\n" + "\n".join(att_lines)).strip()
+            final_res = await run_cli_harness_turn(
+                harness_id=eff_backend,
+                prompt=cli_prompt,
+                workspace_dir=workspace_dir,
+                model=eff_model,
+                permission_mode="plan" if readonly_turn else loop_perm,
+                effort=effort_clean,
+                persona_id=persona.id,
+                blob_session_id=sid or "",
+                db=self.db,
+                bus=self.bus,
+                stream_callback=stream_callback,
+            )
+        else:
+            backend = self.llm_factory.get(eff_backend, model=eff_model)
+            # Ensure TTS isn't occupying GPU VRAM when using a local Ollama LLM!
+            if eff_backend == "ollama" and self.tts and hasattr(self.tts, "release_vram"):
+                await self.tts.release_vram()
+            recent_text = " ".join(str(m.get("content", "")) for m in recent[-6:])
+            if (user_meta or {}).get("agent_message"):
+                recent_text += " send_agent_message"
+            if persona.max_tool_calls > 0:
+                if persona.id == "age" and eff_harness == "freehand":
+                    tools = select_freehand_tools(
+                        persona.tool_groups,
+                        stored_text + file_context[:300],
+                        recent_text=recent_text,
+                        workspace_dir=workspace_dir,
+                    )
+                else:
+                    tools = select_tools_for_turn(
+                        persona.tool_groups,
+                        stored_text + file_context[:300],
+                        recent_text=recent_text,
+                        workspace_dir=workspace_dir,
+                        is_remote=(eff_backend != "ollama"),
+                        max_tools=24 if ctx_window >= 32768 else 18,
+                    )
+            else:
+                tools = []
+            # Skills: make sure the skill tools are callable whenever skills are installed (or can be saved)
+            if tools and persona.max_tool_calls > 0:
+                try:
+                    from core.skills import discover as _discover_skills
+
+                    _have = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+                    _want = ["save_skill"] + (["load_skill"] if _discover_skills(workspace_dir) else [])
+                    for _tn in _want:
+                        _spec = registry.get(_tn)
+                        if _spec and _tn not in _have and (_spec.group in persona.tool_groups or not persona.tool_groups):
+                            tools.append(_spec.to_ollama_schema())
+                except Exception as exc_skt:
+                    log.debug("Skill tools not added: %s", exc_skt)
+            if (perm_clean == "plan" or readonly_turn) and tools:
+                _READONLY_TOOLS = {
+                    "read_file", "search_files", "list_dir", "glob_files", "grep_code", "get_file_outline",
+                    "git_tool", "verify_code", "web_search", "fetch_url", "render_ui_widget", "manage_tasks",
+                    "ask_user", "spawn_subagent", "spawn_subagents_parallel",
+                    "browser_navigate", "browser_snapshot",
+                    "blender_scene_info", "blender_inspect_addons", "blender_viewport_capture", "blender_verify_animation",
+                    "discover_app_api", "query_app_schema", "get_app_playbook",
+                    "list_installed_apps", "list_windows", "inspect_ui_tree",
+                    "load_tools", "blender_api_docs", "ask_advisor", "list_project_agents", "load_skill",
+                }
+                tools = [t for t in tools if isinstance(t, dict) and t.get("function", {}).get("name") in _READONLY_TOOLS]
+
+            ctx = ToolContext(
+                db=self.db,
+                bus=self.bus,
+                vram=self.vram,
+                llm_factory=self.llm_factory,
+                channel_manager=self.channel_manager,
+                persona_id=persona.id,
+                scope=scope,
+                workspace_dir=workspace_dir,
+                sender_id="owner",
+                is_admin=True,
+                approvals=self.approvals,
+                permission_mode=loop_perm,
+                active_backend=eff_backend,
+                active_model=eff_model,
+                target_lang=target_lang,
+                output_budget_chars=tool_output_budget_chars(eff_backend, eff_model),
+                allowed_groups=list(persona.tool_groups),
+                user_request=stored_text[:4000],
+                session_id=sid or "",
+                agent_chain=dict((user_meta or {}).get("agent_message") or {}),
+                taint=(
+                    ["a message from another agent that had read outside content"]
+                    if ((user_meta or {}).get("agent_message") or {}).get("tainted") else []
+                ),
+            )
+
+            append_trace_log(
+                persona_id=persona.id,
+                session_id=sid,
+                workspace_dir=workspace_dir,
+                event={"kind": "user_turn", "tool": "user", "status": "done", "step": 0, "preview": stored_text[:2000]},
+            )
+
+            # Checkpoint: snapshot the project folder before a turn that may change files (undo with /undo or the UI)
+            if tools and persona.id == "age" and workspace_dir and not side_parent_id and loop_perm != "plan":
+                await self._checkpoint_before_turn(
+                    scope=scope, persona_id=persona.id, session_id=sid or "", workspace_dir=workspace_dir,
+                    message_id=str(user_msg.get("id") or ""), label=stored_text,
+                )
+
+            # Tool-free personas (no tool groups) use the plain streaming path
+            if not tools:
+                import inspect as _insp
+
+                real_backend = getattr(backend, "_inner", backend)
+                if stream_callback:
+                    parts: list[str] = []
+                    stream_kwargs: dict[str, Any] = {"temperature": persona.temperature}
+                    if "effort" in _insp.signature(real_backend.chat_stream).parameters:
+                        stream_kwargs["effort"] = effort_clean
+                    async for delta in backend.chat_stream(messages, **stream_kwargs):
+                        parts.append(delta)
+                        await stream_callback(delta)
+                    final_res = ToolResult(text=_clean_reply("".join(parts)) or "...")
+                else:
+                    chat_kwargs: dict[str, Any] = {"temperature": persona.temperature}
+                    if "effort" in _insp.signature(real_backend.chat).parameters:
+                        chat_kwargs["effort"] = effort_clean
+                    resp = await backend.chat(messages, **chat_kwargs)
+                    final_res = ToolResult(text=_clean_reply(resp.content) or "...")
+            else:
+                final_res = await self._run_tool_loop(
+                    backend=backend,
+                    messages=messages,
+                    tools=tools,
+                    persona=persona,
+                    ctx=ctx,
+                    user_text=stored_text,
+                    session_id=sid,
+                    stream_callback=stream_callback,
+                    effort=effort_clean,
+                    permission_mode=loop_perm,
+                    active_model=eff_model,
+                    harness_mode=eff_harness,
+                )
 
         append_trace_log(
             persona_id=persona.id,
@@ -2447,6 +2483,9 @@ class Orchestrator:
             provider_state = (resp.raw or {}).get("_provider_state")
             if provider_state:
                 asst_msg["_provider_state"] = provider_state
+            reasoning_txt = (resp.raw or {}).get("reasoning") if isinstance(resp.raw, dict) else ""
+            if isinstance(reasoning_txt, str) and reasoning_txt:
+                asst_msg["_reasoning_content"] = reasoning_txt
             messages.append(asst_msg)
             transcript.append(
                 {

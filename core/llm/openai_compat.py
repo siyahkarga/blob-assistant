@@ -67,12 +67,21 @@ class OpenAICompatBackend(LLMBackend):
 
     # ── Message conversion ────────────────────────────────────────────────
 
-    def _normalize_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _normalize_messages(self, messages: list[dict[str, Any]], *, model: str = "") -> list[dict[str, Any]]:
         """Translate Ollama-style `images`, `tool_calls`, and `tool` messages into strict OpenAI/Gemini format."""
         out: list[dict[str, Any]] = []
         pending_ids: list[str] = []
         seq = 0
-        for m in messages:
+        # DeepSeek thinking mode requires echoing `reasoning_content` on assistant tool_calls within
+        # the current user turn (after the last user message), while omitting it on older completed turns.
+        m_low = (model or self.model or "").lower()
+        echo_reasoning = self.name == "deepseek" or ("deepseek" in m_low and ("reasoner" in m_low or "r1" in m_low or "v3" in m_low))
+        last_user_idx = -1
+        if echo_reasoning:
+            for idx, msg in enumerate(messages):
+                if msg.get("role") == "user":
+                    last_user_idx = idx
+        for idx, m in enumerate(messages):
             role = m.get("role", "user")
             if role == "assistant" and m.get("tool_calls"):
                 norm_tcs: list[dict[str, Any]] = []
@@ -92,7 +101,12 @@ class OpenAICompatBackend(LLMBackend):
                     if isinstance(tc, dict) and tc.get("extra_content"):
                         entry["extra_content"] = tc["extra_content"]
                     norm_tcs.append(entry)
-                out.append({"role": "assistant", "content": m.get("content") or None, "tool_calls": norm_tcs})
+                asst_out: dict[str, Any] = {"role": "assistant", "content": m.get("content") or None, "tool_calls": norm_tcs}
+                if echo_reasoning and idx > last_user_idx:
+                    rc = m.get("_reasoning_content") or m.get("reasoning_content") or ""
+                    if isinstance(rc, str) and rc:
+                        asst_out["reasoning_content"] = rc
+                out.append(asst_out)
             elif role == "tool":
                 cid = m.get("tool_call_id") or (pending_ids.pop(0) if pending_ids else f"call_{seq}")
                 out.append(
@@ -123,7 +137,7 @@ class OpenAICompatBackend(LLMBackend):
     def _completions_payload(
         self, messages: list[dict[str, Any]], *, tools, model: str, temperature: float | None, effort: str | None
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"model": model, "messages": self._normalize_messages(messages), "stream": True}
+        payload: dict[str, Any] = {"model": model, "messages": self._normalize_messages(messages, model=model), "stream": True}
         if self.name in _USAGE_STREAM_PROVIDERS and not self._no_stream_usage:
             payload["stream_options"] = {"include_usage": True}
         if temperature is not None:
@@ -151,6 +165,11 @@ class OpenAICompatBackend(LLMBackend):
                 if key == "stream_options":
                     self._no_stream_usage = True
                 changed = True
+        if "reasoning_content" in err_low and isinstance(payload.get("messages"), list):
+            for msg in payload["messages"]:
+                if isinstance(msg, dict) and "reasoning_content" in msg:
+                    msg.pop("reasoning_content", None)
+                    changed = True
         return changed
 
     async def _stream_completions_once(self, payload: dict[str, Any], progress_callback=None):

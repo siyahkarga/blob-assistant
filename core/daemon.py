@@ -1238,6 +1238,10 @@ class ProviderKeyPayload(BaseModel):
     base_url: str | None = None
 
 
+class CliConfigPayload(BaseModel):
+    exe: str = ""
+
+
 class SubscriptionPastePayload(BaseModel):
     redirect: str = ""
 
@@ -1914,10 +1918,17 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.get("/api/agent-chats")
     async def api_agent_chats(_sess=Depends(_require_auth)):
         from core import agent_chats
+        from core.cli_harnesses import cli_id_for_agent_chat, probe_cli
 
         out = []
         for agent, info in agent_chats.AGENTS.items():
             snap = rt.db.get_kv(f"agent_chats.{agent}", None)
+            cli_id = cli_id_for_agent_chat(agent)
+            cli_installed = False
+            if cli_id:
+                rec = rt.db.get_provider_secret(cli_id)
+                custom_exe = str((rec or {}).get("base_url") or "").strip()
+                cli_installed = bool((await asyncio.to_thread(probe_cli, cli_id, custom_exe)).get("installed"))
             out.append({
                 "id": agent,
                 "label": info["label"],
@@ -1925,6 +1936,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
                 "imported": bool(snap),
                 "imported_at": (snap or {}).get("imported_at", ""),
                 "items": (snap or {}).get("items", []),
+                "cli_id": cli_id,
+                "cli_installed": cli_installed,
             })
         return {"agents": out}
 
@@ -1968,6 +1981,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.get("/api/agent-chats/{agent}/{cid}")
     async def api_agent_chat_read(agent: str, cid: str, limit: int = 300, _sess=Depends(_require_auth)):
         from core import agent_chats
+        from core.cli_harnesses import cli_id_for_agent_chat, probe_cli
 
         it = _ag_item(agent, cid)
         tr = await asyncio.to_thread(agent_chats.transcript, agent, cid, limit)
@@ -1975,6 +1989,14 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="This chat is no longer there.")
         tr["command"] = agent_chats.resume_command(agent, it)
         tr["label"] = agent_chats.AGENTS[agent]["label"]
+        cli_id = cli_id_for_agent_chat(agent)
+        tr["cli_id"] = cli_id
+        if cli_id:
+            rec = rt.db.get_provider_secret(cli_id)
+            custom_exe = str((rec or {}).get("base_url") or "").strip()
+            tr["cli_installed"] = bool((await asyncio.to_thread(probe_cli, cli_id, custom_exe)).get("installed"))
+        else:
+            tr["cli_installed"] = False
         return tr
 
     @app.get("/api/agent-chats/{agent}/{cid}/image")
@@ -1996,6 +2018,92 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         it = _ag_item(agent, cid)
         why = await asyncio.to_thread(agent_chats.open_in_terminal, agent, it)
         return {"ok": not why, "error": why, "command": agent_chats.resume_command(agent, it)}
+
+    @app.post("/api/agent-chats/{agent}/{cid}/continue-in-blob")
+    async def api_agent_chat_continue_in_blob(agent: str, cid: str, _sess=Depends(_require_auth)):
+        """Open or reuse a live Blob Agent chat linked to this external CLI session so you can keep chatting right in Blob."""
+        from core import agent_chats
+        from core.cli_harnesses import CLI_HARNESS_MAP, cli_id_for_agent_chat, cli_session_kv_key, resolve_cli_exe
+
+        it = _ag_item(agent, cid)
+        cli_id = cli_id_for_agent_chat(agent)
+        if not cli_id or cli_id not in CLI_HARNESS_MAP:
+            raise HTTPException(status_code=400, detail=f"In-app CLI continuation is not supported for {agent} yet.")
+        rec = rt.db.get_provider_secret(cli_id)
+        custom_exe = str((rec or {}).get("base_url") or "").strip()
+        exe = await asyncio.to_thread(resolve_cli_exe, cli_id, custom_exe)
+        if not exe:
+            spec = CLI_HARNESS_MAP[cli_id]
+            raise HTTPException(
+                status_code=400,
+                detail=f"{spec['name']} (`{spec['exe']}`) was not found on this computer. Install it or set its path in Settings → Providers & Keys.",
+            )
+
+        link_key = f"agent_chat_link.{agent}.{cid}"
+        existing_sid = str(rt.db.get_kv(link_key, "") or "").strip()
+        if existing_sid:
+            existing = rt.db.get_session(existing_sid)
+            if existing and not existing.get("archived"):
+                rt.db.set_kv(cli_session_kv_key(existing_sid, cli_id), cid)
+                return {"ok": True, "session": existing, "cli_id": cli_id, "reused": True}
+
+        cwd = str(it.get("cwd") or "").strip()
+        base_dir = agent_chats.base_folder(cwd) or cwd
+        project_id = ""
+        if base_dir:
+            norm_base = os.path.normcase(os.path.realpath(base_dir)) if Path(base_dir).exists() else base_dir
+            for proj in rt.db.list_projects("age"):
+                if proj.get("archived"):
+                    continue
+                pw = str(proj.get("workspace_dir") or "").strip()
+                if not pw:
+                    continue
+                norm_pw = os.path.normcase(os.path.realpath(pw)) if Path(pw).exists() else pw
+                if norm_pw == norm_base:
+                    project_id = proj["id"]
+                    break
+
+        label = agent_chats.AGENTS[agent]["label"]
+        title = str(it.get("title") or f"{label} chat").strip()[:90]
+        sess = rt.db.create_session(
+            "age",
+            title=title,
+            project_id=project_id,
+            workspace_dir=cwd,
+            auto_workspace=not bool(cwd),
+            backend=cli_id,
+            model="default",
+        )
+        rt.db.set_kv(cli_session_kv_key(sess["id"], cli_id), cid)
+        rt.db.set_kv(link_key, sess["id"])
+
+        # Seed recent read-only transcript messages so the user sees context right away in Blob's chat stream
+        tr = await asyncio.to_thread(agent_chats.transcript, agent, cid, 40)
+        if tr and isinstance(tr.get("messages"), list):
+            scope = rt.db.persona_scope("age", sess["id"])
+            owner_name = settings.get("app.owner_name", "User")
+            seed_msgs = tr["messages"][-30:]
+            base_ts = time.time() - len(seed_msgs) * 0.01
+            for idx, m in enumerate(seed_msgs):
+                role = "user" if m.get("role") == "user" else "assistant"
+                txt = str(m.get("text") or "").strip()
+                tools_list = m.get("tools") or []
+                if not txt and not tools_list:
+                    continue
+                meta_m: dict[str, Any] = {"imported_from": agent, "cli_session_id": cid}
+                if tools_list:
+                    meta_m["tools_summary"] = ", ".join(str(t.get("name") or t.get("tool") or "") for t in tools_list if isinstance(t, dict))[:300]
+                    meta_m["tool_count"] = len(tools_list)
+                rt.db.add_message(
+                    scope=scope,
+                    channel="web",
+                    sender_role=role,
+                    sender_name=owner_name if role == "user" else label,
+                    content=txt or f"*({len(tools_list)} tool step(s))*",
+                    meta=meta_m,
+                    created_ts=base_ts + idx * 0.01,
+                )
+        return {"ok": True, "session": sess, "cli_id": cli_id, "reused": False}
 
     @app.post("/api/projects")
     async def create_project(payload: ProjectCreatePayload, _sess=Depends(_require_auth)):
@@ -2982,14 +3090,35 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         entry = next((p for p in providers if p["id"] == pid), None)
         return {"ok": True, "provider": entry, "providers": providers}
 
+    @app.post("/api/providers/{provider_id}/cli-config")
+    async def api_save_cli_config(provider_id: str, payload: CliConfigPayload, _sess=Depends(_require_auth)):
+        from core.cli_harnesses import clear_probe_cache, is_cli_harness
+
+        pid = (provider_id or "").lower().strip()
+        if not is_cli_harness(pid):
+            raise HTTPException(status_code=404, detail=f"Unknown CLI harness: {pid}")
+        exe_val = (payload.exe or "").strip()
+        if exe_val:
+            rt.db.set_provider_secret(pid, api_key="", base_url=exe_val)
+        else:
+            rt.db.delete_provider_secret(pid)
+        clear_probe_cache(pid)
+        providers = await rt.llm_factory.list_remote_providers(fetch_live_for=pid)
+        entry = next((p for p in providers if p["id"] == pid), None)
+        return {"ok": True, "provider": entry, "providers": providers}
+
     @app.post("/api/providers/{provider_id}/refresh")
     async def api_refresh_provider_models(provider_id: str, _sess=Depends(_require_auth)):
+        from core.cli_harnesses import clear_probe_cache, is_cli_harness
         from core.llm.remote_providers import REMOTE_PROVIDER_MAP
 
         pid = (provider_id or "").lower().strip()
-        if pid not in REMOTE_PROVIDER_MAP:
+        if pid not in REMOTE_PROVIDER_MAP and not is_cli_harness(pid):
             raise HTTPException(status_code=404, detail=f"Unknown provider: {pid}")
-        rt.llm_factory.invalidate_provider(pid)
+        if is_cli_harness(pid):
+            clear_probe_cache(pid)
+        else:
+            rt.llm_factory.invalidate_provider(pid)
         providers = await rt.llm_factory.list_remote_providers(fetch_live_for=pid)
         entry = next((p for p in providers if p["id"] == pid), None)
         return {"ok": True, "provider": entry, "providers": providers}

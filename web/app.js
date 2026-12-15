@@ -3724,6 +3724,32 @@ async function openAgentChat(agent, cid, limit = 300) {
       else { await copyText(r.command); uiToast(`${r.error} — ${window.t("ag_copied")}`, "warn", 6000); }
     } catch (err) { uiToast(err.message || String(err), "error"); }
   };
+  const blobBtn = $("ag-blob-btn");
+  if (blobBtn) {
+    const canBlob = Boolean(tr.cli_id);
+    blobBtn.classList.toggle("hidden", !canBlob);
+    blobBtn.disabled = false;
+    blobBtn.title = tr.cli_installed ? "" : `${a?.label || agent} CLI not detected yet — install it or set its path in Settings → Providers & Keys`;
+    blobBtn.onclick = async () => {
+      blobBtn.disabled = true;
+      try {
+        const res = await api(`/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}/continue-in-blob`, { method: "POST" });
+        const sess = res.session;
+        if (sess?.id) {
+          state.activeSessionByPersona.age = sess.id;
+          localStorage.setItem("my_assistant_session_age", sess.id);
+          await loadPersonaSessions("age");
+          await openAgentProjectChat(sess.id, sess.project_id || null);
+          uiToast((window.t("ag_continued_in_blob") || "Opened in Blob").replace("{agent}", a?.label || agent), "success", 3500);
+          $("chat-input")?.focus();
+        }
+      } catch (err) {
+        uiToast(err.message || String(err), "error", 5000);
+      } finally {
+        blobBtn.disabled = false;
+      }
+    };
+  }
 }
 
 function startInlineRename(titleEl, currentValue, onCommit) {
@@ -5388,6 +5414,16 @@ function isRemoteBackend(backend) {
   return Boolean(backend && backend !== "ollama" && backend !== "openai_compat");
 }
 
+function isCliProvider(prov) {
+  return Boolean(prov && prov.auth === "cli");
+}
+
+function isCliBackend(backend) {
+  if (!backend) return false;
+  if ((state.remoteProviders || []).some((p) => p.id === backend && p.auth === "cli")) return true;
+  return String(backend).endsWith("_cli");
+}
+
 const DEFAULT_EFFORT_PROFILES = {
   local: [
     { id: "low", label: "Low", desc: "Fastest response, minimal local thinking" },
@@ -5430,6 +5466,13 @@ function getEffortLevelsForBackend(backend) {
 function formatModelDisplayName(backend, modelId) {
   const raw = String(modelId || "").trim();
   if (!raw) return "";
+  if (isCliBackend(backend)) {
+    const prov = (state.remoteProviders || []).find((p) => p.id === backend);
+    const cliName = prov ? subDisplayName(prov) : backend;
+    if (raw === "default" || raw === "auto") return cliName;
+    const hit = (prov?.models || []).find((m) => m.name === raw);
+    return `${cliName} · ${hit?.label || raw}`;
+  }
   if (isRemoteBackend(backend)) {
     const prov = (state.remoteProviders || []).find((p) => p.id === backend);
     const hit = (prov?.models || []).find((m) => m.name === raw);
@@ -5550,7 +5593,7 @@ async function loadRemoteProviders() {
     state.remoteProviders = res.providers || [];
     refreshActivePersonaHeader();
     syncEffortAndPermUI();
-    if (!$("model-picker-menu")?.classList.contains("hidden") && state.modelPickerTab === "remote") {
+    if (!$("model-picker-menu")?.classList.contains("hidden") && (state.modelPickerTab === "remote" || state.modelPickerTab === "cli")) {
       renderQuickModelList();
     }
     if (state.activeView === "settings" && state.activeSettingsTab === "personas") {
@@ -5600,7 +5643,7 @@ async function switchPersonaModel(backend, modelName) {
       ? ` · Freed VRAM (${res.unloaded_models.join(", ")})`
       : "";
     const niceName = formatModelDisplayName(backend, modelName);
-    const tag = isRemoteBackend(backend) ? `☁️ ${niceName}` : niceName;
+    const tag = isCliBackend(backend) ? `💻 ${niceName}` : (isRemoteBackend(backend) ? `☁️ ${niceName}` : niceName);
     const scopeNote = eff.isPerChat ? " (this chat)" : "";
     uiToast(`Switched to ${tag}${scopeNote}${freed}`, "success", 3200);
   } catch (e) {
@@ -5614,14 +5657,17 @@ function renderQuickModelList() {
   const eff = getActiveChatModelConfig();
   const currentModel = eff.model || "";
   const currentBackend = eff.backend || "ollama";
-  const isRemoteTab = state.modelPickerTab === "remote";
+  const tab = state.modelPickerTab || "local";
+  const isRemoteTab = tab === "remote";
+  const isCliTab = tab === "cli";
 
   syncEffortAndPermUI();
-  $("model-tab-local")?.classList.toggle("active", !isRemoteTab);
+  $("model-tab-local")?.classList.toggle("active", !isRemoteTab && !isCliTab);
   $("model-tab-remote")?.classList.toggle("active", isRemoteTab);
+  $("model-tab-cli")?.classList.toggle("active", isCliTab);
 
   list.innerHTML = "";
-  if (!isRemoteTab) {
+  if (!isRemoteTab && !isCliTab) {
     const ollamaModels = [...(state.system?.available_models?.ollama || [])]
       .sort((a, b) => (Number(b.size_gb) || 0) - (Number(a.size_gb) || 0));
     const names = ollamaModels.map((m) => ({ name: m.name, meta: m.size_gb ? `${m.size_gb} GB · Local GPU` : "Ollama Local" }));
@@ -5653,18 +5699,20 @@ function renderQuickModelList() {
     return;
   }
 
-  // Remote API Providers tab (with inline Fernet-encrypted API key entry!)
-  const providers = state.remoteProviders || [];
-  if (!providers.length) {
-    list.innerHTML = `<div class="muted small" style="padding:10px;">Loading remote API providers…</div>`;
+  // Remote API or Official CLI Agents tab
+  const allProvs = state.remoteProviders || [];
+  if (!allProvs.length) {
+    list.innerHTML = `<div class="muted small" style="padding:10px;">Loading providers…</div>`;
     loadRemoteProviders();
     return;
   }
+  const providers = isCliTab ? allProvs.filter(isCliProvider) : allProvs.filter((p) => !isCliProvider(p));
 
   for (const prov of providers) {
     const isExpanded = state.expandedRemoteProvider === prov.id;
     const isEditing = state.editingKeyProvider === prov.id;
     const isActiveProv = currentBackend === prov.id;
+    const isCli = isCliProvider(prov);
     const card = document.createElement("div");
     card.className = `remote-prov-card ${isExpanded ? "open" : ""}`;
 
@@ -5672,11 +5720,15 @@ function renderQuickModelList() {
     head.type = "button";
     head.className = "remote-prov-head";
     const isSub = isSubscriptionProvider(prov);
-    const rightBadge = isSub && prov.needs_reauth
-      ? `<span class="sub-badge warn">${escapeHtml(window.t("sub_reauth"))}</span>`
-      : prov.configured
-        ? `<span class="remote-key-hint" title="${isSub ? escapeHtml(window.t("sub_connected")) : "Encrypted API key saved"}">${escapeHtml(prov.key_hint || "Configured")}</span>`
-        : `<span class="muted" style="font-size:10.8px;">${isSub ? escapeHtml(window.t("sub_signin_short")) : "+ API key"}</span>`;
+    const rightBadge = isCli
+      ? (prov.configured
+          ? `<span class="remote-key-hint" title="${escapeHtml(prov.exe || prov.exe_name || "")}">${escapeHtml(prov.key_hint || window.t("cli_installed") || "Installed")}</span>`
+          : `<span class="muted" style="font-size:10.8px;">${escapeHtml(window.t("cli_not_installed") || "Not installed")}</span>`)
+      : isSub && prov.needs_reauth
+        ? `<span class="sub-badge warn">${escapeHtml(window.t("sub_reauth"))}</span>`
+        : prov.configured
+          ? `<span class="remote-key-hint" title="${isSub ? escapeHtml(window.t("sub_connected")) : "Encrypted API key saved"}">${escapeHtml(prov.key_hint || "Configured")}</span>`
+          : `<span class="muted" style="font-size:10.8px;">${isSub ? escapeHtml(window.t("sub_signin_short")) : "+ API key"}</span>`;
     head.innerHTML = `
       <span class="remote-prov-left">
         <span class="remote-status-dot ${prov.configured ? "on" : ""}"></span>
@@ -5702,7 +5754,58 @@ function renderQuickModelList() {
       body.className = "remote-prov-body";
       body.onclick = (e) => e.stopPropagation();
 
-      if (isSub && (!prov.configured || prov.needs_reauth)) {
+      if (isCli && (!prov.configured || isEditing)) {
+        const note = document.createElement("div");
+        note.className = "remote-key-note";
+        note.innerHTML = `${escapeHtml(prov.account_hint || "")}<br><span class="mono">${escapeHtml(prov.install_hint || "")}</span><br>${escapeHtml(prov.login_hint || "")}`;
+        body.appendChild(note);
+
+        const pathRow = document.createElement("div");
+        pathRow.className = "remote-key-row";
+        const pathInp = document.createElement("input");
+        pathInp.type = "text";
+        pathInp.autocomplete = "off";
+        pathInp.spellcheck = false;
+        pathInp.placeholder = window.t("cli_path_placeholder") || `Path to ${prov.exe_name} (optional)…`;
+        pathInp.value = prov.custom_exe || "";
+        const savePathBtn = document.createElement("button");
+        savePathBtn.type = "button";
+        savePathBtn.className = "btn-primary small";
+        savePathBtn.textContent = window.t("cli_detect") || "Detect";
+        const doSaveCli = async () => {
+          savePathBtn.disabled = true;
+          savePathBtn.textContent = "…";
+          try {
+            const res = await api(`/api/providers/${encodeURIComponent(prov.id)}/cli-config`, {
+              method: "POST",
+              body: { exe: pathInp.value.trim() },
+            });
+            state.remoteProviders = res.providers || state.remoteProviders;
+            state.editingKeyProvider = null;
+            const found = res.provider?.configured;
+            uiToast(found ? `💻 ${prov.name} ready (${res.provider.exe})` : `${prov.name} (\`${prov.exe_name}\`) not found yet`, found ? "success" : "warn", 3200);
+            renderQuickModelList();
+            if (state.activeView === "settings" && state.activeSettingsTab === "providers") renderSettingsProvidersVault();
+          } catch (err) {
+            uiToast(err.message || String(err), "error");
+            savePathBtn.disabled = false;
+            savePathBtn.textContent = window.t("cli_detect") || "Detect";
+          }
+        };
+        savePathBtn.onclick = doSaveCli;
+        pathInp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doSaveCli(); } };
+        pathRow.appendChild(pathInp);
+        pathRow.appendChild(savePathBtn);
+        if (isEditing) {
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "remote-mini-btn";
+          cancelBtn.textContent = "✕";
+          cancelBtn.onclick = () => { state.editingKeyProvider = null; renderQuickModelList(); };
+          pathRow.appendChild(cancelBtn);
+        }
+        body.appendChild(pathRow);
+      } else if (isSub && (!prov.configured || prov.needs_reauth)) {
         const note = document.createElement("div");
         note.className = "remote-key-note";
         note.textContent = prov.plan_hint || "";
@@ -5795,9 +5898,11 @@ function renderQuickModelList() {
         // Configured provider: toolbar + searchable models list + custom model slug
         const bar = document.createElement("div");
         bar.className = "remote-prov-bar";
-        bar.innerHTML = isSub
-          ? `<span>✅ ${escapeHtml(window.t("sub_using_plan").replace("{name}", subDisplayName(prov)))}${prov.usage_url ? ` · <a href="${escapeHtml(prov.usage_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(window.t("sub_manage_usage"))}</a>` : ""}</span>`
-          : `<span>🔐 Key: <span class="mono">${escapeHtml(prov.key_hint || "saved")}</span></span>`;
+        bar.innerHTML = isCli
+          ? `<span>💻 <span class="mono" title="${escapeHtml(prov.exe || "")}">${escapeHtml(prov.key_hint || prov.exe_name || "CLI")}</span></span>`
+          : isSub
+            ? `<span>✅ ${escapeHtml(window.t("sub_using_plan").replace("{name}", subDisplayName(prov)))}${prov.usage_url ? ` · <a href="${escapeHtml(prov.usage_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(window.t("sub_manage_usage"))}</a>` : ""}</span>`
+            : `<span>🔐 Key: <span class="mono">${escapeHtml(prov.key_hint || "saved")}</span></span>`;
         const barActs = document.createElement("span");
         barActs.style.cssText = "display:inline-flex;gap:4px;";
 
@@ -5840,7 +5945,15 @@ function renderQuickModelList() {
         };
 
         barActs.appendChild(refBtn);
-        if (isSub) {
+        if (isCli) {
+          const pathBtn = document.createElement("button");
+          pathBtn.type = "button";
+          pathBtn.className = "remote-mini-btn";
+          pathBtn.title = "Set custom executable path";
+          pathBtn.textContent = "⚙ Path";
+          pathBtn.onclick = () => { state.editingKeyProvider = prov.id; renderQuickModelList(); };
+          barActs.appendChild(pathBtn);
+        } else if (isSub) {
           const outBtn = document.createElement("button");
           outBtn.type = "button";
           outBtn.className = "remote-mini-btn danger";
@@ -6511,7 +6624,7 @@ function refreshActivePersonaHeader() {
   const eff = getActiveChatModelConfig();
   if ($("picker-model-label")) {
     const niceName = formatModelDisplayName(eff.backend, eff.model);
-    $("picker-model-label").textContent = isRemoteBackend(eff.backend) ? `☁️ ${niceName}` : niceName;
+    $("picker-model-label").textContent = isCliBackend(eff.backend) ? `💻 ${niceName}` : (isRemoteBackend(eff.backend) ? `☁️ ${niceName}` : niceName);
     $("picker-model-label").title = eff.model || "";
   }
   syncEffortAndPermUI();
@@ -11291,6 +11404,65 @@ function renderKeyGuide(prov) {
   return det;
 }
 
+function renderCliProviderCard(prov) {
+  const card = document.createElement("div");
+  card.className = `prov-vault-card ${prov.configured ? "configured" : ""}`;
+  card.innerHTML = `
+    <div class="prov-vault-head">
+      <span class="prov-vault-name">
+        <span class="remote-status-dot ${prov.configured ? "on" : ""}"></span>
+        <span>${escapeHtml(prov.name)}</span>
+      </span>
+      <span style="display:inline-flex;align-items:center;gap:6px;">
+        ${prov.configured
+          ? `<span class="remote-key-hint" title="${escapeHtml(prov.exe || "")}">${escapeHtml(prov.key_hint || window.t("cli_installed") || "Installed")}</span>`
+          : `<span class="muted small">${escapeHtml(window.t("cli_not_installed") || "Not installed")}</span>`}
+      </span>
+    </div>
+    <div class="prov-vault-sub">${escapeHtml(prov.account_hint || "")}</div>
+    ${prov.exe
+      ? `<div class="prov-vault-sub mono" style="font-size:10.5px;opacity:0.8;word-break:break-all;">${escapeHtml(prov.exe)}</div>`
+      : `<div class="prov-vault-sub mono" style="font-size:10.5px;opacity:0.85;">${escapeHtml(prov.install_hint || "")}</div>`}
+    <div class="prov-vault-sub" style="font-size:11px;opacity:0.85;">${escapeHtml(prov.login_hint || "")}${prov.docs_url ? ` · <a href="${escapeHtml(prov.docs_url)}" target="_blank" rel="noopener noreferrer">Docs</a>` : ""}</div>
+  `;
+  const row = document.createElement("div");
+  row.className = "remote-key-row";
+  const pathInp = document.createElement("input");
+  pathInp.type = "text";
+  pathInp.autocomplete = "off";
+  pathInp.spellcheck = false;
+  pathInp.placeholder = window.t("cli_path_placeholder") || `Custom path to ${prov.exe_name} (optional)…`;
+  pathInp.value = prov.custom_exe || "";
+  const detectBtn = document.createElement("button");
+  detectBtn.type = "button";
+  detectBtn.className = "btn-primary small";
+  detectBtn.textContent = window.t("cli_detect") || "Detect";
+  const doDetect = async () => {
+    detectBtn.disabled = true;
+    detectBtn.textContent = "…";
+    try {
+      const res = await api(`/api/providers/${encodeURIComponent(prov.id)}/cli-config`, {
+        method: "POST",
+        body: { exe: pathInp.value.trim() },
+      });
+      state.remoteProviders = res.providers || state.remoteProviders;
+      const ok = res.provider?.configured;
+      uiToast(ok ? `💻 ${prov.name} detected (${res.provider.exe})` : `${prov.name} (\`${prov.exe_name}\`) not found`, ok ? "success" : "warn", 3200);
+      renderSettingsProvidersVault();
+    } catch (err) {
+      uiToast(err.message || String(err), "error");
+      detectBtn.disabled = false;
+      detectBtn.textContent = window.t("cli_detect") || "Detect";
+    }
+  };
+  detectBtn.onclick = doDetect;
+  pathInp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doDetect(); } };
+  row.appendChild(pathInp);
+  row.appendChild(detectBtn);
+  card.appendChild(row);
+  return card;
+}
+
 function renderSettingsProvidersVault() {
   const grid = $("settings-providers-grid");
   if (!grid) return;
@@ -11298,6 +11470,8 @@ function renderSettingsProvidersVault() {
   grid.innerHTML = "";
   const subGrid = $("settings-subscriptions-grid");
   if (subGrid) subGrid.innerHTML = "";
+  const cliGrid = $("settings-cli-grid");
+  if (cliGrid) cliGrid.innerHTML = "";
   if (!allProviders.length) {
     grid.innerHTML = `<div class="muted small">Loading providers…</div>`;
     return;
@@ -11305,7 +11479,10 @@ function renderSettingsProvidersVault() {
   for (const prov of allProviders.filter(isSubscriptionProvider)) {
     (subGrid || grid).appendChild(renderSubscriptionCard(prov));
   }
-  const providers = allProviders.filter((p) => !isSubscriptionProvider(p));
+  for (const prov of allProviders.filter(isCliProvider)) {
+    (cliGrid || grid).appendChild(renderCliProviderCard(prov));
+  }
+  const providers = allProviders.filter((p) => !isSubscriptionProvider(p) && !isCliProvider(p));
   for (const prov of providers) {
     const card = document.createElement("div");
     card.className = `prov-vault-card ${prov.configured ? "configured" : ""}`;
@@ -12151,7 +12328,7 @@ function bindStaticEvents() {
     e.stopPropagation();
     togglePopover("model-picker-menu", "btn-model-picker", () => {
       const eff = getActiveChatModelConfig();
-      state.modelPickerTab = isRemoteBackend(eff.backend) ? "remote" : "local";
+      state.modelPickerTab = isCliBackend(eff.backend) ? "cli" : (isRemoteBackend(eff.backend) ? "remote" : "local");
       if (isRemoteBackend(eff.backend)) state.expandedRemoteProvider = eff.backend;
       renderQuickModelList();
       loadRemoteProviders();
@@ -12168,6 +12345,14 @@ function bindStaticEvents() {
     renderQuickModelList();
     if (!state.remoteProviders.length) loadRemoteProviders();
   };
+  if ($("model-tab-cli")) {
+    $("model-tab-cli").onclick = (e) => {
+      e.stopPropagation();
+      state.modelPickerTab = "cli";
+      renderQuickModelList();
+      if (!state.remoteProviders.length) loadRemoteProviders();
+    };
+  }
   $("btn-perm-picker").onclick = (e) => { e.stopPropagation(); togglePopover("perm-picker-menu", "btn-perm-picker", syncEffortAndPermUI); };
 
   document.addEventListener("click", (e) => {

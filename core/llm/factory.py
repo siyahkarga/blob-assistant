@@ -186,6 +186,49 @@ class LLMFactory:
                 entry["needs_reauth"] = bool(sub_status.get("needs_reauth"))
                 entry["subscription"] = spec.get("subscription", "")
             out.append(entry)
+
+        # Official External CLI Harnesses (Claude Code, Gemini CLI, Codex CLI, OpenCode, DeepSeek Harness)
+        import asyncio as _aio
+        from pathlib import Path as _Path
+        from core.cli_harnesses import CLI_HARNESSES, probe_cli
+
+        for spec in CLI_HARNESSES:
+            hid = spec["id"]
+            custom_exe = ""
+            if self._db is not None:
+                rec = self._db.get_provider_secret(hid)
+                if rec and rec.get("base_url"):
+                    custom_exe = str(rec["base_url"]).strip()
+            probe = await _aio.to_thread(probe_cli, hid, custom_exe, force=(fetch_live_for == hid))
+            installed = bool(probe.get("installed"))
+            exe_path = str(probe.get("exe") or "")
+            ver = str(probe.get("version") or "")
+            hint = ver or (_Path(exe_path).name if exe_path else "")
+            out.append(
+                {
+                    "id": hid,
+                    "name": spec["name"],
+                    "protocol": "cli_harness",
+                    "auth": "cli",
+                    "base_url": custom_exe,
+                    "exe": exe_path,
+                    "exe_name": spec["exe"],
+                    "custom_exe": custom_exe,
+                    "version": ver,
+                    "needs_base_url": False,
+                    "key_placeholder": "",
+                    "docs_hint": spec.get("docs_url", ""),
+                    "docs_url": spec.get("docs_url", ""),
+                    "account_hint": spec.get("account_hint", ""),
+                    "install_hint": spec.get("install_hint", ""),
+                    "login_hint": spec.get("login_hint", ""),
+                    "key_guide": [],
+                    "effort_levels": list(spec.get("effort_levels") or LOCAL_EFFORT_LEVELS),
+                    "configured": installed,
+                    "key_hint": hint,
+                    "models": list(spec.get("default_models") or []),
+                }
+            )
         return out
 
     async def list_all_models(self) -> dict[str, Any]:

@@ -1,0 +1,348 @@
+"""
+Blob Assistant — Tests for Official External CLI Harnesses, DeepSeek reasoning_content
+round-trip, Contacts Wall isolation, and "Continue in Blob" for imported agent chats.
+
+Run:  PYTHONPATH=. python tests/test_cli_harnesses.py
+"""
+
+from __future__ import annotations
+
+import os as _os
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+_TMP_ROOT = _os.environ.get("MY_ASSISTANT_TEST_TMP") or None
+_ROOT = _tempfile.mkdtemp(prefix="ma_cli_test_", dir=_TMP_ROOT)
+_os.environ["MY_ASSISTANT_DATA_DIR"] = str(_Path(_ROOT) / "data")
+_os.environ["MY_ASSISTANT_USER_PERSONAS_DIR"] = str(_Path(_ROOT) / "personas")
+_os.environ["CLAUDE_CONFIG_DIR"] = str(_Path(_ROOT) / "claude")
+
+import asyncio  # noqa: E402
+import atexit  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import stat  # noqa: E402
+import sys  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+from unittest import mock  # noqa: E402
+
+import yaml  # noqa: E402
+
+import config.settings as _cs  # noqa: E402
+
+_CFG = _Path(_ROOT) / "cfg"
+_CFG.mkdir(parents=True, exist_ok=True)
+_cs.LOCAL_CONFIG_PATH = _CFG / "local_config.yaml"
+_cs.LEGACY_REPO_LOCAL_CONFIG_PATH = _CFG / "legacy_local_config.yaml"
+_cs.LOCAL_CONFIG_PATH.write_text(
+    yaml.safe_dump({"security": {"allowed_hosts": ["testserver"]}, "update": {"auto_check": False}}),
+    encoding="utf-8",
+)
+_cs.settings.reload()
+atexit.register(lambda: shutil.rmtree(_ROOT, ignore_errors=True))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from capabilities import load_all_capabilities  # noqa: E402
+from core import cli_harnesses as ch  # noqa: E402
+from core.daemon import AssistantRuntime, create_app  # noqa: E402
+from core.llm.openai_compat import OpenAICompatBackend  # noqa: E402
+
+ORIGIN = {"Origin": "http://testserver"}
+CLAUDE_SID = "11111111-2222-4333-8444-555555555555"
+
+
+def _make_mock_cli(tmp_dir: Path, name: str, script_body: str) -> Path:
+    """Create a cross-platform executable wrapper running a Python script."""
+    py_script = tmp_dir / f"{name}.py"
+    py_script.write_text(script_body, encoding="utf-8")
+    if os.name == "nt":
+        wrapper = tmp_dir / f"{name}.cmd"
+        wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8")
+        return wrapper
+    wrapper = tmp_dir / name
+    wrapper.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{py_script}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    return wrapper
+
+
+os = _os
+
+
+class CliHarnessTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        load_all_capabilities()
+        cls.work = Path(_ROOT) / "workspace"
+        cls.work.mkdir(parents=True, exist_ok=True)
+        cls.rt = AssistantRuntime(db_path=Path(_ROOT) / "cli_test.sqlite3", start_channels=False)
+        cls.app = create_app(cls.rt)
+        cls.client_cm = TestClient(cls.app)
+        cls.client = cls.client_cm.__enter__()
+        if cls.client.get("/api/auth/status").json().get("needs_setup"):
+            cls.client.post("/api/auth/setup", json={"password": "Correct-Horse-9"}, headers=ORIGIN)
+        r = cls.client.post("/api/auth/login", json={"password": "Correct-Horse-9"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.client_cm.__exit__(None, None, None)
+
+    def test_01_command_builders_for_all_five_clis(self):
+        # Claude Code: fresh + resume + plan mode
+        argv, stdin_txt = ch.build_cli_command(
+            "claude_cli", "/usr/bin/claude", "hello world", model="sonnet", permission_mode="plan"
+        )
+        self.assertEqual(stdin_txt, "hello world")
+        self.assertIn("--output-format", argv)
+        self.assertIn("stream-json", argv)
+        self.assertIn("--model", argv)
+        self.assertIn("sonnet", argv)
+        self.assertIn("--permission-mode", argv)
+        self.assertIn("plan", argv)
+
+        argv2, _ = ch.build_cli_command(
+            "claude_cli", "/usr/bin/claude", "follow up", model="default", cli_session_id=CLAUDE_SID, permission_mode="auto"
+        )
+        self.assertNotIn("--model", argv2)
+        self.assertIn("--resume", argv2)
+        self.assertIn(CLAUDE_SID, argv2)
+        self.assertIn("acceptEdits", argv2)
+
+        # Gemini CLI
+        g_argv, g_in = ch.build_cli_command(
+            "gemini_cli", "/usr/bin/gemini", "explain", model="gemini-2.5-pro", cli_session_id="g-1", permission_mode="auto"
+        )
+        self.assertIsNone(g_in)
+        self.assertIn("--output-format", g_argv)
+        self.assertIn("stream-json", g_argv)
+        self.assertIn("-m", g_argv)
+        self.assertIn("gemini-2.5-pro", g_argv)
+        self.assertIn("--resume", g_argv)
+        self.assertIn("auto_edit", g_argv)
+
+        # Codex CLI: fresh vs resume
+        cx1, cx_in1 = ch.build_cli_command("codex_cli", "/usr/bin/codex", "fix bug", model="o3", permission_mode="plan")
+        self.assertEqual(cx_in1, "fix bug")
+        self.assertIn("exec", cx1)
+        self.assertIn("--json", cx1)
+        self.assertIn("read-only", cx1)
+        self.assertIn("o3", cx1)
+
+        cx2, _ = ch.build_cli_command("codex_cli", "/usr/bin/codex", "next", cli_session_id="thr_99")
+        self.assertEqual(cx2[1:4], ["exec", "resume", "thr_99"])
+
+        # OpenCode & DeepSeek Harness
+        oc, _ = ch.build_cli_command("opencode_cli", "/usr/bin/opencode", "hi", cli_session_id="oc-1")
+        self.assertIn("run", oc)
+        self.assertIn("-s", oc)
+        self.assertIn("oc-1", oc)
+
+        ds, _ = ch.build_cli_command("deepseek_cli", "/usr/bin/dsh", "hi", model="deepseek-reasoner", cli_session_id="dsh-7")
+        self.assertIn("--session", ds)
+        self.assertIn("dsh-7", ds)
+        self.assertIn("deepseek-reasoner", ds)
+
+    def test_02_stream_parsers_cover_all_clis(self):
+        # Claude Code partial delta + thinking + tool + result
+        e1 = ch.parse_cli_stream_line("claude_cli", json.dumps({"type": "system", "session_id": CLAUDE_SID}))
+        self.assertTrue(any(e["type"] == "session" and e["session_id"] == CLAUDE_SID for e in e1))
+
+        e2 = ch.parse_cli_stream_line(
+            "claude_cli",
+            json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Mer"}}}),
+        )
+        self.assertEqual(e2, [{"type": "delta", "text": "Mer"}])
+
+        e3 = ch.parse_cli_stream_line(
+            "claude_cli",
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"path": "a.py"}}]}}),
+        )
+        self.assertTrue(any(e["type"] == "tool_start" and e["tool"] == "Read" for e in e3))
+
+        # Gemini CLI
+        g1 = ch.parse_cli_stream_line("gemini_cli", json.dumps({"type": "init", "session_id": "gem-42"}))
+        self.assertTrue(any(e["type"] == "session" and e["session_id"] == "gem-42" for e in g1))
+        g2 = ch.parse_cli_stream_line("gemini_cli", json.dumps({"type": "message", "role": "assistant", "content": "Hi", "delta": True}))
+        self.assertEqual(g2, [{"type": "delta", "text": "Hi"}])
+        g3 = ch.parse_cli_stream_line("gemini_cli", json.dumps({"type": "tool_use", "tool_name": "read_file", "parameters": {"path": "x"}}))
+        self.assertEqual(g3[0]["type"], "tool_start")
+
+        # Codex CLI
+        c1 = ch.parse_cli_stream_line("codex_cli", json.dumps({"type": "thread.started", "thread_id": "th-7"}))
+        self.assertTrue(any(e["type"] == "session" and e["session_id"] == "th-7" for e in c1))
+        c2 = ch.parse_cli_stream_line(
+            "codex_cli",
+            json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "Done!"}}),
+        )
+        self.assertEqual(c2, [{"type": "text", "text": "Done!"}])
+
+        # Plain-text fallback
+        raw = ch.parse_cli_stream_line("deepseek_cli", "plain output line")
+        self.assertEqual(raw, [{"type": "raw", "text": "plain output line"}])
+
+    def test_03_deepseek_reasoning_content_roundtrip(self):
+        bk = OpenAICompatBackend(name="deepseek", base_url="https://api.deepseek.com/v1", model="deepseek-reasoner", api_key="sk-test")
+        msgs = [
+            {"role": "user", "content": "turn 1"},
+            {
+                "role": "assistant",
+                "content": "",
+                "_reasoning_content": "old turn thought",
+                "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "a"}}}],
+            },
+            {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": "ok"},
+            {"role": "assistant", "content": "answer 1"},
+            {"role": "user", "content": "turn 2"},
+            {
+                "role": "assistant",
+                "content": "",
+                "_reasoning_content": "current turn thought",
+                "tool_calls": [{"id": "c2", "function": {"name": "grep_code", "arguments": {"q": "x"}}}],
+            },
+            {"role": "tool", "tool_call_id": "c2", "name": "grep_code", "content": "match"},
+        ]
+        norm = bk._normalize_messages(msgs, model="deepseek-reasoner")
+        # Older turn assistant tool_call must NOT carry reasoning_content
+        self.assertNotIn("reasoning_content", norm[1])
+        # Current turn assistant tool_call MUST carry reasoning_content
+        self.assertEqual(norm[5].get("reasoning_content"), "current turn thought")
+
+        # 400 fallback strips reasoning_content cleanly
+        payload = {"model": "deepseek-reasoner", "messages": norm}
+        self.assertTrue(bk._adapt_on_400(payload, "Unknown field: reasoning_content"))
+        self.assertNotIn("reasoning_content", payload["messages"][5])
+
+        # Non-DeepSeek provider does not inject reasoning_content
+        oai = OpenAICompatBackend(name="openai", base_url="https://api.openai.com/v1", model="gpt-4.1", api_key="sk-test")
+        norm_oai = oai._normalize_messages(msgs, model="gpt-4.1")
+        self.assertNotIn("reasoning_content", norm_oai[5])
+
+    def test_04_live_mock_cli_execution_resume_and_orchestrator(self):
+        mock_body = r'''
+import json, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("claude 2.0.0-mock")
+    sys.exit(0)
+prompt = sys.stdin.read().strip()
+resumed = args[args.index("--resume") + 1] if "--resume" in args else ""
+sid = resumed or "mock-cli-sid-777"
+print(json.dumps({"type": "system", "session_id": sid}), flush=True)
+print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Checking prompt..."}}}), flush=True)
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"path": "README.md"}}]}}), flush=True)
+print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "name": "Read", "content": "ok"}]}}), flush=True)
+reply = f"RESUMED({resumed}): {prompt}" if resumed else f"FRESH: {prompt}"
+for part in (reply[:6], reply[6:]):
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": part}}}), flush=True)
+print(json.dumps({"type": "result", "session_id": sid, "result": reply, "usage": {"input_tokens": 12, "output_tokens": 8}}), flush=True)
+'''
+        bin_dir = Path(_ROOT) / "mock_bin"
+        bin_dir.mkdir(exist_ok=True)
+        mock_exe = _make_mock_cli(bin_dir, "mock_claude", mock_body)
+
+        # Configure mock_exe through the real HTTP API
+        r_cfg = self.client.post("/api/providers/claude_cli/cli-config", json={"exe": str(mock_exe)}, headers=ORIGIN)
+        self.assertEqual(r_cfg.status_code, 200, r_cfg.text)
+        body_cfg = r_cfg.json()
+        self.assertTrue(body_cfg["ok"])
+        self.assertTrue(body_cfg["provider"]["configured"])
+        self.assertIn("2.0.0-mock", body_cfg["provider"]["version"])
+
+        # Providers list exposes all 5 CLI harnesses with auth == "cli"
+        provs = self.client.get("/api/providers").json()["providers"]
+        cli_ids = {p["id"] for p in provs if p.get("auth") == "cli"}
+        self.assertEqual(cli_ids, {"claude_cli", "gemini_cli", "codex_cli", "opencode_cli", "deepseek_cli"})
+
+        # Create a Blob Agent session bound to claude_cli and run 2 turns through orchestrator
+        sess = self.rt.db.create_session("age", title="CLI test", workspace_dir=str(self.work), backend="claude_cli", model="sonnet")
+        streamed1: list[str] = []
+
+        async def _cb1(chunk: str) -> None:
+            streamed1.append(chunk)
+
+        res1 = asyncio.run(
+            self.rt.orchestrator.chat_persona(
+                persona_id="age",
+                user_text="Merhaba Claude",
+                session_id=sess["id"],
+                stream_callback=_cb1,
+            )
+        )
+        self.assertEqual(res1.text, "FRESH: Merhaba Claude")
+        self.assertEqual("".join(streamed1), "FRESH: Merhaba Claude")
+        self.assertEqual(res1.meta.get("cli_session_id"), "mock-cli-sid-777")
+        self.assertEqual(res1.meta.get("tool_count"), 1)
+        self.assertIn("Checking prompt", res1.meta.get("thinking", ""))
+
+        # Turn 2 must automatically pass `--resume mock-cli-sid-777`!
+        res2 = asyncio.run(
+            self.rt.orchestrator.chat_persona(
+                persona_id="age",
+                user_text="Devam et",
+                session_id=sess["id"],
+            )
+        )
+        self.assertEqual(res2.text, "RESUMED(mock-cli-sid-777): Devam et")
+
+        # Refresh endpoint works for CLI harnesses too
+        r_ref = self.client.post("/api/providers/claude_cli/refresh", headers=ORIGIN)
+        self.assertEqual(r_ref.status_code, 200, r_ref.text)
+        self.assertTrue(r_ref.json()["provider"]["configured"])
+
+    def test_05_contacts_wall_blocks_cli_harness_for_assistant_persona(self):
+        # Assistant persona has contact access — must stay local Ollama even if configured to claude_cli
+        ass_persona = self.rt.personas.get("ass")
+        orig_bk, orig_m = ass_persona.backend, ass_persona.model
+        try:
+            ass_persona.backend = "claude_cli"
+            ass_persona.model = "sonnet"
+            eff_bk, _ = self.rt.orchestrator._resolve_session_model(ass_persona, None)
+            self.assertEqual(eff_bk, "ollama")
+        finally:
+            ass_persona.backend, ass_persona.model = orig_bk, orig_m
+
+    def test_06_continue_imported_claude_chat_in_blob(self):
+        # Create a mock Claude Code session file on disk and import it via /api/agent-chats/import
+        proj_dir = Path(_os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "testproj"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        jsonl = proj_dir / f"{CLAUDE_SID}.jsonl"
+        rows = [
+            {"type": "user", "cwd": str(self.work), "timestamp": "2026-12-15T10:00:00Z", "message": {"role": "user", "content": "Build a CLI helper"}},
+            {"type": "assistant", "cwd": str(self.work), "timestamp": "2026-12-15T10:00:05Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "Sure, I built it."}]}},
+        ]
+        jsonl.write_text("\n".join(json.dumps(x, separators=(",", ":")) for x in rows) + "\n", encoding="utf-8")
+
+        imp = self.client.post("/api/agent-chats/import", json={"agents": ["claude_code"]}, headers=ORIGIN)
+        self.assertEqual(imp.status_code, 200, imp.text)
+        self.assertEqual(imp.json()["imported"]["claude_code"], 1)
+
+        # Transcript includes cli_id == "claude_cli"
+        tr = self.client.get(f"/api/agent-chats/claude_code/{CLAUDE_SID}").json()
+        self.assertEqual(tr["cli_id"], "claude_cli")
+
+        # Continue in Blob creates a live claude_cli session linked to CLAUDE_SID and imports history
+        cont1 = self.client.post(f"/api/agent-chats/claude_code/{CLAUDE_SID}/continue-in-blob", headers=ORIGIN)
+        self.assertEqual(cont1.status_code, 200, cont1.text)
+        d1 = cont1.json()
+        self.assertTrue(d1["ok"])
+        self.assertFalse(d1["reused"])
+        sess = d1["session"]
+        self.assertEqual(sess["backend"], "claude_cli")
+        self.assertEqual(sess["model"], "default")
+        self.assertEqual(self.rt.db.get_kv(ch.cli_session_kv_key(sess["id"], "claude_cli")), CLAUDE_SID)
+
+        msgs = self.rt.db.get_recent_messages(self.rt.db.persona_scope("age", sess["id"]), limit=20)
+        self.assertEqual(len(msgs), 2)
+        self.assertIn("Build a CLI helper", msgs[0]["content"])
+
+        # Second click reuses the exact same Blob session
+        cont2 = self.client.post(f"/api/agent-chats/claude_code/{CLAUDE_SID}/continue-in-blob", headers=ORIGIN)
+        self.assertEqual(cont2.status_code, 200, cont2.text)
+        self.assertTrue(cont2.json()["reused"])
+        self.assertEqual(cont2.json()["session"]["id"], sess["id"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

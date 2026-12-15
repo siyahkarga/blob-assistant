@@ -111,12 +111,39 @@ def find_exe(name: str) -> str:
     if exe:
         return exe
     home = Path.home()
-    cands = [home / f".{name}/local/{name}", home / f".claude/local/{name}", home / f".local/bin/{name}",
-             Path(f"/usr/local/bin/{name}"), Path(f"/opt/homebrew/bin/{name}"), home / f".npm-global/bin/{name}",
-             home / f".bun/bin/{name}", home / f".{name}/bin/{name}", home / f"AppData/Roaming/npm/{name}.cmd"]
-    cands += sorted(home.glob(f".nvm/versions/node/*/bin/{name}"), reverse=True)
+    is_win = platform.system() == "Windows"
+    exts = (".exe", ".cmd", ".bat", "") if is_win else ("",)
+    cands: list[Path] = []
+    if is_win:
+        appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        localapp = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        bases = [
+            appdata / "npm",
+            home / ".local" / "bin",
+            home / ".claude" / "local",
+            home / f".{name}" / "local",
+            home / f".{name}" / "bin",
+            home / ".bun" / "bin",
+            localapp / "Programs" / name,
+            localapp / "Microsoft" / "WinGet" / "Links",
+        ]
+        for b in bases:
+            for ext in exts:
+                cands.append(b / f"{name}{ext}")
+    else:
+        cands = [
+            home / f".{name}/local/{name}",
+            home / f".claude/local/{name}",
+            home / f".local/bin/{name}",
+            Path(f"/usr/local/bin/{name}"),
+            Path(f"/opt/homebrew/bin/{name}"),
+            home / f".npm-global/bin/{name}",
+            home / f".bun/bin/{name}",
+            home / f".{name}/bin/{name}",
+        ]
+        cands += sorted(home.glob(f".nvm/versions/node/*/bin/{name}"), reverse=True)
     for c in cands:
-        if c.exists():
+        if c.is_file():
             return str(c)
     return ""
 
