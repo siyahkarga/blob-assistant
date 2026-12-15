@@ -111,12 +111,21 @@ class ToolRuleTests(unittest.TestCase):
                                                          _ctx("anthropic", groups=("files",))))
         with tempfile.TemporaryDirectory(dir=_TMP_ROOT) as ws:
             (Path(ws) / "ok.txt").write_text("hi")
-            os_link = Path(ws) / "sneaky"
-            os_link.symlink_to(db_file.parent)
             c = _ctx("anthropic", groups=("files",), ws=ws)
             self.assertEqual(cw.check_tool_call("read_file", "files", {"path": "ok.txt"}, c), "")
-            self.assertTrue(cw.check_tool_call("read_file", "files", {"path": "sneaky/memory.sqlite3"}, c))
             self.assertTrue(cw.check_tool_call("run_shell", "shell", {"command": "ls", "cwd": str(db_file.parent)}, c))
+            if _os.name == "nt":
+                # Windows paths are case-insensitive: uppercase/lowercase variants must stay blocked
+                self.assertTrue(cw.check_tool_call("read_file", "files", {"path": str(db_file).upper()}, c))
+                self.assertTrue(cw.check_tool_call("read_file", "files", {"path": str(db_file).lower()}, c))
+            os_link = Path(ws) / "sneaky"
+            try:
+                os_link.symlink_to(db_file.parent, target_is_directory=True)
+            except OSError:
+                if _os.name != "nt":
+                    raise
+            else:
+                self.assertTrue(cw.check_tool_call("read_file", "files", {"path": "sneaky/memory.sqlite3"}, c))
 
     def test_urls(self):
         port = int(settings.get("app.port", 8090))
@@ -302,6 +311,7 @@ class ApiTests(unittest.TestCase):
         st = self.client.get("/api/safety").json()
         self.assertFalse(st["contacts_wall"]["remote_screen"])
 
+    @unittest.skipUnless(_os.name == "posix", "Unix domain sockets are POSIX-only (Windows uses TCP)")
     def test_signal_uses_a_private_socket(self):
         ad = self.rt.channels.get_adapter("signal")
         self.assertTrue(ad.socket_path.endswith("signal.sock"))

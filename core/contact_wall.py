@@ -103,10 +103,21 @@ def private_dirs() -> list[str]:
         home / ".var" / "app" / "org.signal.Signal",
         home / ".var" / "app" / "org.telegram.desktop",
     ]
+    if os.name == "nt":
+        appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+        localapp = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+        others += [
+            appdata / "Signal",
+            appdata / "Signal Beta",
+            appdata / "Telegram Desktop",
+            localapp / "Packages" / "5319275A.WhatsAppDesktop_cv1g1gvanyjgm",
+        ]
     out: list[str] = []
+    home_norm = _norm_cmp(_real(home))
     for p in [*data, *others]:
         rp = _real(p)
-        if rp not in out and rp not in ("/", _real(home)):
+        rn = _norm_cmp(rp)
+        if rp not in out and rn not in ("/", "\\", home_norm) and not (os.name == "nt" and len(rn) <= 3 and rn.endswith(":\\")):
             out.append(rp)
     return out
 
@@ -115,8 +126,16 @@ def private_files() -> list[str]:
     return [_real(ENV_FILE)]
 
 
+def _norm_cmp(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
 def _under(path: str, root: str) -> bool:
-    return path == root or path.startswith(root.rstrip("/") + "/")
+    np = _norm_cmp(path)
+    nr = _norm_cmp(root).rstrip("\\/")
+    if not nr:
+        return False
+    return np == nr or np.startswith(nr + os.sep)
 
 
 def private_reason(path: str | Path, *, write: bool = False, base: str = "") -> str:
@@ -128,8 +147,9 @@ def private_reason(path: str | Path, *, write: bool = False, base: str = "") -> 
     if not p.is_absolute() and base:
         p = Path(base) / p
     rp = _real(p)
+    rpn = _norm_cmp(rp)
     for f in private_files():
-        if rp == f:
+        if rpn == _norm_cmp(f):
             return "this file holds Blob Assistant's keys"
     for d in private_dirs():
         if _under(rp, d):
