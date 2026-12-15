@@ -51,8 +51,34 @@ MAIN_PY = str(ROOT / "main.py")
 ICON_SVG = ROOT / "integrations" / "desktop" / "blob-assistant.svg"
 
 
+def _launcher_log_path() -> Path:
+    p = Path(settings.data_path("logs", "launcher.log"))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _log_launcher(msg: str) -> None:
+    try:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(_launcher_log_path(), "a", encoding="utf-8") as fh:
+            fh.write(f"{ts} {msg}\n")
+    except Exception:
+        pass
+
+
+def _is_windowless_windows() -> bool:
+    """True when launched via pythonw.exe (no console attached, e.g. Desktop / Start Menu shortcut)."""
+    return IS_WINDOWS and (sys.stdout is None or sys.stderr is None)
+
+
 def _notify(msg: str, urgent: bool = False) -> None:
-    print(msg, flush=True)
+    if sys.stdout is not None:
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
+    if urgent:
+        _log_launcher(f"[ERROR] {msg}")
     try:
         if sys.platform.startswith("linux") and shutil.which("notify-send"):
             args = ["notify-send", "-a", PRODUCT_NAME, "-i", str(ICON_SVG)]
@@ -62,6 +88,26 @@ def _notify(msg: str, urgent: bool = False) -> None:
         elif sys.platform == "darwin":
             safe = msg.replace('"', "'")
             subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "{PRODUCT_NAME}"'], check=False, timeout=5)
+        elif urgent and _is_windowless_windows():
+            import ctypes
+
+            # MB_OK (0x0) | MB_ICONERROR (0x10) | MB_SETFOREGROUND (0x10000)
+            ctypes.windll.user32.MessageBoxW(0, msg, PRODUCT_NAME, 0x10010)
+    except Exception:
+        pass
+
+
+def _cleanup_legacy_windows_shortcuts() -> None:
+    """Remove the old Start Menu shutdown shortcut that hijacked Windows Search for 'Blob Assistant'."""
+    if not IS_WINDOWS:
+        return
+    try:
+        appdata = os.environ.get("APPDATA")
+        if not appdata:
+            return
+        legacy = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / PRODUCT_NAME / f"{PRODUCT_NAME} - Shut down everything.lnk"
+        if legacy.exists():
+            legacy.unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -170,6 +216,83 @@ def _should_use_software_gpu() -> bool:
     return False
 
 
+def _windows_default_browser_family() -> str:
+    """Detect whether Windows default HTTP handler is Brave, Chrome, or Edge."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+        ) as key:
+            prog_id, _ = winreg.QueryValueEx(key, "ProgId")
+        low = str(prog_id or "").lower()
+        if "brave" in low:
+            return "brave"
+        if "chrome" in low:
+            return "chrome"
+        if "edge" in low:
+            return "edge"
+    except Exception:
+        pass
+    return ""
+
+
+def _windows_browser_candidates(preferred: str = "") -> list[str]:
+    """Ordered candidate paths for Chromium-based --app mode on Windows, respecting preferred & default browser."""
+    families: dict[str, list[str]] = {
+        "brave": [
+            os.path.expandvars(r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            os.path.expandvars(r"%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ],
+        "chrome": [
+            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+        ],
+        "edge": [
+            os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+            os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+        ],
+    }
+    out: list[str] = []
+    pref_family = ""
+    if preferred:
+        pl = preferred.lower()
+        if pl in ("brave", "brave-browser", "brave.exe"):
+            pref_family = "brave"
+        elif pl in ("chrome", "google-chrome", "chrome.exe"):
+            pref_family = "chrome"
+        elif pl in ("edge", "msedge", "microsoft-edge", "msedge.exe"):
+            pref_family = "edge"
+        else:
+            out.append(os.path.expandvars(preferred))
+            found = shutil.which(preferred)
+            if found:
+                out.append(found)
+
+    order: list[str] = []
+    for fam in (pref_family, _windows_default_browser_family(), "brave", "chrome", "edge"):
+        if fam and fam in families and fam not in order:
+            order.append(fam)
+    for fam in order:
+        out.extend(families[fam])
+    # Deduplicate while preserving order
+    seen: set[str] = set()
+    uniq: list[str] = []
+    for p in out:
+        if not p:
+            continue
+        norm = p.lower()
+        if norm not in seen:
+            seen.add(norm)
+            uniq.append(p)
+    return uniq
+
+
 def _app_window_cmd() -> list[str] | None:
     """A chromeless app window (Chromium-based --app mode) when such a browser is available."""
     preferred = str(settings.get("app.launcher_browser", "") or "").strip()
@@ -179,12 +302,7 @@ def _app_window_cmd() -> list[str] | None:
                 return ["open", "-na", app, "--args", f"--app={URL}"]
         return None
     if IS_WINDOWS:
-        for exe in (
-            preferred,
-            os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
-            os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
-            os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-        ):
+        for exe in _windows_browser_candidates(preferred):
             if exe and Path(exe).exists():
                 return [exe, f"--app={URL}"]
         return None
@@ -215,7 +333,13 @@ def _app_window_cmd() -> list[str] | None:
 def open_ui() -> None:
     cmd = _app_window_cmd()
     if cmd:
-        kwargs = {"start_new_session": True} if not IS_WINDOWS else {}
+        if IS_WINDOWS:
+            kwargs: dict = {
+                "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200),
+                "close_fds": True,
+            }
+        else:
+            kwargs = {"start_new_session": True}
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
     else:
         import webbrowser
@@ -302,13 +426,24 @@ def main() -> None:
     elif args.command == "stop":
         stop(close_apps=not args.keep_apps)
     elif args.command == "restart":
+        _cleanup_legacy_windows_shortcuts()
         stop(close_apps=False, quiet=True, restart=True)
         if start() and not args.no_open:
             open_ui()
     else:
+        _cleanup_legacy_windows_shortcuts()
         if start():
             open_ui()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        import traceback
+
+        _log_launcher(f"Unhandled launcher error:\n{traceback.format_exc()}")
+        _notify(f"{PRODUCT_NAME} launcher error: {exc}\nLog: {_launcher_log_path()}", urgent=True)
+        sys.exit(1)

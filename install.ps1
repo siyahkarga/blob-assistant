@@ -132,11 +132,15 @@ function New-Shortcut($Path, $ArgsText) {
   $s.Arguments = "-X utf8 `"$Ctl`" $ArgsText"
   $s.WorkingDirectory = $AppDir
   $s.IconLocation = $Icon
+  $s.Description = "Blob Assistant - Local-first AI agent"
   $s.Save()
 }
+# Remove the legacy Start Menu shutdown shortcut: sharing the "Blob Assistant" prefix and icon
+# caused Windows Search to surface "Shut down everything" instead of launching the app.
+$LegacyStopShortcut = Join-Path $StartMenu "Blob Assistant - Shut down everything.lnk"
+if (Test-Path $LegacyStopShortcut) { Remove-Item -Force -ErrorAction SilentlyContinue $LegacyStopShortcut }
 New-Shortcut (Join-Path ([Environment]::GetFolderPath("Desktop")) "Blob Assistant.lnk") "open"
 New-Shortcut (Join-Path $StartMenu "Blob Assistant.lnk") "open"
-New-Shortcut (Join-Path $StartMenu "Blob Assistant - Shut down everything.lnk") "stop"
 Say "Shortcuts created on the Desktop and in the Start menu (right-click -> Pin to taskbar)."
 
 if (-not (Has "ollama")) { Info "Tip: for local models install Ollama -> https://ollama.com/download (remote APIs work without it)." }

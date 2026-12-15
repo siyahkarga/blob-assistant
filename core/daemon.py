@@ -1001,6 +1001,13 @@ class AssistantRuntime:
                 log.warning("Shutdown step %s failed: %s", getattr(step, "__qualname__", step), exc)
         shutdown_comfy()
         self.db.close()
+        wd = getattr(self, "_shutdown_watchdog", None)
+        if wd is not None:
+            try:
+                wd.cancel()
+            except Exception:
+                pass
+            self._shutdown_watchdog = None
         if self.main_daemon:
             try:
                 from core.lifecycle import remove_daemon_files
@@ -1763,12 +1770,39 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
 
         def _hard_exit() -> None:
             log.warning("Graceful exit took too long — forcing process exit")
+            if rt.main_daemon:
+                try:
+                    from core.lifecycle import remove_daemon_files
+
+                    remove_daemon_files()
+                except Exception:
+                    pass
             os._exit(0)
 
+        def _request_exit() -> None:
+            srv = getattr(app.state, "uvicorn_server", None)
+            if srv is not None:
+                srv.should_exit = True
+                return
+            if os.name == "nt":
+                # On Windows, os.kill(pid, SIGTERM) calls TerminateProcess and skips lifespan cleanup.
+                if rt.main_daemon:
+                    try:
+                        from core.lifecycle import remove_daemon_files
+
+                        remove_daemon_files()
+                    except Exception:
+                        pass
+                os._exit(0)
+            os.kill(os.getpid(), signal.SIGTERM)
+
         loop = asyncio.get_running_loop()
-        # Let this HTTP response go out, then stop uvicorn gracefully (SIGTERM → lifespan shutdown)
-        loop.call_later(0.6, lambda: os.kill(os.getpid(), signal.SIGTERM))
-        threading.Timer(20.0, _hard_exit).start()
+        # Let this HTTP response go out, then stop uvicorn gracefully (lifespan shutdown → db.close + remove_daemon_files)
+        loop.call_later(0.6, _request_exit)
+        watchdog = threading.Timer(20.0, _hard_exit)
+        watchdog.daemon = True
+        rt._shutdown_watchdog = watchdog
+        watchdog.start()
         return {"ok": True, **summary}
 
     @app.post("/api/kill-switch")

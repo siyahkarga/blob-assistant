@@ -64,7 +64,12 @@ def main() -> None:
     print(f"Data folder: {settings.get('app.data_dir')}\n", flush=True)
     # Open WebSocket handlers (live browser frames, chat events) never finish on their own; give them a
     # few seconds on shutdown instead of waiting forever, so "Shut down" exits promptly and cleanly.
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info", timeout_graceful_shutdown=4)
+    # Holding the Server instance lets /api/system/shutdown request a graceful exit cross-platform
+    # (on Windows, os.kill(..., SIGTERM) calls TerminateProcess and skips lifespan cleanup).
+    config = uvicorn.Config(app, host=args.host, port=args.port, log_level="info", timeout_graceful_shutdown=4)
+    server = uvicorn.Server(config)
+    app.state.uvicorn_server = server
+    server.run()
 
 
 if __name__ == "__main__":

@@ -614,6 +614,84 @@ class ReleaseFeatureTests(unittest.TestCase):
         with mock.patch.object(ctl.settings, "get", return_value=True):
             self.assertTrue(ctl._should_use_software_gpu())
 
+    def test_windows_launcher_browser_shortcuts_and_graceful_shutdown(self):
+        """Windows launcher: Brave/default browser priority, Start Menu cleanup, launcher logging, graceful server exit."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import scripts.my_assistant_ctl as ctl
+
+        # 1. Default browser family = brave puts brave.exe ahead of chrome.exe and msedge.exe
+        with mock.patch.object(ctl, "_windows_default_browser_family", return_value="brave"):
+            cands = ctl._windows_browser_candidates("")
+        brave_idx = next(i for i, p in enumerate(cands) if p.lower().endswith("brave.exe"))
+        edge_idx = next(i for i, p in enumerate(cands) if p.lower().endswith("msedge.exe"))
+        self.assertLess(brave_idx, edge_idx)
+
+        # 2. Explicit preferred short name ("chrome") beats default ("brave")
+        with mock.patch.object(ctl, "_windows_default_browser_family", return_value="brave"):
+            cands_ch = ctl._windows_browser_candidates("chrome")
+        chrome_idx = next(i for i, p in enumerate(cands_ch) if p.lower().endswith("chrome.exe"))
+        brave_idx2 = next(i for i, p in enumerate(cands_ch) if p.lower().endswith("brave.exe"))
+        self.assertLess(chrome_idx, brave_idx2)
+
+        # 3. _app_window_cmd picks the first existing Windows candidate
+        with tempfile.TemporaryDirectory(dir=_TMP_ROOT) as td:
+            fake_brave = Path(td) / "brave.exe"
+            fake_brave.write_bytes(b"")
+            with mock.patch.object(ctl, "IS_WINDOWS", True), \
+                 mock.patch.object(ctl.sys, "platform", "win32"), \
+                 mock.patch.object(ctl.settings, "get", return_value=""), \
+                 mock.patch.object(ctl, "_windows_browser_candidates", return_value=[str(fake_brave)]):
+                cmd = ctl._app_window_cmd()
+            self.assertEqual(cmd, [str(fake_brave), f"--app={ctl.URL}"])
+
+        # 4. Legacy Start Menu shutdown shortcut cleanup removes only the shutdown shortcut
+        with tempfile.TemporaryDirectory(dir=_TMP_ROOT) as td:
+            sm = Path(td) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / ctl.PRODUCT_NAME
+            sm.mkdir(parents=True)
+            keep_lnk = sm / f"{ctl.PRODUCT_NAME}.lnk"
+            drop_lnk = sm / f"{ctl.PRODUCT_NAME} - Shut down everything.lnk"
+            keep_lnk.write_bytes(b"open")
+            drop_lnk.write_bytes(b"stop")
+            with mock.patch.object(ctl, "IS_WINDOWS", True), \
+                 mock.patch.dict(os.environ, {"APPDATA": td}, clear=False):
+                ctl._cleanup_legacy_windows_shortcuts()
+            self.assertTrue(keep_lnk.exists())
+            self.assertFalse(drop_lnk.exists())
+
+        # 5. install.ps1 does not create the conflicting Start Menu shutdown shortcut and cleans legacy copies
+        ps1 = (Path(__file__).resolve().parent.parent / "install.ps1").read_text(encoding="utf-8")
+        self.assertNotIn('New-Shortcut (Join-Path $StartMenu "Blob Assistant - Shut down everything.lnk")', ps1)
+        self.assertIn("LegacyStopShortcut", ps1)
+
+        # 6. Urgent _notify writes to launcher.log without blocking when stdout is attached
+        with tempfile.TemporaryDirectory(dir=_TMP_ROOT) as td:
+            log_file = Path(td) / "launcher.log"
+            with mock.patch.object(ctl, "_launcher_log_path", return_value=log_file), \
+                 mock.patch.object(ctl, "_is_windowless_windows", return_value=False):
+                ctl._notify("Port 8090 busy test", urgent=True)
+            self.assertTrue(log_file.exists())
+            self.assertIn("Port 8090 busy test", log_file.read_text(encoding="utf-8"))
+
+        # 7. /api/system/shutdown uses uvicorn_server.should_exit = True instead of hard-killing on Windows
+        fake_srv = SimpleNamespace(should_exit=False)
+        self.app.state.uvicorn_server = fake_srv
+        self.rt._full_cleanup = None
+        try:
+            with mock.patch.object(self.rt.vram, "evict_all_vram", return_value={"unloaded_ollama": []}), \
+                 mock.patch("core.daemon.threading.Timer") as mock_timer:
+                r = self.client.post("/api/system/shutdown", json={"close_apps": False}, headers=ORIGIN)
+            self.assertEqual(r.status_code, 200, r.text)
+            mock_timer.assert_called_once()
+            deadline = time.monotonic() + 3.0
+            while not fake_srv.should_exit and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(fake_srv.should_exit)
+        finally:
+            self.app.state.uvicorn_server = None
+            self.rt._full_cleanup = None
+            self.rt._shutdown_watchdog = None
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
