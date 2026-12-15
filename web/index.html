@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icons/blob-assistant.svg" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
   <meta name="theme-color" content="#0d1117" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261215_32" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261215_35" />
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -1330,8 +1330,13 @@
             </button>
             <button id="ag-copy-btn" class="btn-ghost small" type="button" data-i18n="ag_copy">Copy command</button>
             <button id="ag-resume-btn" class="btn-ghost small" type="button" data-i18n="ag_resume">Continue in terminal</button>
-            <button id="ag-blob-btn" class="btn-primary small hidden" type="button" data-i18n="ag_continue_blob">Continue in Blob</button>
           </div>
+        </div>
+        <div id="ag-continue-wrap" class="ag-continue-bar hidden">
+          <span class="ag-continue-label">💻</span>
+          <select id="ag-model-select" class="ag-cli-select" aria-label="Model"></select>
+          <select id="ag-effort-select" class="ag-cli-select ag-effort-select" aria-label="Effort"></select>
+          <button id="ag-blob-btn" class="btn-primary small" type="button" data-i18n="ag_continue_blob">Continue in Blob</button>
         </div>
         <div id="ag-view-note" class="ag-view-note muted small"></div>
         <div class="ag-stream-wrap">
@@ -1829,8 +1834,8 @@
     </main>
   </div>
 
-  <script src="/static/i18n.js?v=20261215_32"></script>
-  <script src="/static/widgets.js?v=20261215_32"></script>
-  <script src="/static/app.js?v=20261215_32"></script>
+  <script src="/static/i18n.js?v=20261215_35"></script>
+  <script src="/static/widgets.js?v=20261215_35"></script>
+  <script src="/static/app.js?v=20261215_35"></script>
 </body>
 </html>

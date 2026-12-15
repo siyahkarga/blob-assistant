@@ -139,10 +139,12 @@ class CliHarnessTests(unittest.TestCase):
         self.assertIn("-s", oc)
         self.assertIn("oc-1", oc)
 
-        ds, _ = ch.build_cli_command("deepseek_cli", "/usr/bin/dsh", "hi", model="deepseek-reasoner", cli_session_id="dsh-7")
-        self.assertIn("--session", ds)
+        ds, ds_in = ch.build_cli_command("deepseek_cli", "/usr/bin/dsh", "hi", model="deepseek-reasoner", cli_session_id="dsh-7")
+        self.assertEqual(ds_in, "hi")
+        self.assertIn("headless", ds)
+        self.assertIn("--json", ds)
+        self.assertIn("--session-id", ds)
         self.assertIn("dsh-7", ds)
-        self.assertIn("deepseek-reasoner", ds)
 
     def test_02_stream_parsers_cover_all_clis(self):
         # Claude Code partial delta + thinking + tool + result
@@ -337,11 +339,132 @@ print(json.dumps({"type": "result", "session_id": sid, "result": reply, "usage":
         self.assertEqual(len(msgs), 2)
         self.assertIn("Build a CLI helper", msgs[0]["content"])
 
-        # Second click reuses the exact same Blob session
-        cont2 = self.client.post(f"/api/agent-chats/claude_code/{CLAUDE_SID}/continue-in-blob", headers=ORIGIN)
+        # Second click reuses the exact same Blob session and updates model/effort if specified
+        cont2 = self.client.post(
+            f"/api/agent-chats/claude_code/{CLAUDE_SID}/continue-in-blob",
+            json={"model": "opus", "effort": "high"},
+            headers=ORIGIN,
+        )
         self.assertEqual(cont2.status_code, 200, cont2.text)
         self.assertTrue(cont2.json()["reused"])
         self.assertEqual(cont2.json()["session"]["id"], sess["id"])
+        self.assertEqual(cont2.json()["session"]["model"], "opus")
+        self.assertEqual(cont2.json()["session"]["effort"], "high")
+
+    def test_07_find_exe_discovers_desktop_bundled_clis_on_windows(self):
+        from core import agent_chats as ag
+
+        with _tempfile.TemporaryDirectory(dir=_TMP_ROOT) as td:
+            fake_home = Path(td) / "home"
+            fake_local = Path(td) / "localapp"
+            fake_roaming = Path(td) / "roaming"
+            codex_exe = fake_home / ".codex" / "plugins" / ".plugin-appserver" / "codex.exe"
+            codex_exe.parent.mkdir(parents=True)
+            codex_exe.write_bytes(b"")
+            oc_v1_exe = fake_local / "opencode" / "opencode-cli.exe"
+            oc_v1_exe.parent.mkdir(parents=True)
+            oc_v1_exe.write_bytes(b"")
+            with mock.patch("core.agent_chats.shutil.which", return_value=None), \
+                 mock.patch("core.agent_chats.platform.system", return_value="Windows"), \
+                 mock.patch("core.agent_chats.Path.home", return_value=fake_home), \
+                 mock.patch.dict(os.environ, {"LOCALAPPDATA": str(fake_local), "APPDATA": str(fake_roaming)}, clear=False):
+                self.assertEqual(ag.find_exe("codex"), str(codex_exe))
+                self.assertEqual(ag.find_exe("opencode"), str(oc_v1_exe))
+
+                # OpenCode Desktop v2 CLI under %APPDATA%\ai.opencode.desktop\cli\<ver>\opencode-cli.exe takes priority
+                oc_v2_exe = fake_roaming / "ai.opencode.desktop" / "cli" / "2.5.1-x64" / "opencode-cli.exe"
+                oc_v2_exe.parent.mkdir(parents=True)
+                oc_v2_exe.write_bytes(b"")
+                self.assertEqual(ag.find_exe("opencode"), str(oc_v2_exe))
+
+    def test_08_live_model_parsers_and_per_model_effort_forwarding(self):
+        # OpenCode v1 (`opencode models --verbose`): free tier, exact variants vs fixed
+        sample_oc = "\n".join([
+            "opencode/big-pickle",
+            json.dumps({"id": "big-pickle", "providerID": "opencode", "name": "Big Pickle", "cost": {"input": 0, "output": 0}, "capabilities": {"reasoning": True}, "variants": {}}),
+            "opencode/muse-ember-1.1-free",
+            json.dumps({"id": "muse-ember-1.1-free", "providerID": "opencode", "name": "Muse Ember Free", "cost": {"input": 0, "output": 0}, "capabilities": {"reasoning": True}, "variants": {"none": {}, "low": {}, "medium": {}, "high": {}, "xhigh": {}}}),
+            "ollama/gemma3:4b",
+            json.dumps({"id": "gemma3:4b", "providerID": "ollama", "name": "Gemma 3 4B", "cost": {"input": 0, "output": 0}, "capabilities": {"reasoning": False}, "variants": {}}),
+        ])
+        oc_models = ch.parse_opencode_models_verbose(sample_oc)
+        by_name = {m["name"]: m for m in oc_models}
+        self.assertEqual(by_name["opencode/big-pickle"]["tier"], "Free")
+        self.assertTrue(by_name["opencode/big-pickle"]["effort_fixed"])
+        self.assertEqual(by_name["opencode/big-pickle"]["effort_levels"], [])
+        self.assertFalse(by_name["opencode/muse-ember-1.1-free"]["effort_fixed"])
+        self.assertEqual([e["id"] for e in by_name["opencode/muse-ember-1.1-free"]["effort_levels"]], ["none", "low", "medium", "high", "xhigh"])
+        self.assertEqual(by_name["ollama/gemma3:4b"]["tier"], "Local")
+
+        # OpenCode v2 (`opencode models` plain slugs + ~/.cache/opencode/models.json `reasoning_options`)
+        sample_oc_v2 = "opencode/big-pickle\nopencode/muse-ember-1.1-free\nollama/gemma3:4b\n"
+        cache_v2 = {
+            "opencode/big-pickle": {"name": "Big Pickle", "cost": {"input": 0, "output": 0}, "reasoning": True},
+            "opencode/muse-ember-1.1-free": {
+                "name": "Muse Ember Free",
+                "cost": {"input": 0, "output": 0},
+                "reasoning": True,
+                "reasoning_options": [
+                    {"type": "toggle"},
+                    {"type": "effort", "values": ["minimal", "low", "medium", "high", "xhigh", "max"]},
+                ],
+            },
+            "ollama/gemma3:4b": {"name": "Gemma 3 4B", "cost": {"input": 0, "output": 0}, "reasoning": False},
+        }
+        oc_v2_models = ch.parse_opencode_models_verbose(sample_oc_v2, cache_map=cache_v2)
+        by_v2 = {m["name"]: m for m in oc_v2_models}
+        self.assertEqual(by_v2["opencode/big-pickle"]["tier"], "Free")
+        self.assertTrue(by_v2["opencode/big-pickle"]["effort_fixed"])
+        self.assertEqual(by_v2["opencode/muse-ember-1.1-free"]["tier"], "Free")
+        self.assertEqual(
+            [e["id"] for e in by_v2["opencode/muse-ember-1.1-free"]["effort_levels"]],
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+        )
+        self.assertEqual(by_v2["ollama/gemma3:4b"]["tier"], "Local")
+
+        # Codex models_cache.json parser
+        cx_cache = {
+            "models": [
+                {"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "default_reasoning_level": "medium",
+                 "supported_reasoning_levels": [{"effort": "low", "description": "Fast"}, {"effort": "medium", "description": "Balanced"}, {"effort": "xhigh", "description": "Deep"}, {"effort": "ultra", "description": "Ultra"}]},
+                {"slug": "hidden-model", "display_name": "Hidden", "visibility": "hide", "supported_reasoning_levels": []},
+            ]
+        }
+        cx_models = ch.parse_codex_models_cache(cx_cache)
+        self.assertEqual(len(cx_models), 1)
+        self.assertEqual(cx_models[0]["name"], "gpt-6.3-astra")
+        self.assertEqual([e["id"] for e in cx_models[0]["effort_levels"]], ["low", "medium", "xhigh", "ultra"])
+
+        # Effort forwarding respects valid_efforts (OpenCode v1 & v2, Codex, Claude)
+        oc_cmd_ok, _ = ch.build_cli_command("opencode_cli", "/bin/opencode", "hi", model="opencode/muse-ember-1.1-free", effort="xhigh", valid_efforts=["none", "low", "medium", "high", "xhigh"])
+        self.assertIn("--variant", oc_cmd_ok)
+        self.assertIn("xhigh", oc_cmd_ok)
+        self.assertIn("--thinking", oc_cmd_ok)
+
+        oc_cmd_fixed, _ = ch.build_cli_command("opencode_cli", "/bin/opencode", "hi", model="opencode/big-pickle", effort="high", valid_efforts=[])
+        self.assertNotIn("--variant", oc_cmd_fixed)
+
+        oc_v2_cmd, _ = ch.build_cli_command("opencode_cli", "/bin/opencode", "hi", model="opencode/muse-ember-1.1-free", effort="xhigh", valid_efforts=["none", "low", "medium", "high", "xhigh"], permission_mode="auto", opencode_v2=True)
+        self.assertIn("opencode/muse-ember-1.1-free#xhigh", oc_v2_cmd)
+        self.assertIn("--auto", oc_v2_cmd)
+        self.assertNotIn("--variant", oc_v2_cmd)
+
+        oc_v2_plan, _ = ch.build_cli_command("opencode_cli", "/bin/opencode", "hi", model="opencode/big-pickle", effort="high", valid_efforts=[], permission_mode="plan", opencode_v2=True)
+        self.assertIn("opencode/big-pickle", oc_v2_plan)
+        self.assertNotIn("opencode/big-pickle#high", oc_v2_plan)
+        self.assertNotIn("--auto", oc_v2_plan)
+        self.assertNotIn("--variant", oc_v2_plan)
+
+        cx_cmd, _ = ch.build_cli_command("codex_cli", "/bin/codex", "hi", model="gpt-6.3-astra", effort="ultra", valid_efforts=["low", "medium", "high", "xhigh", "ultra"])
+        self.assertIn("--skip-git-repo-check", cx_cmd)
+        self.assertIn('model_reasoning_effort="ultra"', cx_cmd)
+
+        cl_cmd, _ = ch.build_cli_command("claude_cli", "/bin/claude", "hi", model="opus", effort="max", valid_efforts=["low", "medium", "high", "max"])
+        self.assertIn("--effort", cl_cmd)
+        self.assertIn("max", cl_cmd)
+
+        cl_haiku, _ = ch.build_cli_command("claude_cli", "/bin/claude", "hi", model="haiku", effort="high", valid_efforts=[])
+        self.assertNotIn("--effort", cl_haiku)
 
 
 if __name__ == "__main__":

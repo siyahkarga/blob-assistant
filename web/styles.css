@@ -2638,6 +2638,30 @@ body.vram-tight .update-dot {
   transition: background 0.12s, color 0.12s;
 }
 .model-src-btn:hover { color: #edf0f7; }
+.cli-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em; padding: 1px 4px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08); color: #dce3f5;
+}
+.cli-docs-link { color: #9db4ff; text-decoration: none; font-weight: 500; }
+.cli-docs-link:hover { color: #c7d6ff; text-decoration: underline; }
+.model-tier-pill.free {
+  background: rgba(34, 197, 94, 0.16); color: #86efac; border-color: rgba(34, 197, 94, 0.35);
+}
+.ag-continue-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 9px 22px; border-bottom: 1px solid var(--border);
+  background: rgba(167, 139, 250, 0.045);
+}
+.ag-continue-label { font-size: 13px; opacity: 0.9; }
+.ag-cli-select {
+  height: 30px; max-width: 260px; padding: 0 10px; border-radius: 8px;
+  font-size: 12px; background: #141824; color: #e8ecf8;
+  border: 1px solid #2b3246; outline: none; cursor: pointer;
+}
+.ag-cli-select:hover, .ag-cli-select:focus { border-color: #6366f1; }
+.ag-effort-select { max-width: 140px; }
+.ag-cli-select:disabled { opacity: 0.6; cursor: default; }
 .model-src-btn.active { background: #1e2332; color: #edf0f7; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
 
 .remote-prov-card {
@@ -3556,11 +3580,11 @@ body.vram-tight .update-dot {
 .ag-more { margin-left: 34px; padding: 3px 6px; background: transparent; color: #8f98ab; font-size: .7rem; text-align: left; width: auto; }
 .ag-more:hover { color: #fff; }
 #view-agentchat.active { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.ag-view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 22px 10px; border-bottom: 1px solid var(--border); }
-.ag-view-titles { min-width: 0; }
+.ag-view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 22px 10px; border-bottom: 1px solid var(--border); }
+.ag-view-titles { flex: 1; min-width: 0; }
 .ag-view-kicker { font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #c99a84; }
 .ag-view-titles h2 { margin: 4px 0 2px; font-size: 1.08rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ag-view-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.ag-view-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
 .ag-view-note { padding: 8px 22px 0; }
 .ag-view-when { margin-top: 2px; font-size: .72rem; }
 /* The chat itself, drawn like the agent's own app: your messages in bubbles, replies as plain text */

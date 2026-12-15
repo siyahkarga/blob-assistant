@@ -35,6 +35,59 @@ log = logging.getLogger("my_assistant.cli_harnesses")
 
 IS_WINDOWS = os.name == "nt"
 
+_EFFORT_META: dict[str, dict[str, Any]] = {
+    "none": {"label": "None", "desc": "No extended thinking — fastest"},
+    "minimal": {"label": "Minimal", "desc": "Minimal reasoning"},
+    "low": {"label": "Low", "desc": "Fast response, light reasoning"},
+    "medium": {"label": "Medium", "desc": "Balanced speed & reasoning"},
+    "high": {"label": "High", "desc": "Deep multi-step reasoning"},
+    "xhigh": {"label": "XHigh", "desc": "Extra-high reasoning depth"},
+    "extra": {"label": "Extra", "desc": "Extra-high reasoning depth"},
+    "max": {"label": "Max", "desc": "Maximum reasoning budget", "warn": "High usage"},
+    "ultra": {"label": "Ultra", "desc": "Ultra reasoning budget", "warn": "Highest usage"},
+}
+_EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra"]
+
+
+def _build_effort_levels(
+    level_ids: list[str],
+    *,
+    descs: dict[str, str] | None = None,
+    default_level: str = "",
+) -> list[dict[str, Any]]:
+    """Normalize a model's supported reasoning/effort ids into Blob UI effort-level descriptors."""
+    clean = [str(x).strip().lower() for x in level_ids if str(x).strip()]
+    if not clean:
+        return []
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for k in _EFFORT_ORDER:
+        if k in clean and k not in seen:
+            ordered.append(k)
+            seen.add(k)
+    for k in clean:
+        if k not in seen:
+            ordered.append(k)
+            seen.add(k)
+    rec = (default_level or "").strip().lower()
+    if rec not in ordered:
+        rec = "medium" if "medium" in ordered else ordered[len(ordered) // 2]
+    out: list[dict[str, Any]] = []
+    for eid in ordered:
+        meta = _EFFORT_META.get(eid) or {"label": eid.capitalize(), "desc": f"{eid} reasoning effort"}
+        item: dict[str, Any] = {
+            "id": eid,
+            "label": meta["label"],
+            "desc": (descs or {}).get(eid) or meta["desc"],
+        }
+        if eid == rec:
+            item["recommended"] = True
+        if meta.get("warn"):
+            item["warn"] = meta["warn"]
+        out.append(item)
+    return out
+
+
 # ── Registry of supported official CLI harnesses ──────────────────────────
 
 CLI_HARNESSES: list[dict[str, Any]] = [
@@ -47,12 +100,12 @@ CLI_HARNESSES: list[dict[str, Any]] = [
         "install_hint": "npm install -g @anthropic-ai/claude-code   (or official installer at claude.ai/code)",
         "login_hint": "Run `claude` once in a terminal to sign in with your Claude account.",
         "docs_url": "https://docs.anthropic.com/en/docs/claude-code",
-        "effort_levels": ANTHROPIC_EFFORT_LEVELS[:4],
+        "effort_levels": _build_effort_levels(["low", "medium", "high", "max"], default_level="medium"),
         "default_models": [
-            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto"},
-            {"name": "sonnet", "label": "Claude Sonnet", "tier": "Balanced"},
-            {"name": "opus", "label": "Claude Opus", "tier": "Flagship"},
-            {"name": "haiku", "label": "Claude Haiku", "tier": "Fast"},
+            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto", "effort_levels": _build_effort_levels(["low", "medium", "high", "max"], default_level="medium")},
+            {"name": "sonnet", "label": "Claude Sonnet", "tier": "Balanced", "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium")},
+            {"name": "opus", "label": "Claude Opus", "tier": "Flagship", "effort_levels": _build_effort_levels(["low", "medium", "high", "max"], default_level="medium")},
+            {"name": "haiku", "label": "Claude Haiku", "tier": "Fast", "effort_levels": [], "effort_fixed": True},
         ],
     },
     {
@@ -64,11 +117,11 @@ CLI_HARNESSES: list[dict[str, Any]] = [
         "install_hint": "npm install -g @google/gemini-cli",
         "login_hint": "Run `gemini` once in a terminal to sign in with your Google account.",
         "docs_url": "https://github.com/google-gemini/gemini-cli",
-        "effort_levels": STANDARD_CLOUD_EFFORT_LEVELS[:3],
+        "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium"),
         "default_models": [
-            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto"},
-            {"name": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "tier": "Flagship"},
-            {"name": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "tier": "Fast"},
+            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto", "effort_levels": [], "effort_fixed": True},
+            {"name": "gemini-2.5-pro", "label": "Gemini 2.5 Pro", "tier": "Flagship", "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium")},
+            {"name": "gemini-2.5-flash", "label": "Gemini 2.5 Flash", "tier": "Fast", "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium")},
         ],
     },
     {
@@ -80,12 +133,12 @@ CLI_HARNESSES: list[dict[str, Any]] = [
         "install_hint": "npm install -g @openai/codex",
         "login_hint": "Run `codex login` in a terminal to sign in with your ChatGPT account.",
         "docs_url": "https://github.com/openai/codex",
-        "effort_levels": OPENAI_EFFORT_LEVELS,
+        "effort_levels": _build_effort_levels(["low", "medium", "high", "xhigh"], default_level="medium"),
         "default_models": [
-            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto"},
-            {"name": "gpt-5-codex", "label": "GPT-5 Codex", "tier": "Flagship"},
-            {"name": "o3", "label": "o3", "tier": "Reasoning"},
-            {"name": "o4-mini", "label": "o4-mini", "tier": "Fast"},
+            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto", "effort_levels": _build_effort_levels(["low", "medium", "high", "xhigh"], default_level="medium")},
+            {"name": "gpt-5-codex", "label": "GPT-5 Codex", "tier": "Flagship", "effort_levels": _build_effort_levels(["low", "medium", "high", "xhigh"], default_level="medium")},
+            {"name": "o3", "label": "o3", "tier": "Reasoning", "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium")},
+            {"name": "o4-mini", "label": "o4-mini", "tier": "Fast", "effort_levels": _build_effort_levels(["low", "medium", "high"], default_level="medium")},
         ],
     },
     {
@@ -97,9 +150,9 @@ CLI_HARNESSES: list[dict[str, Any]] = [
         "install_hint": "See opencode.ai/docs for official install instructions",
         "login_hint": "Run `opencode` once in a terminal and sign in to your provider(s).",
         "docs_url": "https://opencode.ai/docs",
-        "effort_levels": STANDARD_CLOUD_EFFORT_LEVELS[:3],
+        "effort_levels": [],
         "default_models": [
-            {"name": "default", "label": "Default (CLI setting)", "tier": "Auto"},
+            {"name": "default", "label": "Default (OpenCode setting)", "tier": "Auto", "effort_levels": [], "effort_fixed": True},
         ],
     },
     {
@@ -111,11 +164,11 @@ CLI_HARNESSES: list[dict[str, Any]] = [
         "install_hint": "npm install -g @deepseek-ai/dsh",
         "login_hint": "Run `dsh` once in a terminal to configure your DeepSeek model/provider.",
         "docs_url": "https://github.com/deepseek-ai/deepseek-harness",
-        "effort_levels": STANDARD_CLOUD_EFFORT_LEVELS[:3],
+        "effort_levels": [],
         "default_models": [
-            {"name": "default", "label": "Default (dsh profile)", "tier": "Auto"},
-            {"name": "deepseek-reasoner", "label": "DeepSeek Reasoner", "tier": "Reasoning"},
-            {"name": "deepseek-chat", "label": "DeepSeek Chat", "tier": "Balanced"},
+            {"name": "default", "label": "Default (dsh profile)", "tier": "Auto", "effort_levels": [], "effort_fixed": True},
+            {"name": "deepseek-reasoner", "label": "DeepSeek Reasoner", "tier": "Reasoning", "effort_levels": [], "effort_fixed": True},
+            {"name": "deepseek-chat", "label": "DeepSeek Chat", "tier": "Balanced", "effort_levels": [], "effort_fixed": True},
         ],
     },
 ]
@@ -127,6 +180,8 @@ AGENT_CHAT_TO_CLI: dict[str, str] = {
 
 _PROBE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _PROBE_TTL_S = 60.0
+_MODELS_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_MODELS_TTL_S = 300.0
 
 # Matches npm-generated Windows .cmd wrapper pointing to a JS entry under %dp0%
 _NPM_SHIM_JS_RE = re.compile(r'"%(?:dp0|~dp0)%(?:\\)?([^"]+\.(?:c?m?js))"', re.IGNORECASE)
@@ -168,7 +223,7 @@ def _run_version_probe(exe: str) -> str:
     if not exe:
         return ""
     argv = _prepare_exec_argv(exe, ["--version"])
-    kw: dict[str, Any] = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 4}
+    kw: dict[str, Any] = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 10}
     if IS_WINDOWS:
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     try:
@@ -204,10 +259,303 @@ def probe_cli(harness_id: str, custom_exe: str = "", *, force: bool = False) -> 
 def clear_probe_cache(harness_id: str | None = None) -> None:
     if not harness_id:
         _PROBE_CACHE.clear()
+        _MODELS_CACHE.clear()
         return
     hid = harness_id.strip().lower()
     for k in [k for k in _PROBE_CACHE if k[0] == hid]:
         _PROBE_CACHE.pop(k, None)
+    for k in [k for k in _MODELS_CACHE if k[0] == hid]:
+        _MODELS_CACHE.pop(k, None)
+
+
+# ── Live model & per-model effort discovery ───────────────────────────────
+
+
+def _load_opencode_models_cache() -> dict[str, dict[str, Any]]:
+    """Read OpenCode's local `~/.cache/opencode/models.json` (read-only) keyed by `provider/model`."""
+    cache_path = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")).expanduser() / "opencode" / "models.json"
+    if not cache_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for prov_id, prov_obj in raw.items():
+        if not isinstance(prov_obj, dict):
+            continue
+        models_map = prov_obj.get("models")
+        if not isinstance(models_map, dict):
+            continue
+        for mid, mobj in models_map.items():
+            if isinstance(mobj, dict):
+                out[f"{prov_id}/{mid}"] = mobj
+    return out
+
+
+def _extract_opencode_reasoning_levels(obj: dict[str, Any]) -> list[str]:
+    """Extract effort variant ids from either v1 `variants` dict or v2 `reasoning_options` list."""
+    variants_raw = obj.get("variants") if isinstance(obj.get("variants"), dict) else {}
+    if variants_raw:
+        return [str(k).strip().lower() for k in variants_raw.keys() if str(k).strip()]
+    ropts = obj.get("reasoning_options")
+    if isinstance(ropts, list):
+        vals: list[str] = []
+        has_toggle = False
+        for item in ropts:
+            if not isinstance(item, dict):
+                continue
+            itype = str(item.get("type") or "").lower()
+            if itype == "toggle":
+                has_toggle = True
+            elif itype == "effort" and isinstance(item.get("values"), list):
+                for v in item["values"]:
+                    s = str(v).strip().lower()
+                    if s and s not in vals:
+                        vals.append(s)
+        if has_toggle and vals and "none" not in vals:
+            vals.insert(0, "none")
+        return vals
+    return []
+
+
+def parse_opencode_models_verbose(raw_text: str, *, cache_map: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """
+    Parse OpenCode model listings from either v1 (`opencode models --verbose`, alternating
+    `provider/model` + JSON) or v2 (`opencode models`, plain `provider/model` lines enriched
+    from `~/.cache/opencode/models.json`).
+    """
+    lines = (raw_text or "").splitlines()
+    parsed: list[dict[str, Any]] = []
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s and "/" in s and not s.startswith("{") and " " not in s:
+            slug = s
+            j = i + 1
+            if j < len(lines) and lines[j].lstrip().startswith("{"):
+                buf: list[str] = []
+                depth = 0
+                while j < len(lines):
+                    ln = lines[j]
+                    depth += ln.count("{") - ln.count("}")
+                    buf.append(ln)
+                    j += 1
+                    if depth <= 0 and buf:
+                        break
+                try:
+                    obj = json.loads("\n".join(buf))
+                except ValueError:
+                    obj = {}
+            else:
+                obj = dict((cache_map or {}).get(slug) or {})
+            prov_id = str(obj.get("providerID") or slug.split("/", 1)[0]).strip()
+            cost = obj.get("cost") if isinstance(obj.get("cost"), dict) else {}
+            if "input" in cost or "output" in cost:
+                is_free = (cost.get("input", 1) == 0 and cost.get("output", 1) == 0)
+            else:
+                low_slug = slug.lower()
+                is_free = low_slug.endswith("-free") or low_slug == "opencode/big-pickle"
+            caps = obj.get("capabilities") if isinstance(obj.get("capabilities"), dict) else {}
+            reasoning = bool(caps.get("reasoning")) if caps else bool(obj.get("reasoning"))
+            variant_keys = _extract_opencode_reasoning_levels(obj)
+            eff_levels = _build_effort_levels(variant_keys) if variant_keys else []
+            if prov_id.lower() == "ollama":
+                tier = "Local"
+                sort_bucket = 3
+            elif is_free:
+                tier = "Free"
+                sort_bucket = 0 if prov_id.lower() == "opencode" else 1
+            else:
+                tier = prov_id.capitalize()
+                sort_bucket = 2
+            label = str(obj.get("name") or slug.split("/", 1)[-1]).strip()
+            parsed.append({
+                "name": slug,
+                "label": label,
+                "provider": prov_id,
+                "tier": tier,
+                "free": is_free,
+                "reasoning": reasoning,
+                "effort_levels": eff_levels,
+                "effort_fixed": not bool(eff_levels),
+                "default_effort": (next((e["id"] for e in eff_levels if e.get("recommended")), eff_levels[0]["id"]) if eff_levels else "default"),
+                "_sort": (sort_bucket, label.lower()),
+            })
+            i = j
+        else:
+            i += 1
+    parsed.sort(key=lambda x: x["_sort"])
+    for item in parsed:
+        item.pop("_sort", None)
+    return parsed
+
+
+def _is_opencode_v2(exe: str) -> bool:
+    ver = _run_version_probe(exe)
+    return bool(re.search(r"\bv?2\.\d+", ver))
+
+
+def _discover_opencode_models(exe: str) -> list[dict[str, Any]]:
+    if not exe:
+        return []
+    kw: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 15,
+        "env": _sanitized_cli_env(exe),
+    }
+    if IS_WINDOWS:
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    models: list[dict[str, Any]] = []
+    # OpenCode v2 removed `--verbose` from `opencode models`; try plain `models` + local models.json cache first on v2
+    is_v2 = _is_opencode_v2(exe)
+    if not is_v2:
+        try:
+            r = subprocess.run(_prepare_exec_argv(exe, ["models", "--verbose"]), **kw)
+            if r.returncode == 0 and r.stdout:
+                models = parse_opencode_models_verbose(r.stdout)
+        except Exception as exc:
+            log.debug("opencode models --verbose failed: %s", exc)
+    if not models:
+        try:
+            r = subprocess.run(_prepare_exec_argv(exe, ["models"]), **kw)
+            if r.returncode == 0 and r.stdout:
+                cache_map = _load_opencode_models_cache()
+                models = parse_opencode_models_verbose(r.stdout, cache_map=cache_map)
+        except Exception as exc:
+            log.debug("opencode models failed: %s", exc)
+    default_entry = {
+        "name": "default",
+        "label": "Default (OpenCode setting)",
+        "tier": "Auto",
+        "effort_levels": [],
+        "effort_fixed": True,
+        "default_effort": "default",
+    }
+    return [default_entry, *models]
+
+
+def parse_codex_models_cache(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse Codex's `$CODEX_HOME/models_cache.json` (read-only) into model + per-model effort entries."""
+    raw_models = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(raw_models, list):
+        return []
+    visible = [m for m in raw_models if isinstance(m, dict) and str(m.get("visibility") or "").lower() == "list"]
+    if not visible:
+        visible = [m for m in raw_models if isinstance(m, dict) and str(m.get("visibility") or "").lower() != "hide"]
+    out: list[dict[str, Any]] = []
+    for idx, m in enumerate(visible):
+        slug = str(m.get("slug") or "").strip()
+        if not slug:
+            continue
+        label = str(m.get("display_name") or slug).strip()
+        raw_levels = m.get("supported_reasoning_levels") if isinstance(m.get("supported_reasoning_levels"), list) else []
+        eids: list[str] = []
+        descs: dict[str, str] = {}
+        for lv in raw_levels:
+            if isinstance(lv, dict) and lv.get("effort"):
+                eid = str(lv["effort"]).strip().lower()
+                eids.append(eid)
+                if lv.get("description"):
+                    descs[eid] = str(lv["description"]).strip()
+        def_lv = str(m.get("default_reasoning_level") or "").strip().lower()
+        eff_levels = _build_effort_levels(eids, descs=descs, default_level=def_lv)
+        tier = "Flagship" if idx == 0 else ("Fast" if any(k in slug.lower() for k in ("mini", "luna", "flash")) else "")
+        out.append({
+            "name": slug,
+            "label": label,
+            "tier": tier,
+            "effort_levels": eff_levels,
+            "effort_fixed": not bool(eff_levels),
+            "default_effort": def_lv or (eff_levels[0]["id"] if eff_levels else "default"),
+        })
+    return out
+
+
+def _discover_codex_models() -> list[dict[str, Any]]:
+    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    cache_path = codex_home / "models_cache.json"
+    if not cache_path.is_file():
+        return []
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return []
+    live = parse_codex_models_cache(data)
+    if not live:
+        return []
+    top_effs = live[0].get("effort_levels") or []
+    top_def = live[0].get("default_effort") or "medium"
+    default_entry = {
+        "name": "default",
+        "label": "Default (Codex setting)",
+        "tier": "Auto",
+        "effort_levels": list(top_effs),
+        "effort_fixed": not bool(top_effs),
+        "default_effort": top_def,
+    }
+    return [default_entry, *live]
+
+
+def discover_cli_models(harness_id: str, exe: str = "", *, force: bool = False) -> list[dict[str, Any]]:
+    """Return live models + per-model effort_levels for a CLI harness (cached for 5 min unless `force`)."""
+    hid = (harness_id or "").strip().lower()
+    spec = CLI_HARNESS_MAP.get(hid)
+    if not spec:
+        return []
+    key = (hid, exe or "")
+    now = time.monotonic()
+    cached = _MODELS_CACHE.get(key)
+    if not force and cached and (now - cached.get("_ts", 0.0)) < _MODELS_TTL_S:
+        return list(cached["models"])
+
+    models: list[dict[str, Any]] = []
+    if hid == "opencode_cli" and exe:
+        models = _discover_opencode_models(exe)
+    elif hid == "codex_cli":
+        models = _discover_codex_models()
+    if not models:
+        models = [dict(m) for m in (spec.get("default_models") or [])]
+
+    _MODELS_CACHE[key] = {"models": models, "_ts": now}
+    return list(models)
+
+
+def valid_efforts_for_cli_model(harness_id: str, model: str, exe: str = "") -> list[str] | None:
+    """Return the exact valid effort IDs for `(harness_id, model)`, `[]` if fixed, or `None` if unknown."""
+    models = discover_cli_models(harness_id, exe)
+    target = (model or "default").strip() or "default"
+    for m in models:
+        if m.get("name") == target:
+            if m.get("effort_fixed"):
+                return []
+            lvls = m.get("effort_levels")
+            if isinstance(lvls, list):
+                return [str(e.get("id") or "").lower() for e in lvls if isinstance(e, dict) and e.get("id")]
+    return None
+
+
+def _find_windows_node(near_dir: Path) -> str:
+    """Locate node.exe for npm `.cmd` shims even if Blob Assistant started before Node was on PATH."""
+    found = shutil.which("node")
+    if found:
+        return found
+    home = Path.home()
+    localapp = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
+    progfiles = Path(os.environ.get("ProgramFiles") or r"C:\Program Files")
+    for cand in (
+        near_dir / "node.exe",
+        localapp / "Programs" / "nodejs" / "node.exe",
+        progfiles / "nodejs" / "node.exe",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return ""
 
 
 def _prepare_exec_argv(exe: str, args: list[str]) -> list[str]:
@@ -224,9 +572,9 @@ def _prepare_exec_argv(exe: str, args: list[str]) -> list[str]:
             if m:
                 rel_js = m.group(1).replace("\\", os.sep)
                 js_path = (shim_path.parent / rel_js).resolve()
-                node_exe = shutil.which("node") or str(shim_path.parent / "node.exe")
-                if js_path.is_file() and Path(node_exe).is_file():
-                    return [str(node_exe), str(js_path), *args]
+                node_exe = _find_windows_node(shim_path.parent)
+                if js_path.is_file() and node_exe:
+                    return [node_exe, str(js_path), *args]
         except OSError:
             pass
         comspec = os.environ.get("COMSPEC", "cmd.exe")
@@ -251,10 +599,16 @@ def _sanitized_cli_env(exe: str) -> dict[str, str]:
             continue
         env[k] = v
     exe_dir = str(Path(exe).parent) if exe else ""
-    if exe_dir:
-        cur_path = env.get("PATH") or env.get("Path") or ""
-        if exe_dir.lower() not in cur_path.lower().split(os.pathsep):
-            env["PATH"] = f"{exe_dir}{os.pathsep}{cur_path}" if cur_path else exe_dir
+    extra_dirs = [exe_dir] if exe_dir else []
+    if IS_WINDOWS:
+        node_exe = _find_windows_node(Path(exe).parent if exe else Path.home())
+        if node_exe:
+            extra_dirs.append(str(Path(node_exe).parent))
+    cur_path = env.get("PATH") or env.get("Path") or ""
+    existing_lower = {p.lower() for p in cur_path.split(os.pathsep) if p}
+    prepend = [d for d in extra_dirs if d and d.lower() not in existing_lower]
+    if prepend:
+        env["PATH"] = os.pathsep.join(prepend + ([cur_path] if cur_path else []))
     env["PYTHONUTF8"] = "1"
     env["NO_COLOR"] = "1"
     return env
@@ -272,10 +626,13 @@ def build_cli_command(
     cli_session_id: str = "",
     permission_mode: str = "auto",
     effort: str = "medium",
+    valid_efforts: list[str] | None = None,
+    opencode_v2: bool = False,
 ) -> tuple[list[str], str | None]:
     """
     Build `(argv, stdin_text)` for one turn on an official CLI harness.
     Passing `prompt` via stdin where supported prevents shell/length limits on long prompts.
+    `valid_efforts`: when provided (`list`), effort flags are forwarded only if supported by the chosen model.
     """
     hid = (harness_id or "").strip().lower()
     mod = (model or "").strip()
@@ -283,6 +640,16 @@ def build_cli_command(
         mod = ""
     sid = (cli_session_id or "").strip()
     perm = (permission_mode or "auto").strip().lower()
+    eff = (effort or "").strip().lower()
+    if eff in ("default", "auto"):
+        eff = ""
+
+    def _effort_allowed(val: str) -> bool:
+        if not val:
+            return False
+        if valid_efforts is None:
+            return True
+        return val in valid_efforts
 
     if hid == "claude_cli":
         args = [
@@ -301,10 +668,13 @@ def build_cli_command(
             args += ["--permission-mode", "acceptEdits"]
         else:
             args += ["--permission-mode", "default"]
+        cl_eff = "high" if eff in ("extra", "xhigh") else eff
+        if cl_eff in ("low", "medium", "high", "max") and mod.lower() != "haiku" and _effort_allowed(cl_eff):
+            args += ["--effort", cl_eff]
         return _prepare_exec_argv(exe, args), prompt
 
     if hid == "gemini_cli":
-        args = ["--output-format", "stream-json"]
+        args = ["--output-format", "stream-json", "--skip-trust"]
         if mod:
             args += ["-m", mod]
         if sid:
@@ -319,32 +689,47 @@ def build_cli_command(
 
     if hid == "codex_cli":
         sandbox = "read-only" if perm == "plan" else "workspace-write"
+        cx_eff = "xhigh" if eff == "extra" else eff
+        eff_args = ["-c", f'model_reasoning_effort="{cx_eff}"'] if _effort_allowed(cx_eff) else []
         if sid:
-            args = ["exec", "resume", sid, "--json"]
+            args = ["exec", "resume", sid, "--json", "--skip-git-repo-check", *eff_args]
         else:
-            args = ["exec", "--json", "-s", sandbox]
+            args = ["exec", "--json", "--skip-git-repo-check", "-s", sandbox, *eff_args]
         if mod:
             args += ["-m", mod]
         args.append("-")  # read prompt cleanly from stdin
         return _prepare_exec_argv(exe, args), prompt
 
     if hid == "opencode_cli":
-        args = ["run", "--format", "json"]
+        args = ["run", "--format", "json", "--thinking"]
+        if perm == "auto" and opencode_v2:
+            args.append("--auto")
         if sid:
             args += ["-s", sid]
+        oc_eff = "xhigh" if eff == "extra" else eff
+        use_eff = _effort_allowed(oc_eff)
         if mod:
-            args += ["-m", mod]
+            if opencode_v2 and use_eff:
+                args += ["-m", f"{mod}#{oc_eff}"]
+            else:
+                args += ["-m", mod]
+                if not opencode_v2 and use_eff:
+                    args += ["--variant", oc_eff]
+        elif not opencode_v2 and use_eff:
+            args += ["--variant", oc_eff]
         args.append(prompt)
         return _prepare_exec_argv(exe, args), None
 
     if hid == "deepseek_cli":
-        args = ["run", "--json"]
+        args = ["--profile", "headless", "--json"]
         if sid:
-            args += ["--session", sid]
-        if mod:
-            args += ["--model", mod]
-        args.append(prompt)
-        return _prepare_exec_argv(exe, args), None
+            args += ["--session-id", sid]
+        if perm == "plan":
+            args += ["--permission-mode", "read-only"]
+        elif perm == "auto":
+            args += ["--permission-mode", "workspace-write"]
+        args.append("-")  # read task text cleanly from stdin
+        return _prepare_exec_argv(exe, args), prompt
 
     raise ValueError(f"Unknown CLI harness: {harness_id}")
 
@@ -669,6 +1054,8 @@ async def run_cli_harness_turn(
         except Exception:
             saved_cli_sid = ""
 
+    valid_effs = await asyncio.to_thread(valid_efforts_for_cli_model, hid, model, exe)
+    oc_v2 = bool(hid == "opencode_cli" and await asyncio.to_thread(_is_opencode_v2, exe))
     argv, stdin_text = build_cli_command(
         hid,
         exe,
@@ -677,6 +1064,8 @@ async def run_cli_harness_turn(
         cli_session_id=saved_cli_sid,
         permission_mode=permission_mode,
         effort=effort,
+        valid_efforts=valid_effs,
+        opencode_v2=oc_v2,
     )
     env = _sanitized_cli_env(exe)
 

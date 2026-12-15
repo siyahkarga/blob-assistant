@@ -3724,22 +3724,75 @@ async function openAgentChat(agent, cid, limit = 300) {
       else { await copyText(r.command); uiToast(`${r.error} — ${window.t("ag_copied")}`, "warn", 6000); }
     } catch (err) { uiToast(err.message || String(err), "error"); }
   };
+  const contWrap = $("ag-continue-wrap");
+  const modelSel = $("ag-model-select");
+  const effortSel = $("ag-effort-select");
   const blobBtn = $("ag-blob-btn");
-  if (blobBtn) {
+  if (contWrap && blobBtn) {
     const canBlob = Boolean(tr.cli_id);
-    blobBtn.classList.toggle("hidden", !canBlob);
+    contWrap.classList.toggle("hidden", !canBlob);
     blobBtn.disabled = false;
     blobBtn.title = tr.cli_installed ? "" : `${a?.label || agent} CLI not detected yet — install it or set its path in Settings → Providers & Keys`;
+    const cliModels = Array.isArray(tr.cli_models) && tr.cli_models.length
+      ? tr.cli_models
+      : [{ name: "default", label: "Default", tier: "Auto", effort_levels: [], effort_fixed: true }];
+
+    const syncAgEffort = () => {
+      if (!effortSel || !modelSel) return;
+      const chosen = cliModels.find((m) => m.name === modelSel.value) || cliModels[0];
+      const lvls = Array.isArray(chosen?.effort_levels) ? chosen.effort_levels : [];
+      effortSel.innerHTML = "";
+      if (!lvls.length || chosen?.effort_fixed) {
+        const opt = document.createElement("option");
+        opt.value = "default";
+        opt.textContent = "Effort: Default";
+        effortSel.appendChild(opt);
+        effortSel.disabled = true;
+        effortSel.title = "This model uses a fixed reasoning profile";
+        return;
+      }
+      effortSel.disabled = false;
+      effortSel.title = "Reasoning effort for the selected model";
+      const rec = chosen.default_effort || lvls.find((l) => l.recommended)?.id || lvls[0].id;
+      for (const l of lvls) {
+        const opt = document.createElement("option");
+        opt.value = l.id;
+        opt.textContent = `Effort: ${l.label}`;
+        if (l.id === rec) opt.selected = true;
+        effortSel.appendChild(opt);
+      }
+    };
+
+    if (modelSel) {
+      modelSel.innerHTML = "";
+      for (const m of cliModels) {
+        const opt = document.createElement("option");
+        opt.value = m.name;
+        const badge = m.tier && m.tier !== "Auto" ? ` [${m.tier}]` : "";
+        opt.textContent = `${m.label || m.name}${badge}`;
+        modelSel.appendChild(opt);
+      }
+      modelSel.onchange = syncAgEffort;
+      syncAgEffort();
+    }
+
     blobBtn.onclick = async () => {
       blobBtn.disabled = true;
       try {
-        const res = await api(`/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}/continue-in-blob`, { method: "POST" });
+        const chosenModel = modelSel ? modelSel.value : "default";
+        const chosenEffort = effortSel && !effortSel.disabled ? effortSel.value : "default";
+        const res = await api(`/api/agent-chats/${encodeURIComponent(agent)}/${encodeURIComponent(cid)}/continue-in-blob`, {
+          method: "POST",
+          body: { model: chosenModel, effort: chosenEffort },
+        });
         const sess = res.session;
         if (sess?.id) {
           state.activeSessionByPersona.age = sess.id;
           localStorage.setItem("my_assistant_session_age", sess.id);
+          if (!state.remoteProviders.length) await loadRemoteProviders();
           await loadPersonaSessions("age");
           await openAgentProjectChat(sess.id, sess.project_id || null);
+          syncEffortAndPermUI();
           uiToast((window.t("ag_continued_in_blob") || "Opened in Blob").replace("{agent}", a?.label || agent), "success", 3500);
           $("chat-input")?.focus();
         }
@@ -5451,12 +5504,28 @@ const DEFAULT_EFFORT_PROFILES = {
   ],
 };
 
-function getEffortLevelsForBackend(backend) {
+function getEffortLevelsForBackend(backend, modelId = "") {
   const b = (backend || "ollama").toLowerCase();
   if (!isRemoteBackend(b)) return DEFAULT_EFFORT_PROFILES.local;
   const prov = (state.remoteProviders || []).find((p) => p.id === b);
+  // Per-model effort levels take precedence (e.g. OpenCode variants, Codex supported_reasoning_levels, Claude Haiku)
+  if (prov && Array.isArray(prov.models) && prov.models.length) {
+    const target = String(modelId || "default").trim() || "default";
+    const mHit = prov.models.find((m) => m.name === target);
+    if (mHit) {
+      if (mHit.effort_fixed || (Array.isArray(mHit.effort_levels) && mHit.effort_levels.length === 0)) {
+        return [{ id: "default", label: "Default", desc: "Fixed reasoning profile for this model (no selectable effort variants)", fixed: true }];
+      }
+      if (Array.isArray(mHit.effort_levels) && mHit.effort_levels.length) {
+        return mHit.effort_levels;
+      }
+    }
+  }
   if (prov && Array.isArray(prov.effort_levels) && prov.effort_levels.length) {
     return prov.effort_levels;
+  }
+  if (isCliProvider(prov)) {
+    return [{ id: "default", label: "Default", desc: "Uses this CLI model's default reasoning profile", fixed: true }];
   }
   if (b === "anthropic") return DEFAULT_EFFORT_PROFILES.anthropic;
   if (b === "openai") return DEFAULT_EFFORT_PROFILES.openai;
@@ -5757,7 +5826,7 @@ function renderQuickModelList() {
       if (isCli && (!prov.configured || isEditing)) {
         const note = document.createElement("div");
         note.className = "remote-key-note";
-        note.innerHTML = `${escapeHtml(prov.account_hint || "")}<br><span class="mono">${escapeHtml(prov.install_hint || "")}</span><br>${escapeHtml(prov.login_hint || "")}`;
+        note.innerHTML = `${formatInlineCodeText(prov.account_hint || "")}<br><span class="mono">${escapeHtml(prov.install_hint || "")}</span><br>${formatInlineCodeText(prov.login_hint || "")}`;
         body.appendChild(note);
 
         const pathRow = document.createElement("div");
@@ -5987,7 +6056,7 @@ function renderQuickModelList() {
             mb.title = m.name;
             const niceLabel = m.label || formatModelDisplayName(prov.id, m.name);
             const tier = m.tier || "";
-            const tierCls = /flagship|reason/i.test(tier) ? "flagship" : (/fast/i.test(tier) ? "fast" : "");
+            const tierCls = /^free$/i.test(tier) ? "free" : (/flagship|reason/i.test(tier) ? "flagship" : (/fast/i.test(tier) ? "fast" : ""));
             mb.innerHTML = `
               <div class="up-menu-text">
                 <span class="up-menu-title" style="display:flex;align-items:center;">
@@ -6056,13 +6125,16 @@ function syncEffortAndPermUI() {
   state.permissionMode = effCfg.permissionMode || "auto";
   state.harnessMode = effCfg.harnessMode || "auto";
 
-  const levels = getEffortLevelsForBackend(activeBackend);
-  // Clamp current chat's effort ONLY if this chat's active provider doesn't support `extra` or `max`
+  const levels = getEffortLevelsForBackend(activeBackend, effCfg.model);
+  // Clamp current chat's effort if the selected model supports a different set of reasoning levels
   let activeLevel = levels.find((l) => l.id === state.effort);
   if (!activeLevel) {
-    const fallbackId = (state.effort === "extra" || state.effort === "max") ? "high" : "medium";
-    activeLevel = levels.find((l) => l.id === fallbackId) || levels[0];
-    setActiveChatEffort(activeLevel?.id || "medium", { persist: true });
+    const rec = levels.find((l) => l.recommended);
+    const highAlt = (state.effort === "extra" || state.effort === "xhigh" || state.effort === "max" || state.effort === "ultra")
+      ? (levels.find((l) => l.id === "xhigh") || levels.find((l) => l.id === "high"))
+      : null;
+    activeLevel = highAlt || rec || levels.find((l) => l.id === "medium") || levels[0];
+    setActiveChatEffort(activeLevel?.id || "default", { persist: true });
   }
 
   if ($("picker-effort-label")) {
@@ -11404,6 +11476,10 @@ function renderKeyGuide(prov) {
   return det;
 }
 
+function formatInlineCodeText(text) {
+  return escapeHtml(String(text || "")).replace(/`([^`]+)`/g, '<code class="cli-inline-code">$1</code>');
+}
+
 function renderCliProviderCard(prov) {
   const card = document.createElement("div");
   card.className = `prov-vault-card ${prov.configured ? "configured" : ""}`;
@@ -11419,11 +11495,11 @@ function renderCliProviderCard(prov) {
           : `<span class="muted small">${escapeHtml(window.t("cli_not_installed") || "Not installed")}</span>`}
       </span>
     </div>
-    <div class="prov-vault-sub">${escapeHtml(prov.account_hint || "")}</div>
+    <div class="prov-vault-sub">${formatInlineCodeText(prov.account_hint || "")}</div>
     ${prov.exe
       ? `<div class="prov-vault-sub mono" style="font-size:10.5px;opacity:0.8;word-break:break-all;">${escapeHtml(prov.exe)}</div>`
       : `<div class="prov-vault-sub mono" style="font-size:10.5px;opacity:0.85;">${escapeHtml(prov.install_hint || "")}</div>`}
-    <div class="prov-vault-sub" style="font-size:11px;opacity:0.85;">${escapeHtml(prov.login_hint || "")}${prov.docs_url ? ` · <a href="${escapeHtml(prov.docs_url)}" target="_blank" rel="noopener noreferrer">Docs</a>` : ""}</div>
+    <div class="prov-vault-sub" style="font-size:11px;opacity:0.9;">${formatInlineCodeText(prov.login_hint || "")}${prov.docs_url ? ` · <a class="cli-docs-link" href="${escapeHtml(prov.docs_url)}" target="_blank" rel="noopener noreferrer">Docs ↗</a>` : ""}</div>
   `;
   const row = document.createElement("div");
   row.className = "remote-key-row";

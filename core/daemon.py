@@ -1981,7 +1981,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
     @app.get("/api/agent-chats/{agent}/{cid}")
     async def api_agent_chat_read(agent: str, cid: str, limit: int = 300, _sess=Depends(_require_auth)):
         from core import agent_chats
-        from core.cli_harnesses import cli_id_for_agent_chat, probe_cli
+        from core.cli_harnesses import cli_id_for_agent_chat, discover_cli_models, probe_cli
 
         it = _ag_item(agent, cid)
         tr = await asyncio.to_thread(agent_chats.transcript, agent, cid, limit)
@@ -1994,9 +1994,12 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         if cli_id:
             rec = rt.db.get_provider_secret(cli_id)
             custom_exe = str((rec or {}).get("base_url") or "").strip()
-            tr["cli_installed"] = bool((await asyncio.to_thread(probe_cli, cli_id, custom_exe)).get("installed"))
+            probe = await asyncio.to_thread(probe_cli, cli_id, custom_exe)
+            tr["cli_installed"] = bool(probe.get("installed"))
+            tr["cli_models"] = await asyncio.to_thread(discover_cli_models, cli_id, str(probe.get("exe") or ""))
         else:
             tr["cli_installed"] = False
+            tr["cli_models"] = []
         return tr
 
     @app.get("/api/agent-chats/{agent}/{cid}/image")
@@ -2020,7 +2023,7 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         return {"ok": not why, "error": why, "command": agent_chats.resume_command(agent, it)}
 
     @app.post("/api/agent-chats/{agent}/{cid}/continue-in-blob")
-    async def api_agent_chat_continue_in_blob(agent: str, cid: str, _sess=Depends(_require_auth)):
+    async def api_agent_chat_continue_in_blob(agent: str, cid: str, request: Request, _sess=Depends(_require_auth)):
         """Open or reuse a live Blob Agent chat linked to this external CLI session so you can keep chatting right in Blob."""
         from core import agent_chats
         from core.cli_harnesses import CLI_HARNESS_MAP, cli_id_for_agent_chat, cli_session_kv_key, resolve_cli_exe
@@ -2029,6 +2032,15 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         cli_id = cli_id_for_agent_chat(agent)
         if not cli_id or cli_id not in CLI_HARNESS_MAP:
             raise HTTPException(status_code=400, detail=f"In-app CLI continuation is not supported for {agent} yet.")
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            body = {}
+        req_model = str(body.get("model") or "").strip()
+        req_effort = str(body.get("effort") or "").strip().lower()
+
         rec = rt.db.get_provider_secret(cli_id)
         custom_exe = str((rec or {}).get("base_url") or "").strip()
         exe = await asyncio.to_thread(resolve_cli_exe, cli_id, custom_exe)
@@ -2045,6 +2057,13 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             existing = rt.db.get_session(existing_sid)
             if existing and not existing.get("archived"):
                 rt.db.set_kv(cli_session_kv_key(existing_sid, cli_id), cid)
+                if req_model or req_effort:
+                    existing = rt.db.update_session(
+                        existing_sid,
+                        backend=cli_id,
+                        model=req_model or None,
+                        effort=req_effort or None,
+                    ) or existing
                 return {"ok": True, "session": existing, "cli_id": cli_id, "reused": True}
 
         cwd = str(it.get("cwd") or "").strip()
@@ -2072,7 +2091,8 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
             workspace_dir=cwd,
             auto_workspace=not bool(cwd),
             backend=cli_id,
-            model="default",
+            model=req_model or "default",
+            effort=req_effort or "",
         )
         rt.db.set_kv(cli_session_kv_key(sess["id"], cli_id), cid)
         rt.db.set_kv(link_key, sess["id"])
