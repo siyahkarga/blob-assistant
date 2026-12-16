@@ -945,9 +945,11 @@ def parse_cli_stream_line(harness_id: str, raw_line: str) -> list[dict[str, Any]
             return events
         return events
 
-    # ── OpenCode (`opencode run --format json`) & DeepSeek Harness (`dsh run --json`)
+    # ── OpenCode (`opencode run --format json`) & DeepSeek Harness (`dsh --profile headless --json`)
     part = obj.get("part") if isinstance(obj.get("part"), dict) else obj
-    if etype in ("text", "message", "delta", "content"):
+    if etype == "step_start":
+        events.append({"type": "step_start"})
+    elif etype in ("text", "message", "delta", "content"):
         txt = str(part.get("text") or part.get("content") or obj.get("delta") or "")
         if txt:
             events.append({"type": "delta" if etype == "delta" else "text", "text": txt})
@@ -964,6 +966,7 @@ def parse_cli_stream_line(harness_id: str, raw_line: str) -> list[dict[str, Any]
             events.append({
                 "type": "tool_done",
                 "tool": tname,
+                "args": inp,
                 "status": "error" if status == "error" else "done",
                 "preview": _short_preview(state.get("output") or state.get("error") or inp, 220),
             })
@@ -973,15 +976,17 @@ def parse_cli_stream_line(harness_id: str, raw_line: str) -> list[dict[str, Any]
         events.append({
             "type": "tool_done",
             "tool": str(part.get("tool") or part.get("name") or "tool"),
+            "args": part.get("input") if isinstance(part.get("input"), dict) else None,
             "status": "error" if part.get("is_error") else "done",
             "preview": _short_preview(part.get("output") or part.get("content"), 220),
         })
     elif etype in ("result", "done", "step_finish"):
+        raw_usage = part.get("usage") if isinstance(part.get("usage"), dict) else (part.get("tokens") if isinstance(part.get("tokens"), dict) else {})
         events.append({
             "type": "result",
             "text": str(part.get("result") or part.get("text") or ""),
             "session_id": str(top_sid or ""),
-            "usage": part.get("usage") if isinstance(part.get("usage"), dict) else {},
+            "usage": raw_usage,
         })
     elif etype == "error":
         err = obj.get("error")
@@ -1114,33 +1119,50 @@ async def run_cli_harness_turn(
     usage: dict[str, Any] = {}
     cli_errors: list[str] = []
     streamed_any = False
+    has_deltas = False
+    step_count = 0
+    live_tokens = 0
+    active_tool = ""
+    cwd_label = cwd_path.name or str(cwd_path)
+    status_note = f"{spec['name']} active in {cwd_label} · Waiting for first step…"
     last_progress = 0.0
+    model_for_ui = model if (model and model not in ("default", "auto")) else spec["name"]
+    block_thinking = hid in ("opencode_cli", "codex_cli")
 
-    async def _emit_progress(phase: str) -> None:
+    def _thinking_text() -> str:
+        sep = "\n\n" if block_thinking else ""
+        return sep.join(thinking_parts)[-4800:]
+
+    async def _emit_progress(phase: str, *, force: bool = False) -> None:
         nonlocal last_progress
         if bus is None:
             return
         now = time.monotonic()
-        if now - last_progress < 0.25 and phase not in ("tool_call", "error"):
+        if not force and now - last_progress < 0.25 and phase not in ("tool_call", "error"):
             return
         last_progress = now
         try:
             await bus.publish(
-                "progress",
+                "agent_progress",
                 {
                     "persona_id": persona_id,
-                    "session_id": blob_session_id or None,
+                    "session_id": blob_session_id or "default",
+                    "step": max(1, step_count or len(steps) + 1),
                     "phase": phase,
                     "elapsed_s": round(now - t0, 1),
-                    "model": f"{spec['name']}" + (f" · {model}" if model and model not in ("default", "auto") else ""),
+                    "model": model_for_ui,
                     "effort": effort,
-                    "thinking": "".join(thinking_parts)[-2400:],
+                    "tokens": live_tokens,
+                    "tool_names": [active_tool] if active_tool else [],
+                    "thinking": _thinking_text(),
+                    "status_note": status_note,
                 },
             )
         except Exception:
             pass
 
     async def _emit_tool(tool: str, status: str, *, args: dict[str, Any] | None = None, preview: str = "") -> None:
+        nonlocal active_tool
         step_entry = {
             "step": f"{len(steps) + 1}",
             "tool": tool,
@@ -1149,22 +1171,26 @@ async def run_cli_harness_turn(
             "preview": preview[:300],
         }
         if status != "running":
+            active_tool = ""
             for i in range(len(steps) - 1, -1, -1):
                 if steps[i].get("status") == "running" and (steps[i].get("tool") == tool or tool == "tool"):
                     step_entry["tool"] = steps[i]["tool"]
+                    if not step_entry.get("args") and steps[i].get("args"):
+                        step_entry["args"] = steps[i]["args"]
                     steps[i] = step_entry
                     break
             else:
                 steps.append(step_entry)
         else:
+            active_tool = tool
             steps.append(step_entry)
         if bus is not None:
             try:
                 await bus.publish(
-                    "tool_step",
+                    "tool_activity",
                     {
                         "persona_id": persona_id,
-                        "session_id": blob_session_id or None,
+                        "session_id": blob_session_id or "default",
                         **step_entry,
                     },
                 )
@@ -1184,13 +1210,21 @@ async def run_cli_harness_turn(
             if sum(len(c) for c in stderr_chunks) > 128 * 1024:
                 break
 
+    async def _heartbeat() -> None:
+        while proc.returncode is None:
+            await asyncio.sleep(5.0)
+            if proc.returncode is not None:
+                break
+            await _emit_progress("tool_call" if active_tool else "thinking", force=True)
+
     stderr_task = asyncio.create_task(_drain_stderr())
-    await _emit_progress("thinking")
+    heartbeat_task = asyncio.create_task(_heartbeat())
+    await _emit_progress("thinking", force=True)
 
     try:
         assert proc.stdout is not None
         async def _read_stdout() -> None:
-            nonlocal result_text, cli_sid, usage, streamed_any
+            nonlocal result_text, cli_sid, usage, streamed_any, has_deltas, step_count, live_tokens, status_note
             while True:
                 raw_b = await proc.stdout.readline()
                 if not raw_b:
@@ -1200,33 +1234,49 @@ async def run_cli_harness_turn(
                     et = ev.get("type")
                     if et == "session" and ev.get("session_id"):
                         cli_sid = str(ev["session_id"])
+                    elif et == "step_start":
+                        step_count += 1
+                        status_note = f"{spec['name']} · Step {step_count} running in {cwd_label}…"
+                        await _emit_progress("thinking", force=True)
                     elif et == "delta" and ev.get("text"):
                         chunk_txt = str(ev["text"])
                         delta_parts.append(chunk_txt)
+                        has_deltas = True
                         streamed_any = True
                         if stream_callback:
                             await stream_callback(chunk_txt)
                         await _emit_progress("generating")
                     elif et == "text" and ev.get("text"):
-                        full_text_parts.append(str(ev["text"]))
-                        await _emit_progress("generating")
+                        txt = str(ev["text"])
+                        full_text_parts.append(txt)
+                        if stream_callback and not has_deltas and hid in ("opencode_cli", "codex_cli", "deepseek_cli"):
+                            prefix = "\n\n" if streamed_any else ""
+                            streamed_any = True
+                            await stream_callback(prefix + txt)
+                        await _emit_progress("generating", force=True)
                     elif et == "thinking" and ev.get("text"):
                         thinking_parts.append(str(ev["text"]))
-                        await _emit_progress("thinking")
+                        await _emit_progress("thinking", force=block_thinking)
                     elif et == "tool_start":
+                        tname = str(ev.get("tool") or "tool")
+                        status_note = f"{spec['name']} · Running tool: {tname}…"
                         await _emit_tool(
-                            str(ev.get("tool") or "tool"),
+                            tname,
                             "running",
                             args=ev.get("args") if isinstance(ev.get("args"), dict) else None,
                             preview=str(ev.get("preview") or ""),
                         )
-                        await _emit_progress("tool_call")
+                        await _emit_progress("tool_call", force=True)
                     elif et == "tool_done":
+                        tname = str(ev.get("tool") or "tool")
+                        status_note = f"{spec['name']} · Finished {tname}, continuing…"
                         await _emit_tool(
-                            str(ev.get("tool") or "tool"),
+                            tname,
                             str(ev.get("status") or "done"),
+                            args=ev.get("args") if isinstance(ev.get("args"), dict) else None,
                             preview=str(ev.get("preview") or ""),
                         )
+                        await _emit_progress("thinking", force=True)
                     elif et == "result":
                         if ev.get("text"):
                             result_text = str(ev["text"])
@@ -1234,6 +1284,11 @@ async def run_cli_harness_turn(
                             cli_sid = str(ev["session_id"])
                         if isinstance(ev.get("usage"), dict) and ev["usage"]:
                             usage = ev["usage"]
+                            step_out = int(usage.get("output") or usage.get("output_tokens") or 0)
+                            step_reas = int(usage.get("reasoning") or usage.get("reasoning_tokens") or 0)
+                            if step_out or step_reas:
+                                live_tokens += step_out + step_reas
+                                await _emit_progress("thinking", force=True)
                     elif et == "error" and ev.get("message"):
                         cli_errors.append(str(ev["message"]))
                     elif et == "raw" and ev.get("text"):
@@ -1246,6 +1301,7 @@ async def run_cli_harness_turn(
             from core.lifecycle import terminate_tree
 
             await asyncio.to_thread(terminate_tree, proc.pid, timeout=4.0)
+        heartbeat_task.cancel()
         stderr_task.cancel()
         raise
     except asyncio.TimeoutError:
@@ -1253,12 +1309,14 @@ async def run_cli_harness_turn(
             from core.lifecycle import terminate_tree
 
             await asyncio.to_thread(terminate_tree, proc.pid, timeout=4.0)
+        heartbeat_task.cancel()
         stderr_task.cancel()
         return ToolResult(
             text=f"### ⏱️ {spec['name']} timed out after {int(timeout_s)}s",
             kind="error",
         )
     finally:
+        heartbeat_task.cancel()
         if not stderr_task.done():
             try:
                 await asyncio.wait_for(stderr_task, timeout=2.0)
@@ -1312,7 +1370,7 @@ async def run_cli_harness_turn(
         "tools_summary": tools_summary,
         "tool_count": len(steps),
         "steps": steps[-40:],
-        "thinking": "".join(thinking_parts)[-4800:],
+        "thinking": _thinking_text(),
         "usage": usage,
     }
     return ToolResult(text=final_text, kind="text", meta=meta)

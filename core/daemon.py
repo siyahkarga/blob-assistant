@@ -1212,6 +1212,11 @@ class ProjectCreatePayload(BaseModel):
     workspace_dir: str = ""
     description: str = ""
     create_initial_session: bool = True
+    model: str = ""
+    backend: str = ""
+    effort: str = ""
+    permission_mode: str = ""
+    harness_mode: str = ""
 
 
 class ProjectPatchPayload(BaseModel):
@@ -2134,12 +2139,19 @@ def create_app(runtime: AssistantRuntime | None = None) -> FastAPI:
         )
         initial_sess = None
         if payload.create_initial_session and proj.get("id"):
+            p = rt.personas.get("age")
+            _wall_check_session(p, payload.backend)
             initial_sess = rt.db.create_session(
                 "age",
                 title="New Chat",
                 project_id=proj["id"],
                 workspace_dir=proj["workspace_dir"],
                 auto_workspace=False,
+                model=(payload.model or p.model or "").strip(),
+                backend=(payload.backend or p.backend or "ollama").strip(),
+                effort=(payload.effort or "medium").strip().lower(),
+                permission_mode=(payload.permission_mode or "auto").strip().lower(),
+                harness_mode=(payload.harness_mode or "auto").strip().lower(),
             )
         await rt.bus.publish("session_updated", {"persona_id": "age", "project": proj, "session": initial_sess})
         return {"project": proj, "session": initial_sess}

@@ -466,6 +466,122 @@ print(json.dumps({"type": "result", "session_id": sid, "result": reply, "usage":
         cl_haiku, _ = ch.build_cli_command("claude_cli", "/bin/claude", "hi", model="haiku", effort="high", valid_efforts=[])
         self.assertNotIn("--effort", cl_haiku)
 
+    def test_09_opencode_v2_stream_events_bus_wiring_and_project_model_preserve(self):
+        # 1. OpenCode v2 NDJSON events: step_start, reasoning, tool_use(completed+args), text, step_finish(tokens)
+        e_start = ch.parse_cli_stream_line("opencode_cli", json.dumps({"type": "step_start", "sessionID": "ses_1", "part": {"type": "step-start"}}))
+        self.assertTrue(any(e["type"] == "step_start" for e in e_start))
+        self.assertTrue(any(e["type"] == "session" and e["session_id"] == "ses_1" for e in e_start))
+
+        e_tool = ch.parse_cli_stream_line("opencode_cli", json.dumps({
+            "type": "tool_use", "sessionID": "ses_1",
+            "part": {"type": "tool", "tool": "shell", "state": {"status": "completed", "input": {"command": "npm install"}, "output": "added 42 packages"}},
+        }))
+        td = next(e for e in e_tool if e["type"] == "tool_done")
+        self.assertEqual(td["tool"], "shell")
+        self.assertEqual(td["args"], {"command": "npm install"})
+
+        e_fin = ch.parse_cli_stream_line("opencode_cli", json.dumps({
+            "type": "step_finish", "sessionID": "ses_1",
+            "part": {"type": "step-finish", "reason": "stop", "tokens": {"input": 100, "output": 25, "reasoning": 40}},
+        }))
+        rf = next(e for e in e_fin if e["type"] == "result")
+        self.assertEqual(rf["usage"].get("output"), 25)
+        self.assertEqual(rf["usage"].get("reasoning"), 40)
+
+        # 2. Live mock OpenCode CLI emits real `agent_progress` and `tool_activity` events on EventBus (not wrong names)
+        mock_oc_body = r'''
+import json, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("opencode v2.5.1")
+    sys.exit(0)
+print(json.dumps({"type": "step_start", "sessionID": "ses_oc_9", "part": {"type": "step-start"}}), flush=True)
+print(json.dumps({"type": "reasoning", "sessionID": "ses_oc_9", "part": {"type": "reasoning", "text": "Planning ocean shaders"}}), flush=True)
+print(json.dumps({"type": "tool_use", "sessionID": "ses_oc_9", "part": {"type": "tool", "tool": "write", "state": {"status": "completed", "input": {"filePath": "index.html"}, "output": "ok"}}}), flush=True)
+print(json.dumps({"type": "text", "sessionID": "ses_oc_9", "part": {"type": "text", "text": "Created index.html."}}), flush=True)
+print(json.dumps({"type": "step_finish", "sessionID": "ses_oc_9", "part": {"type": "step-finish", "reason": "stop", "tokens": {"input": 200, "output": 30, "reasoning": 50}}}), flush=True)
+'''
+        bin_dir = Path(_ROOT) / "mock_bin"
+        bin_dir.mkdir(exist_ok=True)
+        mock_oc = _make_mock_cli(bin_dir, "mock_opencode", mock_oc_body)
+
+        seen_events: list[tuple[str, dict]] = []
+
+        class _CaptureBus:
+            async def publish(self, etype: str, data: dict) -> None:
+                seen_events.append((etype, data))
+
+        streamed: list[str] = []
+
+        async def _cb(chunk: str) -> None:
+            streamed.append(chunk)
+
+        res = asyncio.run(
+            ch.run_cli_harness_turn(
+                harness_id="opencode_cli",
+                prompt="build ocean",
+                workspace_dir=str(self.work),
+                model="opencode/deepseek-v4.1-flash-free",
+                effort="max",
+                persona_id="age",
+                blob_session_id="sess_live_oc",
+                bus=_CaptureBus(),
+                stream_callback=_cb,
+                custom_exe=str(mock_oc),
+            )
+        )
+        self.assertEqual(res.text, "Created index.html.")
+        self.assertEqual("".join(streamed), "Created index.html.")
+        ev_names = {t for t, _ in seen_events}
+        self.assertIn("agent_progress", ev_names)
+        self.assertIn("tool_activity", ev_names)
+        self.assertNotIn("progress", ev_names)
+        self.assertNotIn("tool_step", ev_names)
+        self.assertTrue(any(t == "agent_progress" and "Planning ocean shaders" in str(d.get("thinking", "")) for t, d in seen_events))
+        self.assertTrue(any(t == "tool_activity" and d.get("tool") == "write" and (d.get("args") or {}).get("filePath") == "index.html" for t, d in seen_events))
+
+        # 3. Creating a project with model/effort preserves them on initial session; PATCH project_id preserves them too
+        pdir1 = Path(_ROOT) / "proj_preserve_1"
+        pdir1.mkdir(exist_ok=True)
+        r_proj = self.client.post(
+            "/api/projects",
+            json={
+                "name": "Ocean",
+                "workspace_dir": str(pdir1),
+                "create_initial_session": True,
+                "backend": "opencode_cli",
+                "model": "opencode/deepseek-v4.1-flash-free",
+                "effort": "max",
+                "permission_mode": "auto",
+            },
+            headers=ORIGIN,
+        )
+        self.assertEqual(r_proj.status_code, 200, r_proj.text)
+        init_sess = r_proj.json()["session"]
+        self.assertEqual(init_sess["backend"], "opencode_cli")
+        self.assertEqual(init_sess["model"], "opencode/deepseek-v4.1-flash-free")
+        self.assertEqual(init_sess["effort"], "max")
+
+        # Standalone empty session configured with model/effort, then attached to project keeps model/effort AND gets project workspace_dir
+        r_sa = self.client.post(
+            "/api/personas/age/sessions",
+            json={"title": "New Chat", "standalone": True, "backend": "opencode_cli", "model": "opencode/muse-ember-1.1-free", "effort": "xhigh"},
+            headers=ORIGIN,
+        )
+        self.assertEqual(r_sa.status_code, 200, r_sa.text)
+        sa_id = r_sa.json()["id"]
+        r_att = self.client.patch(
+            f"/api/personas/age/sessions/{sa_id}",
+            json={"project_id": r_proj.json()["project"]["id"]},
+            headers=ORIGIN,
+        )
+        self.assertEqual(r_att.status_code, 200, r_att.text)
+        att_sess = r_att.json()
+        self.assertEqual(att_sess["backend"], "opencode_cli")
+        self.assertEqual(att_sess["model"], "opencode/muse-ember-1.1-free")
+        self.assertEqual(att_sess["effort"], "xhigh")
+        self.assertEqual(Path(att_sess["workspace_dir"]).resolve(), pdir1.resolve())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

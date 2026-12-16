@@ -2528,7 +2528,7 @@ function appendToolLog(data) {
     }
   }
   if (entry.persona_id === state.activePersonaId && sameSession) {
-    if (!state.streamingMsgEl && entry.status === "running") {
+    if (!state.streamingMsgEl && (entry.status === "running" || state.chatBusy)) {
       setChatBusy(true, state.activeChatReqId || null);
       ensureStreamingBubble();
       startLiveWorkTimer(state.liveWorkStartedAt || Date.now());
@@ -4635,10 +4635,30 @@ async function openAgentProjectChat(sid, projectId) {
 function _shortenMiddlePath(p) {
   const s = _npShortPath(p || "");
   if (s.length <= 26) return s;
-  const parts = s.split("/").filter(Boolean);
+  const sep = s.includes("\\") && !s.includes("/") ? "\\" : "/";
+  const parts = s.split(/[\\/]/).filter(Boolean);
   if (parts.length <= 2) return s;
-  const prefix = s.startsWith("~") ? "~" : "";
-  return `${prefix}/.../${parts[parts.length - 1]}`;
+  const prefix = s.startsWith("~") ? "~" : (/^[a-zA-Z]:/.test(parts[0]) ? parts[0] : "");
+  return `${prefix}${sep}...${sep}${parts[parts.length - 1]}`;
+}
+
+function _currentChatCarryoverConfig() {
+  const eff = getActiveChatModelConfig();
+  return {
+    backend: eff.backend || "",
+    model: eff.model || "",
+    effort: eff.effort || state.effort || "medium",
+    permission_mode: eff.permissionMode || state.permissionMode || "auto",
+    harness_mode: eff.harnessMode || state.harnessMode || "auto",
+  };
+}
+
+function _isCurrentAgentChatEmpty() {
+  if (state.activePersonaId !== "age") return false;
+  const sid = getActiveSessionId("age");
+  if (!sid) return false;
+  if (state.runningSessions[sid] || state.streamingMsgEl) return false;
+  return document.querySelectorAll("#chat-messages .msg-turn").length === 0;
 }
 
 function renderHdrAddToProjMenu() {
@@ -4650,6 +4670,7 @@ function renderHdrAddToProjMenu() {
   for (const proj of activeProjs) {
     const b = document.createElement("button");
     b.className = "ctx-item";
+    b.title = proj.workspace_dir ? `${proj.name}\n${proj.workspace_dir}` : proj.name;
     b.innerHTML = `<span class="pctx-left">${SVG.folder}<span>${escapeHtml(proj.name)}</span></span>`;
     b.onclick = async () => {
       closeAllPopovers();
@@ -4718,6 +4739,7 @@ function renderProjectHeaderCrumb() {
     mdBtn?.classList.remove("hidden");
     addWrap?.classList.add("hidden");
     if ($("picker-project-label")) $("picker-project-label").textContent = proj.name;
+    if ($("btn-project-picker")) $("btn-project-picker").title = proj.workspace_dir ? `${proj.name} — ${proj.workspace_dir}` : proj.name;
     document.title = `Blob Assistant — ${proj.name}${activeSess?.title ? ` · ${activeSess.title}` : ""}`;
   } else {
     projBtn?.classList.add("hidden");
@@ -4727,6 +4749,7 @@ function renderProjectHeaderCrumb() {
     mdBtn?.classList.add("hidden");
     addWrap?.classList.toggle("hidden", !activeSess);
     if ($("picker-project-label")) $("picker-project-label").textContent = "No Project";
+    if ($("btn-project-picker")) $("btn-project-picker").title = window.t("picker_project_tip") || "Switch project";
     document.title = `Blob Assistant — ${activeSess?.title || "Local AI Hub"}`;
   }
 }
@@ -4738,15 +4761,36 @@ function renderProjectPickerMenu() {
   for (const proj of (state.projects || []).filter((p) => !p.archived)) {
     const btn = document.createElement("button");
     btn.className = `up-menu-item ${proj.id === state.activeProjectId ? "active" : ""}`;
+    btn.title = proj.workspace_dir ? `${proj.name}\n${proj.workspace_dir}` : proj.name;
     btn.innerHTML = `
       <div class="up-menu-text">
-        <span class="up-menu-title">${escapeHtml(proj.name)}</span>
+        <span class="up-menu-title"><span class="up-menu-title-txt">${escapeHtml(proj.name)}</span></span>
         <span class="up-menu-desc">${(proj.sessions || []).filter((s) => !s.archived).length} chats</span>
       </div>
       <span class="up-check">✓</span>
     `;
     btn.onclick = async () => {
       closeAllPopovers();
+      const activeSid = getActiveSessionId("age");
+      const activeSess = (state.sessionsByPersona.age || []).find((s) => s.id === activeSid);
+      // If user configured a model/effort on a fresh empty chat and then picks a project,
+      // attach THIS empty chat to the project instead of switching away and losing their model!
+      if (activeSess && _isCurrentAgentChatEmpty() && activeSess.project_id !== proj.id) {
+        await api(`/api/personas/age/sessions/${encodeURIComponent(activeSid)}`, {
+          method: "PATCH",
+          body: { project_id: proj.id },
+        });
+        state.activeProjectId = proj.id;
+        state.expandedProjects[proj.id] = true;
+        await loadPersonaSessions("age");
+        renderProjectsTree();
+        renderProjectHeaderCrumb();
+        renderProjectPickerMenu();
+        refreshActivePersonaHeader();
+        syncEffortAndPermUI();
+        uiToast(`Project: ${proj.name}`, "success", 2000);
+        return;
+      }
       state.activeProjectId = proj.id;
       state.expandedProjects[proj.id] = true;
       const firstChat = (proj.sessions || []).find((s) => !s.archived);
@@ -4761,13 +4805,13 @@ function renderProjectPickerMenu() {
 
   const newChatBtn = document.createElement("button");
   newChatBtn.className = "up-menu-item";
-  newChatBtn.innerHTML = `<div class="up-menu-text"><span class="up-menu-title">+ ${escapeHtml(window.t("btn_new_chat"))}</span></div>`;
+  newChatBtn.innerHTML = `<div class="up-menu-text"><span class="up-menu-title"><span class="up-menu-title-txt">+ ${escapeHtml(window.t("btn_new_chat"))}</span></span></div>`;
   newChatBtn.onclick = () => { closeAllPopovers(); createStandaloneChat(); };
   list.appendChild(newChatBtn);
 
   const newProjBtn = document.createElement("button");
   newProjBtn.className = "up-menu-item";
-  newProjBtn.innerHTML = `<div class="up-menu-text"><span class="up-menu-title">+ ${escapeHtml(window.t("btn_new_project"))}</span></div>`;
+  newProjBtn.innerHTML = `<div class="up-menu-text"><span class="up-menu-title"><span class="up-menu-title-txt">+ ${escapeHtml(window.t("btn_new_project"))}</span></span></div>`;
   newProjBtn.onclick = () => { closeAllPopovers(); openNewProjectModal(); };
   list.appendChild(newProjBtn);
 }
@@ -4789,7 +4833,10 @@ function _npSlugify(str) {
 }
 
 function _npJoinPath(base, name) {
-  return base === "/" ? `/${name}` : `${String(base || "").replace(/\/+$/, "")}/${name}`;
+  const b = String(base || "");
+  if (b === "/") return `/${name}`;
+  const sep = b.includes("\\") && !b.includes("/") ? "\\" : "/";
+  return `${b.replace(/[\\/]+$/, "")}${sep}${name}`;
 }
 
 function _npShortPath(p) {
@@ -5284,13 +5331,29 @@ async function createNewProject() {
       uiToast(`Folder updated → ${_npShortPath(newDir)}`, "success", 2500);
       return;
     }
+    const carry = _currentChatCarryoverConfig();
+    const activeSid = getActiveSessionId("age");
+    const activeSess = (state.sessionsByPersona.age || []).find((s) => s.id === activeSid);
+    const reuseEmptyStandalone = Boolean(activeSess && !activeSess.project_id && _isCurrentAgentChatEmpty());
+    const fallbackName = ws ? ws.split(/[\\/]/).filter(Boolean).pop() : "";
     const res = await api("/api/projects", {
       method: "POST",
-      body: { name: name || (ws ? ws.split("/").filter(Boolean).pop() : ""), workspace_dir: ws, create_initial_session: true },
+      body: {
+        name: name || fallbackName,
+        workspace_dir: ws,
+        create_initial_session: !reuseEmptyStandalone,
+        ...carry,
+      },
     });
     $("new-project-modal").classList.add("hidden");
     const proj = res.project;
-    const sess = res.session;
+    let sess = res.session;
+    if (proj && reuseEmptyStandalone && activeSid) {
+      sess = await api(`/api/personas/age/sessions/${encodeURIComponent(activeSid)}`, {
+        method: "PATCH",
+        body: { project_id: proj.id },
+      });
+    }
     if (proj) {
       state.activeProjectId = proj.id;
       state.expandedProjects[proj.id] = true;
@@ -5315,7 +5378,7 @@ async function createStandaloneChat() {
   try {
     created = await api("/api/personas/age/sessions", {
       method: "POST",
-      body: { title: window.t("btn_new_chat"), standalone: true },
+      body: { title: window.t("btn_new_chat"), standalone: true, ..._currentChatCarryoverConfig() },
     });
   } catch (err) {
     uiToast(err.message || String(err), "error");
@@ -5340,7 +5403,7 @@ async function createChatInProject(projectId) {
   try {
     created = await api("/api/personas/age/sessions", {
       method: "POST",
-      body: { title: window.t("btn_new_chat"), project_id: projectId },
+      body: { title: window.t("btn_new_chat"), project_id: projectId, ..._currentChatCarryoverConfig() },
     });
   } catch (err) {
     uiToast(err.message || String(err), "error");
@@ -6533,6 +6596,7 @@ function handleLiveEvent(evt) {
       state.streamingMsgEl = null;
       state.liveWorkSteps = [];
       state.liveWorkThinking = "";
+      state.liveWorkStatusNote = "";
       stopLiveWorkTimer();
       setChatBusy(false);
       scrollChatBottom(false);
@@ -7997,16 +8061,25 @@ function handleAgentProgress(data) {
   state.liveWorkPhase = data.phase || "working";
   if (data.tokens) state.liveWorkTokens = Number(data.tokens) || state.liveWorkTokens;
   if (data.thinking) state.liveWorkThinking = String(data.thinking);
+  if (data.status_note !== undefined) state.liveWorkStatusNote = String(data.status_note || "");
 
   const eff = getActiveChatModelConfig();
   const niceModel = formatModelDisplayName(eff.backend, data.model || eff.model) || data.model || eff.model || "model";
   const pLabel = data.phase === "thinking"
     ? `Thinking (${niceModel} · ${data.effort || state.effort})…`
     : (data.phase === "tool_call" && data.tool_names?.length)
-      ? `Preparing tool: ${data.tool_names.join(", ")}…`
+      ? `Running tool: ${data.tool_names.join(", ")}…`
       : `Generating (${niceModel})…`;
   updateWorkingIndicator(pLabel);
   renderLiveWorkAccordion();
+}
+
+function _formatToolArgHint(args) {
+  if (!args || typeof args !== "object") return "";
+  const raw = args.command || args.cmd || args.filePath || args.file_path || args.path || args.pattern || args.query || args.url || "";
+  if (!raw) return "";
+  const s = String(raw).replace(/\s+/g, " ").trim();
+  return s.length > 52 ? `${s.slice(0, 51)}…` : s;
 }
 
 function renderLiveWorkAccordion() {
@@ -8093,7 +8166,8 @@ function renderLiveWorkAccordion() {
   if (nSteps > 0 && latestTxt) {
     const latest = state.liveWorkSteps[nSteps - 1];
     const ico = latest.status === "running" ? "⏳" : latest.status === "error" ? "❌" : "✅";
-    latestTxt.textContent = `${ico} ${latest.tool} (${nSteps} tool call${nSteps === 1 ? "" : "s"})`;
+    const argHint = _formatToolArgHint(latest.args);
+    latestTxt.textContent = `${ico} ${latest.tool}${argHint ? `: ${argHint}` : ""} (${nSteps} tool call${nSteps === 1 ? "" : "s"})`;
   }
 
   const isIdle = !hasThinking && subEntries.length === 0 && nSteps === 0;
@@ -8101,7 +8175,8 @@ function renderLiveWorkAccordion() {
   if (isIdle) {
     const eff = getActiveChatModelConfig();
     const niceModel = formatModelDisplayName(eff.backend, eff.model) || eff.model || "local";
-    idleLine.textContent = `Model: ${niceModel} · Effort: ${state.effort} · Waiting for first tokens or tool call…`;
+    idleLine.textContent = state.liveWorkStatusNote
+      || `Model: ${niceModel} · Effort: ${state.effort} · Waiting for first tokens or tool call…`;
   }
 }
 
@@ -8112,6 +8187,7 @@ function ensureStreamingBubble() {
     if (empty) empty.remove();
     state.liveWorkSteps = [];
     state.liveWorkThinking = "";
+    state.liveWorkStatusNote = "";
     state.liveWorkTokens = 0;
     state.liveSubagents = {};
     // Auto-open live Thought Process & Subagents card whenever Show Thinking is enabled!
