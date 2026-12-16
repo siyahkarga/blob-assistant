@@ -211,6 +211,7 @@ class AssistantRuntime:
         self._live_tasks: dict[str, asyncio.Task] = {}
         self._full_cleanup: dict[str, Any] | None = None
         self._update_task: asyncio.Task | None = None
+        self._cli_warmup_task: asyncio.Task | None = None
         # Agent messages waiting for a busy chat: session_id -> [message, …]
         self._agent_inbox: dict[str, list[dict[str, Any]]] = {}
         self.control_token: str = ""
@@ -857,6 +858,8 @@ class AssistantRuntime:
         _set_agent_msg_runtime(self)
         if self.main_daemon and settings.get("update.auto_check", True):
             self._update_task = asyncio.create_task(self._update_check_loop())
+        if self.main_daemon:
+            self._cli_warmup_task = asyncio.create_task(self.llm_factory.warmup_cli_harnesses())
         # Scheduled tasks run only in the main app (never in tests or helper runtimes)
         if self.main_daemon and settings.get("scheduler.enabled", True):
             self.scheduler.start()
@@ -983,6 +986,8 @@ class AssistantRuntime:
             self._proactive_task.cancel()
         if self._update_task and not self._update_task.done():
             self._update_task.cancel()
+        if self._cli_warmup_task and not self._cli_warmup_task.done():
+            self._cli_warmup_task.cancel()
         try:
             await self.scheduler.stop()
         except Exception:

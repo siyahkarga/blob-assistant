@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -179,9 +180,22 @@ AGENT_CHAT_TO_CLI: dict[str, str] = {
 }
 
 _PROBE_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
-_PROBE_TTL_S = 60.0
+_PROBE_TTL_S = 600.0
 _MODELS_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
-_MODELS_TTL_S = 300.0
+_MODELS_TTL_S = 600.0
+_VERSION_CACHE: dict[str, tuple[str, float]] = {}
+_LOCK_GUARD = threading.Lock()
+_PROBE_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_MODELS_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _get_lock(table: dict[tuple[str, str], threading.Lock], key: tuple[str, str]) -> threading.Lock:
+    with _LOCK_GUARD:
+        lk = table.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            table[key] = lk
+        return lk
 
 # Matches npm-generated Windows .cmd wrapper pointing to a JS entry under %dp0%
 _NPM_SHIM_JS_RE = re.compile(r'"%(?:dp0|~dp0)%(?:\\)?([^"]+\.(?:c?m?js))"', re.IGNORECASE)
@@ -218,52 +232,67 @@ def resolve_cli_exe(harness_id: str, custom_exe: str = "") -> str:
     return find_exe(spec["exe"])
 
 
-def _run_version_probe(exe: str) -> str:
-    """Best-effort short version line (never blocks long or pops a console on Windows)."""
+def _run_version_probe(exe: str, *, force: bool = False) -> str:
+    """Best-effort short version line (cached per exe path; never pops a console on Windows)."""
     if not exe:
         return ""
+    now = time.monotonic()
+    if not force:
+        cached = _VERSION_CACHE.get(exe)
+        if cached and (now - cached[1]) < _PROBE_TTL_S:
+            return cached[0]
     argv = _prepare_exec_argv(exe, ["--version"])
     kw: dict[str, Any] = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": 10}
     if IS_WINDOWS:
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    ver = ""
     try:
         r = subprocess.run(argv, **kw)
         out = (r.stdout or r.stderr or "").strip().splitlines()
         if out:
-            return out[0].strip()[:80]
+            ver = out[0].strip()[:80]
     except Exception:
         pass
-    return ""
+    _VERSION_CACHE[exe] = (ver, time.monotonic())
+    return ver
 
 
 def probe_cli(harness_id: str, custom_exe: str = "", *, force: bool = False) -> dict[str, Any]:
-    """Check whether the official CLI is installed (cached for 60 s unless `force`)."""
+    """Check whether the official CLI is installed (cached 10 min, single-flight per key unless `force`)."""
     hid = (harness_id or "").strip().lower()
     key = (hid, (custom_exe or "").strip())
     now = time.monotonic()
     cached = _PROBE_CACHE.get(key)
     if not force and cached and (now - cached.get("_ts", 0.0)) < _PROBE_TTL_S:
         return {k: v for k, v in cached.items() if not k.startswith("_")}
-    exe = resolve_cli_exe(hid, custom_exe)
-    version = _run_version_probe(exe) if exe else ""
-    res = {
-        "installed": bool(exe),
-        "exe": exe,
-        "version": version,
-        "_ts": now,
-    }
-    _PROBE_CACHE[key] = res
-    return {k: v for k, v in res.items() if not k.startswith("_")}
+    with _get_lock(_PROBE_LOCKS, key):
+        now = time.monotonic()
+        cached = _PROBE_CACHE.get(key)
+        if not force and cached and (now - cached.get("_ts", 0.0)) < _PROBE_TTL_S:
+            return {k: v for k, v in cached.items() if not k.startswith("_")}
+        exe = resolve_cli_exe(hid, custom_exe)
+        version = _run_version_probe(exe, force=force) if exe else ""
+        res = {
+            "installed": bool(exe),
+            "exe": exe,
+            "version": version,
+            "_ts": time.monotonic(),
+        }
+        _PROBE_CACHE[key] = res
+        return {k: v for k, v in res.items() if not k.startswith("_")}
 
 
 def clear_probe_cache(harness_id: str | None = None) -> None:
     if not harness_id:
         _PROBE_CACHE.clear()
         _MODELS_CACHE.clear()
+        _VERSION_CACHE.clear()
         return
     hid = harness_id.strip().lower()
     for k in [k for k in _PROBE_CACHE if k[0] == hid]:
-        _PROBE_CACHE.pop(k, None)
+        item = _PROBE_CACHE.pop(k, None)
+        if item and item.get("exe"):
+            _VERSION_CACHE.pop(str(item["exe"]), None)
     for k in [k for k in _MODELS_CACHE if k[0] == hid]:
         _MODELS_CACHE.pop(k, None)
 
@@ -503,7 +532,7 @@ def _discover_codex_models() -> list[dict[str, Any]]:
 
 
 def discover_cli_models(harness_id: str, exe: str = "", *, force: bool = False) -> list[dict[str, Any]]:
-    """Return live models + per-model effort_levels for a CLI harness (cached for 5 min unless `force`)."""
+    """Return live models + per-model effort_levels for a CLI harness (cached 10 min, single-flight per key)."""
     hid = (harness_id or "").strip().lower()
     spec = CLI_HARNESS_MAP.get(hid)
     if not spec:
@@ -514,16 +543,21 @@ def discover_cli_models(harness_id: str, exe: str = "", *, force: bool = False) 
     if not force and cached and (now - cached.get("_ts", 0.0)) < _MODELS_TTL_S:
         return list(cached["models"])
 
-    models: list[dict[str, Any]] = []
-    if hid == "opencode_cli" and exe:
-        models = _discover_opencode_models(exe)
-    elif hid == "codex_cli":
-        models = _discover_codex_models()
-    if not models:
-        models = [dict(m) for m in (spec.get("default_models") or [])]
+    with _get_lock(_MODELS_LOCKS, key):
+        now = time.monotonic()
+        cached = _MODELS_CACHE.get(key)
+        if not force and cached and (now - cached.get("_ts", 0.0)) < _MODELS_TTL_S:
+            return list(cached["models"])
+        models: list[dict[str, Any]] = []
+        if hid == "opencode_cli" and exe:
+            models = _discover_opencode_models(exe)
+        elif hid == "codex_cli":
+            models = _discover_codex_models()
+        if not models:
+            models = [dict(m) for m in (spec.get("default_models") or [])]
 
-    _MODELS_CACHE[key] = {"models": models, "_ts": now}
-    return list(models)
+        _MODELS_CACHE[key] = {"models": models, "_ts": time.monotonic()}
+        return list(models)
 
 
 def valid_efforts_for_cli_model(harness_id: str, model: str, exe: str = "") -> list[str] | None:

@@ -1006,17 +1006,11 @@ async function enterApp() {
   if ($("global-language") && [...$("global-language").options].some((o) => o.value === savedLang)) {
     $("global-language").value = savedLang;
   }
+  // Render the active chat immediately once personas & sessions arrive; never block first paint
+  // on slow CLI/provider discovery or secondary panels (they hydrate in the background).
   await Promise.all([
     loadPersonas(),
     loadPersonaSessions("age"),
-    loadVoiceProfiles(),
-    loadSystemStatus(),
-    loadRemoteProviders(),
-    loadContacts(),
-    loadDrafts(),
-    loadToolsStatus({ quiet: true }),
-    loadProactiveConfig(),
-    loadVersionInfo(),
   ]);
   const lastPid = localStorage.getItem("my_assistant_active_persona") || "age";
   const safePid = state.personas.some((p) => p.id === lastPid && !p.pin_protected) ? lastPid : "age";
@@ -1027,6 +1021,16 @@ async function enterApp() {
   if (localStorage.getItem("my_assistant_logs_open") === "1") {
     setLogsPanelOpen(true);
   }
+  Promise.allSettled([
+    loadSystemStatus(),
+    loadRemoteProviders(),
+    loadVoiceProfiles(),
+    loadContacts(),
+    loadDrafts(),
+    loadToolsStatus({ quiet: true }),
+    loadProactiveConfig(),
+    loadVersionInfo(),
+  ]);
 }
 
 /* ── AI Power ON/OFF & Emergency Stop ────────────────────────── */
@@ -6189,9 +6193,11 @@ function syncEffortAndPermUI() {
   state.harnessMode = effCfg.harnessMode || "auto";
 
   const levels = getEffortLevelsForBackend(activeBackend, effCfg.model);
+  const waitingForRemoteMeta = isRemoteBackend(activeBackend) && !(state.remoteProviders || []).length;
   // Clamp current chat's effort if the selected model supports a different set of reasoning levels
+  // (but never overwrite a saved remote/CLI effort while `/api/providers` is still loading on boot!)
   let activeLevel = levels.find((l) => l.id === state.effort);
-  if (!activeLevel) {
+  if (!activeLevel && !waitingForRemoteMeta) {
     const rec = levels.find((l) => l.recommended);
     const highAlt = (state.effort === "extra" || state.effort === "xhigh" || state.effort === "max" || state.effort === "ultra")
       ? (levels.find((l) => l.id === "xhigh") || levels.find((l) => l.id === "high"))
@@ -6201,7 +6207,8 @@ function syncEffortAndPermUI() {
   }
 
   if ($("picker-effort-label")) {
-    $("picker-effort-label").textContent = activeLevel?.label || "Medium";
+    const fallbackLabel = state.effort ? state.effort.charAt(0).toUpperCase() + state.effort.slice(1) : "Medium";
+    $("picker-effort-label").textContent = activeLevel?.label || fallbackLabel;
   }
   // Keep Local GPU Standby banner visibility synced with whether THIS chat uses Local vs Remote API!
   const banner = $("standby-banner");

@@ -188,51 +188,59 @@ class LLMFactory:
             out.append(entry)
 
         # Official External CLI Harnesses (Claude Code, Gemini CLI, Codex CLI, OpenCode, DeepSeek Harness)
+        # Probe all 5 CLIs concurrently so cold checks take ~max(cli) instead of sum(cli)
         import asyncio as _aio
         from pathlib import Path as _Path
         from core.cli_harnesses import CLI_HARNESSES, discover_cli_models, probe_cli
 
-        for spec in CLI_HARNESSES:
+        async def _describe_cli(spec: dict[str, Any]) -> dict[str, Any]:
             hid = spec["id"]
             custom_exe = ""
             if self._db is not None:
                 rec = self._db.get_provider_secret(hid)
                 if rec and rec.get("base_url"):
                     custom_exe = str(rec["base_url"]).strip()
-            probe = await _aio.to_thread(probe_cli, hid, custom_exe, force=(fetch_live_for == hid))
+            force_this = fetch_live_for == hid
+            probe = await _aio.to_thread(probe_cli, hid, custom_exe, force=force_this)
             installed = bool(probe.get("installed"))
             exe_path = str(probe.get("exe") or "")
             ver = str(probe.get("version") or "")
             hint = ver or (_Path(exe_path).name if exe_path else "")
-            cli_models = await _aio.to_thread(
-                discover_cli_models, hid, exe_path, force=(fetch_live_for == hid)
-            )
-            out.append(
-                {
-                    "id": hid,
-                    "name": spec["name"],
-                    "protocol": "cli_harness",
-                    "auth": "cli",
-                    "base_url": custom_exe,
-                    "exe": exe_path,
-                    "exe_name": spec["exe"],
-                    "custom_exe": custom_exe,
-                    "version": ver,
-                    "needs_base_url": False,
-                    "key_placeholder": "",
-                    "docs_hint": spec.get("docs_url", ""),
-                    "docs_url": spec.get("docs_url", ""),
-                    "account_hint": spec.get("account_hint", ""),
-                    "install_hint": spec.get("install_hint", ""),
-                    "login_hint": spec.get("login_hint", ""),
-                    "key_guide": [],
-                    "effort_levels": list(spec.get("effort_levels") or []),
-                    "configured": installed,
-                    "key_hint": hint,
-                    "models": cli_models,
-                }
-            )
+            cli_models = await _aio.to_thread(discover_cli_models, hid, exe_path, force=force_this)
+            return {
+                "id": hid,
+                "name": spec["name"],
+                "protocol": "cli_harness",
+                "auth": "cli",
+                "base_url": custom_exe,
+                "exe": exe_path,
+                "exe_name": spec["exe"],
+                "custom_exe": custom_exe,
+                "version": ver,
+                "needs_base_url": False,
+                "key_placeholder": "",
+                "docs_hint": spec.get("docs_url", ""),
+                "docs_url": spec.get("docs_url", ""),
+                "account_hint": spec.get("account_hint", ""),
+                "install_hint": spec.get("install_hint", ""),
+                "login_hint": spec.get("login_hint", ""),
+                "key_guide": [],
+                "effort_levels": list(spec.get("effort_levels") or []),
+                "configured": installed,
+                "key_hint": hint,
+                "models": cli_models,
+            }
+
+        cli_entries = await _aio.gather(*(_describe_cli(spec) for spec in CLI_HARNESSES))
+        out.extend(cli_entries)
         return out
+
+    async def warmup_cli_harnesses(self) -> None:
+        """Background pre-warm of CLI detection & live models so the first UI load is instant."""
+        try:
+            await self.list_remote_providers()
+        except Exception as exc:
+            log.debug("CLI harness warmup skipped: %s", exc)
 
     async def list_all_models(self) -> dict[str, Any]:
         ollama = self.get("ollama")
